@@ -1,0 +1,584 @@
+.recorder-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: 100dvh;
+  padding: 12px;
+  color: var(--text);
+  font-size: 12px;
+  align-items: flex-start;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  pointer-events: none;
+}
+.recorder-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 304px;
+  max-width: 100%;
+  height: 56px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--text) 30%, var(--surface));
+  border-radius: 28px;
+  box-shadow:
+    0 3px 8px #00000059,
+    0 1px 2px #00000033;
+  pointer-events: auto;
+  cursor: grab;
+}
+.recorder-shell.is-recording .recorder-bar {
+  width: 420px;
+}
+.recorder-clock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: grab;
+}
+.recorder-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #acb4b1;
+  flex: 0 0 auto;
+}
+.recorder-clock.is-recording .recorder-dot {
+  background: #e5484d;
+  box-shadow: 0 0 0 4px #e5484d26;
+  animation: recorder-pulse 1.2s ease-in-out infinite;
+}
+.recorder-clock.is-paused .recorder-dot {
+  background: #e5484d;
+}
+@keyframes recorder-pulse { 50% { opacity: .35; } }
+.recorder-divider {
+  height: 23px;
+  width: 1px;
+  background: var(--border);
+  margin: 0 2px;
+}
+.recorder-action,
+.recorder-icon {
+  border-radius: 8px;
+  min-height: 34px;
+  padding: 0 9px;
+  flex-shrink: 0;
+  gap: 5px;
+  color: var(--text);
+}
+.recorder-icon {
+  width: 32px;
+  padding: 0;
+}
+.recorder-icon.small {
+  width: 28px;
+  min-height: 28px;
+}
+.recorder-action:not(:disabled):hover,
+.recorder-icon:not(:disabled):hover,
+.recorder-icon.is-active {
+  background: var(--soft);
+}
+.recorder-record-control,
+.recorder-stop {
+  color: #fff;
+  background: #e5484d;
+  border-radius: 18px;
+  padding: 0 12px;
+  box-shadow: 0 2px 8px #e5484d55;
+  font-weight: 600;
+}
+.recorder-record-control:not(:disabled):hover,
+.recorder-stop:not(:disabled):hover {
+  background: #d63a40;
+}
+.recorder-discard {
+  border-radius: 18px;
+  padding: 0 10px;
+  color: var(--muted, #888);
+}
+.recorder-discard.is-confirming,
+.recorder-discard.is-confirming:not(:disabled):hover {
+  color: #fff;
+  background: #8f1d22;
+  box-shadow: 0 0 0 1px #e5484d inset;
+}
+.recorder-menu-area {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding-top: 8px;
+  width: 584px;
+  max-width: 100%;
+  min-height: 0;
+}
+.recorder-menu-area::before {
+  /* Keep the narrow path between submenus inside the menu hover area. */
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 0;
+  left: 248px;
+  width: 8px;
+  pointer-events: auto;
+}
+.recorder-menu {
+  pointer-events: auto;
+  cursor: default;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-top: 0;
+  max-height: calc(100dvh - 96px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  overflow: hidden;
+  box-shadow: 0 4px 16px #142a2210;
+}
+.recorder-main-menu {
+  width: 248px;
+  flex: 0 0 248px;
+}
+.recorder-submenu {
+  width: 328px;
+  min-width: 0;
+  flex: 1 1 328px;
+}
+.recorder-submenu .recorder-menu-content {
+  max-height: 325px;
+}
+.recorder-menu-header > small {
+  color: var(--muted);
+  font-size: 10px;
+}
+.recorder-shell.has-error .recorder-menu {
+  max-height: calc(100dvh - 190px);
+}
+.recorder-menu-header {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  height: 39px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.recorder-menu-header strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+.recorder-back {
+  padding: 0;
+  gap: 7px;
+  height: 28px;
+  font-weight: 600;
+}
+.recorder-menu-content {
+  min-height: 0;
+  max-height: 292px;
+  overflow-y: auto;
+  padding: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--muted) transparent;
+}
+.recorder-menu-item {
+  width: 100%;
+  display: flex;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 10px;
+  min-height: 35px;
+  padding: 7px 9px;
+  border-radius: 7px;
+}
+.recorder-menu-item > svg:first-child {
+  color: var(--accent-ink);
+  flex-shrink: 0;
+}
+.recorder-menu-item > span {
+  white-space: nowrap;
+}
+.recorder-menu-item > small {
+  flex: 1;
+  text-align: right;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  min-width: 0;
+}
+.recorder-menu-item > svg:last-child {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.recorder-menu-item:not(:disabled):hover,
+.recorder-menu-item.is-active,
+.recorder-choice:not(:disabled):hover {
+  background: var(--soft);
+}
+.recorder-choice {
+  width: 100%;
+  justify-content: space-between;
+  padding: 9px 11px;
+  gap: 12px;
+  text-align: left;
+  min-height: 39px;
+  border-radius: 7px;
+}
+.recorder-choice.is-selected {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.recorder-choice-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.recorder-choice-text > span {
+  overflow-wrap: anywhere;
+}
+.recorder-choice-text > small {
+  color: var(--muted);
+  font-size: 10px;
+}
+.recorder-choice > svg {
+  flex-shrink: 0;
+}
+.recorder-menu-footer {
+  flex-shrink: 0;
+  padding: 9px 12px;
+  line-height: 1.5;
+  font-size: 10px;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  background: var(--canvas);
+}
+.recorder-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 30px 12px;
+  color: var(--text);
+}
+.recorder-empty > small,
+.recorder-inline-note {
+  color: var(--muted);
+  font-size: 11px;
+}
+.recorder-inline-note {
+  padding: 3px 10px;
+  line-height: 1.7;
+}
+.recorder-error {
+  pointer-events: auto;
+  cursor: default;
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid #dd777766;
+  border-radius: 9px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  color: #c3635e;
+  font-size: 11px;
+  line-height: 1.5;
+  max-height: 100px;
+  overflow: auto;
+  width: 340px;
+  max-width: 100%;
+}
+.recorder-error > span {
+  overflow-wrap: anywhere;
+}
+.recorder-spin {
+  animation: recorder-spin 1s linear infinite;
+}
+@keyframes recorder-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .recorder-spin {
+    animation: none;
+  }
+}
+
+.project-chooser {
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  box-shadow: 0 16px 64px #16281e26;
+  font-size: 13px;
+}
+.project-chooser-header {
+  padding: 20px 20px 15px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.project-chooser-header > div {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+.project-chooser-header > div > span {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.project-chooser-header strong {
+  font-size: 17px;
+  font-weight: 600;
+}
+.project-chooser-header small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.project-chooser-options {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 22px 12px;
+  gap: 10px;
+}
+.project-choice-card {
+  text-align: left;
+  display: flex;
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 15px;
+  min-height: 77px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.project-choice-card:not(:disabled):hover {
+  border-color: #8faa9c;
+  background: var(--canvas);
+}
+.project-choice-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 41px;
+  height: 41px;
+  border-radius: 11px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  flex-shrink: 0;
+}
+.project-choice-card > span:nth-child(2) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+}
+.project-choice-card strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.project-choice-card small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.project-choice-card > svg {
+  color: var(--muted);
+}
+.project-choice-note {
+  font-size: 11px;
+  color: var(--muted);
+  margin: 2px 0 0;
+  padding: 0 2px;
+}
+.project-create-form {
+  display: flex;
+  flex-direction: column;
+  padding: 7px 22px 22px;
+  gap: 10px;
+}
+.project-create-form > label {
+  font-weight: 500;
+  font-size: 12px;
+}
+.project-create-form > label:not(:first-child) {
+  margin-top: 7px;
+}
+.project-create-form input {
+  user-select: text;
+  -webkit-user-select: text;
+  min-width: 0;
+  background: var(--soft);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 10px 12px;
+  border-radius: 8px;
+  height: 41px;
+  outline-offset: 1px;
+}
+.project-directory-field {
+  display: flex;
+  gap: 7px;
+}
+.project-directory-field input {
+  flex: 1;
+  font-size: 11px;
+  text-overflow: ellipsis;
+}
+.project-directory-field button {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 11px;
+}
+.project-create-form > p {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.7;
+  margin: 0 0 7px;
+}
+.project-primary-button {
+  width: 100%;
+  min-height: 41px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.project-recent-panel {
+  padding: 3px 18px 18px;
+}
+.project-recent-list {
+  min-height: 150px;
+  max-height: 280px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.project-recent-item {
+  display: flex;
+  width: 100%;
+  text-align: left;
+  justify-content: flex-start;
+  gap: 11px;
+  padding: 13px 9px;
+  border-radius: 9px;
+}
+.project-recent-item:not(:disabled):hover {
+  background: var(--soft);
+}
+.project-recent-item > svg {
+  flex-shrink: 0;
+  color: var(--accent-ink);
+}
+.project-recent-item > span {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+}
+.project-recent-item strong {
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-recent-item small {
+  color: var(--muted);
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-recent-item em {
+  font-size: 9px;
+  font-style: normal;
+  color: var(--muted);
+  background: var(--soft);
+  padding: 2px 4px;
+  border-radius: 4px;
+  margin-left: 6px;
+}
+.project-recent-item time {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--muted);
+}
+.project-recent-empty {
+  min-height: 170px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  color: var(--muted);
+}
+.project-recent-empty strong {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+}
+.project-recent-empty span {
+  font-size: 11px;
+}
+.project-browse-button {
+  margin-top: 12px;
+  width: 100%;
+  min-height: 38px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.project-chooser-error {
+  margin: 0 22px 15px;
+  color: #c3635e;
+  background: #d86d6810;
+  padding: 10px 12px;
+  font-size: 11px;
+  line-height: 1.6;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.project-chooser-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 51px;
+  padding: 10px 22px;
+  border-top: 1px solid var(--border);
+}
+.project-chooser-footer > span {
+  font-size: 10px;
+  color: var(--muted);
+}
+.project-chooser-footer > button {
+  font-size: 12px;
+  padding: 7px 12px;
+  border-radius: 7px;
+}
+.project-chooser-footer > button:hover {
+  background: var(--soft);
+}
+
+/* While recording the whole bar carries the record red, so it stands out on any desktop. */
+.recorder-shell.is-recording .recorder-bar { border-color: #e5484d; box-shadow: 0 0 0 1px #e5484d66, 0 3px 8px #00000059; }

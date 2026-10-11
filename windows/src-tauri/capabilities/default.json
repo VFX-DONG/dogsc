@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Local DogSC editor window",
+  "windows": ["main", "recorder", "memo", "region"],
+  "permissions": ["core:default", "core:window:allow-close", "core:window:allow-destroy", "core:window:allow-start-dragging", "dialog:allow-open", "dialog:allow-save", "dialog:allow-ask", "opener:allow-open-url"]
+}

@@ -1,0 +1,105 @@
+.canvas-ratio-control {
+  position: relative;
+}
+.canvas-ratio-control > button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 98px;
+}
+.canvas-ratio-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 0;
+  z-index: 80;
+  width: 310px;
+  max-width: calc(100vw - 32px);
+  padding: 16px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 12px 36px #0003;
+}
+.canvas-ratio-popover header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.canvas-ratio-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+.canvas-ratio-popover .canvas-ratio-presets button {
+  height: 62px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 7px;
+  background: var(--soft);
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.ratio-preset-icon {
+  height: 18px;
+  max-width: 44px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  display: grid;
+  place-items: center;
+  line-height: 14px;
+}
+.canvas-ratio-popover button[aria-pressed="true"] {
+  border-color: var(--accent-ink);
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+.canvas-ratio-fields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+.canvas-ratio-fields input {
+  min-width: 0;
+  width: 0;
+  flex: 1;
+  text-align: center;
+  padding: 7px 4px;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text);
+}
+.canvas-ratio-popover p {
+  font-size: 11px;
+  color: var(--muted);
+  margin: 9px 0 0;
+  line-height: 1.5;
+}
+.canvas-ratio-popover .ratio-validation {
+  color: #ce6868;
+}
+.canvas-ratio-orientation {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
+}
+.canvas-ratio-orientation button {
+  flex: 1;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+/* Inline in the Canvas inspector: no floating card. */
+.canvas-ratio-popover.inline { position: static; width: auto; max-width: none; padding: 0; margin: 0 0 18px; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
+.canvas-ratio-popover.inline .canvas-ratio-presets { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.project-size-control { margin: -4px 0 18px; }
+.project-size-control select { width: 100%; height: 32px; margin-top: 8px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--canvas); color: var(--text); }
+.project-size-fields { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.project-size-fields input { width: 76px; height: 30px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--border); background: var(--canvas); color: var(--text); }
+.project-size-fields .button { height: 30px; margin-left: auto; }
+.project-size-control .fine-print { margin-top: 8px; }

@@ -1,0 +1,693 @@
+use crate::*;
+use serde_json::json;
+fn project() -> Project {
+    Project::new("Recording", "screen.mp4", 20.0, 1920, 1080, 60.0)
+}
+fn near(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-8, "{a} != {b}");
+}
+fn pointer(time: f64, x: f64, y: f64, kind: &str) -> PointerEvent {
+    PointerEvent {
+        time,
+        x,
+        y,
+        kind: kind.into(),
+        extra: Extra::new(),
+    }
+}
+fn metadata() -> SourceMetadata {
+    SourceMetadata {
+        source_path: "media/screen.mp4".into(),
+        duration: 20.0,
+        width: 1920,
+        height: 1080,
+        fps: 60.0,
+    }
+}
+fn swift() -> Value {
+    json!({"version":27,"title":"Swift录制","createdAt":"2026-10-10T00:00:00Z","capture":{"retained":true},"camera":{"isHidden":false},"futureUnknown":{"deep":[1,2]},"canvas":{"aspectRatio":"16:9","padding":100,"cornerRadius":24,"shadowStrength":0.28,"backgroundSource":{"kind":"pattern","patternPreset":"黑曜石网格"}},"media":{"screen":{"relativePath":"media/screen.mp4"},"camera":{"relativePath":"media/camera.mov"}},"timeline":{"sourceSequence":{"kind":"edited","segments":[{"id":"a","sourceStart":2,"sourceDuration":8,"playbackRate":2,"futureSegmentField":42}]},"zoomClips":[{"id":"z","startTime":1,"endTime":2,"scale":2,"focus":{"x":0.4,"y":0.6},"origin":"manual","enterDuration":0.3,"exitDuration":0.8,"easing":"弹簧","focusEffect":{"future":true}}],"stickerClips":[{"unimplemented":true}]},"recordingMarkers":[{"id":"m","sourceTime":3,"number":1}]})
+}
+
+#[test]
+fn split_preserves_source_and_output_duration() {
+    let mut p = project();
+    p.split_at(7.0).unwrap();
+    assert_eq!(p.segments.len(), 2);
+    near(p.output_duration(), 20.0);
+    near(p.segments[1].source_start, 7.0);
+    assert_ne!(p.segments[0].id, p.segments[1].id);
+    near(p.source_time(7.0).unwrap(), 7.0);
+    near(p.source_time(20.0).unwrap(), 20.0);
+    assert_eq!(p.source_time(20.1), None);
+}
+#[test]
+fn cut_boundary_selects_next_source() {
+    let mut p = project();
+    p.segments = vec![Segment::new(0.0, 5.0), Segment::new(12.0, 4.0)];
+    near(p.source_time(5.0).unwrap(), 12.0);
+    assert!(p.split_at(5.0).is_err());
+    assert!(p.source_time(-1.0).is_none());
+}
+#[test]
+fn rate_changes_source_mapping_and_authored_zooms() {
+    let mut p = project();
+    p.zooms.push(Zoom::new(4.0, 6.0, 2.0, 0.5, 0.5));
+    let id = p.segments[0].id.clone();
+    p.set_playback_rate(&id, 2.0).unwrap();
+    near(p.output_duration(), 10.0);
+    near(p.source_time(4.0).unwrap(), 8.0);
+    near(p.zooms[0].start, 2.0);
+    near(p.zooms[0].duration, 3.0);
+}
+#[test]
+fn ripple_delete_remaps_zooms_and_keeps_source_markers() {
+    let mut p = project();
+    p.split_at(5.0).unwrap();
+    p.zooms.push(Zoom::new(8.0, 3.0, 2.0, 0.5, 0.5));
+    p.markers.push(Marker {
+        id: new_id(),
+        source_id: None,
+        source_time: 9.0,
+        number: 1,
+        extra: Extra::new(),
+    });
+    let id = p.segments[0].id.clone();
+    p.delete_segment(&id).unwrap();
+    near(p.zooms[0].start, 3.0);
+    near(p.markers[0].source_time, 9.0);
+    assert_eq!(p.output_times(9.0), vec![4.0]);
+}
+#[test]
+fn trim_clips_animation_and_is_transactional() {
+    let mut p = project();
+    p.zooms.push(Zoom::new(2.0, 5.0, 2.0, 0.5, 0.5));
+    let id = p.segments[0].id.clone();
+    p.trim_segment(&id, 4.0, 12.0).unwrap();
+    near(p.zooms[0].start, 0.0);
+    near(p.zooms[0].duration, 3.0);
+    let before = p.clone();
+    assert!(p.trim_segment(&id, 0.0, 30.0).is_err());
+    assert_eq!(p, before);
+}
+#[test]
+fn reorder_moves_animations_with_content() {
+    let mut p = project();
+    p.split_at(5.0).unwrap();
+    p.zooms.push(Zoom::new(1.0, 2.0, 2.0, 0.5, 0.5));
+    let id = p.segments[0].id.clone();
+    p.reorder_segment(&id, 1).unwrap();
+    near(p.source_time(0.0).unwrap(), 5.0);
+    near(p.zooms[0].start, 16.0);
+    near(p.output_duration(), 20.0);
+}
+#[test]
+fn history_rejects_invalid_edits_and_discards_redo_branch() {
+    let p = project();
+    let mut h = History::new(p, 10).unwrap();
+    h.commit(|p| p.split_at(5.0)).unwrap();
+    assert!(h.undo());
+    assert_eq!(h.project().segments.len(), 1);
+    assert!(h.redo());
+    assert!(h.undo());
+    h.commit(|p| {
+        p.name = "Renamed".into();
+        Ok(())
+    })
+    .unwrap();
+    assert!(!h.redo());
+    let old = h.project().clone();
+    assert!(h
+        .commit(|p| {
+            p.duration = -1.0;
+            Ok(())
+        })
+        .is_err());
+    assert_eq!(*h.project(), old);
+}
+#[test]
+fn unknown_fields_survive_native_roundtrip() {
+    let mut p = project();
+    p.extra.insert("future".into(), json!({"a":42}));
+    p.canvas.extra.insert("futureCanvas".into(), json!(true));
+    p.segments[0]
+        .extra
+        .insert("futureSegment".into(), json!([1, 2, 3]));
+    assert_eq!(Project::from_json(&p.to_json().unwrap()).unwrap(), p);
+}
+#[test]
+fn validation_rejects_nonfinite_and_duplicate_ids() {
+    let mut p = project();
+    p.fps = f64::NAN;
+    assert!(p.validate().is_err());
+    p.fps = 60.0;
+    p.segments.push(p.segments[0].clone());
+    assert!(p.validate().is_err());
+}
+#[test]
+fn pointer_interpolates_continuous_motion_without_anticipating_idle() {
+    let events = vec![
+        pointer(1.0, 0.1, 0.1, "move"),
+        pointer(1.1, 0.3, 0.3, "leftClick"),
+        pointer(3.0, 0.9, 0.9, "move"),
+    ];
+    assert!(pointer_sample(&events, 0.9).is_none());
+    near(pointer_sample(&events, 1.05).unwrap().x, 0.2);
+    near(pointer_sample(&events, 2.0).unwrap().x, 0.3);
+    let click = pointer_sample(&events, 1.1).unwrap();
+    assert!(click.clicking);
+    near(click.x, 0.3);
+}
+#[test]
+fn scene_resolves_zoom_and_stays_inside_frame() {
+    let mut p = project();
+    p.zooms.push(Zoom::new(2.0, 4.0, 2.0, 0.0, 1.0));
+    near(p.scene_at(2.0).unwrap().scale, 1.0);
+    let s = p.scene_at(4.0).unwrap();
+    near(s.scale, 2.0);
+    near(s.focus_x, 0.25);
+    near(s.focus_y, 0.75);
+    near(p.scene_at(6.0).unwrap().scale, 1.0);
+}
+#[test]
+fn auto_zoom_groups_nearby_clicks_and_preserves_manual() {
+    let mut p = project();
+    p.pointer_events = vec![
+        pointer(3.0, 0.4, 0.4, "leftClick"),
+        pointer(3.4, 0.41, 0.4, "leftClick"),
+        pointer(12.0, 0.8, 0.8, "rightClick"),
+    ];
+    p.zooms.push(Zoom::new(11.0, 4.0, 2.0, 0.5, 0.5));
+    p.generate_auto_zooms(1.6).unwrap();
+    assert_eq!(p.zooms.len(), 2);
+    assert_eq!(
+        p.zooms.iter().filter(|z| z.origin == "automatic").count(),
+        1
+    );
+    near(p.zooms[0].start, 2.3);
+}
+#[test]
+fn swift_import_explicitly_preserves_unsupported_fields() {
+    let original = swift();
+    let result = import_swift_project(original.clone(), metadata()).unwrap();
+    assert!(!result.warnings.is_empty());
+    near(result.project.output_duration(), 4.0);
+    near(result.project.zooms[0].duration, 1.8);
+    assert_eq!(result.project.legacy_document, Some(original.clone()));
+    let exported = export_swift_project(&result.project).unwrap().document;
+    assert_eq!(exported["futureUnknown"], original["futureUnknown"]);
+    assert_eq!(
+        exported["timeline"]["stickerClips"],
+        original["timeline"]["stickerClips"]
+    );
+    assert_eq!(
+        exported["timeline"]["zoomClips"],
+        original["timeline"]["zoomClips"]
+    );
+    assert_eq!(
+        exported["timeline"]["sourceSequence"]["segments"][0]["futureSegmentField"],
+        42
+    );
+}
+#[test]
+fn unsupported_swift_schema_is_not_silently_downgraded() {
+    let mut value = swift();
+    value["version"] = json!(28);
+    assert!(import_swift_project(value, metadata()).is_err());
+    assert!(export_swift_project(&project()).is_err());
+}
+#[test]
+fn hostile_media_paths_are_rejected_on_all_hosts() {
+    for path in [
+        "../secret",
+        "media/../../secret",
+        "C:\\secret",
+        "\\\\server\\share",
+        "/etc/passwd",
+        "media/file:stream",
+    ] {
+        assert!(
+            package_asset_path(std::path::Path::new("."), path).is_err(),
+            "{path}"
+        );
+    }
+}
+#[test]
+fn swift_pointer_jsonl_accepts_extra_metadata() {
+    let events=import_pointer_events("{\"time\":1,\"location\":{\"x\":0.2,\"y\":0.3},\"kind\":\"leftClick\",\"modifiers\":[\"shift\"]}\n").unwrap();
+    near(events[0].x, 0.2);
+    assert_eq!(events[0].extra["modifiers"], json!(["shift"]));
+}
+
+struct Temp(std::path::PathBuf);
+
+#[test]
+fn outside_capture_pointer_is_hidden_and_reentry_resets_idle() {
+    let mut p = project();
+    p.cursor.hide_when_idle = true;
+    p.pointer_events = vec![
+        pointer(0.0, 0.5, 0.5, "leftClick"),
+        pointer(0.1, 1.0, 0.5, "hidden"),
+        pointer(8.0, 1.0, 0.5, "move"),
+    ];
+    let prepared = PreparedScene::new(&p).unwrap();
+    for time in [0.1, 0.2, 7.9] {
+        let s = prepared.sample(time).unwrap();
+        near(s.effects.cursor_opacity, 0.0);
+        near(s.effects.click_opacity, 0.0);
+        assert_eq!(Some(s), p.scene_at(time));
+    }
+    near(prepared.sample(8.0).unwrap().effects.cursor_opacity, 1.0);
+}
+
+#[test]
+fn focus_prioritizes_screen_then_zoom_and_prepared_pointer_matches() {
+    let mut p = project();
+    p.pointer_events = vec![
+        pointer(1.0, 0.3, 0.4, "move"),
+        pointer(1.1, 0.5, 0.6, "move"),
+    ];
+    let mut zoom = Zoom::new(0.0, 10.0, 2.0, 0.5, 0.5);
+    zoom.focus_effect = Some(FocusEffect {
+        target: "pointer".into(),
+        ..Default::default()
+    });
+    p.zooms.push(zoom);
+    let focus = p.scene_at(1.05).unwrap().effects.focus.unwrap();
+    near(focus.center_x, 0.4);
+    p.screen_motions.push(ScreenMotion {
+        start: 1.0,
+        duration: 2.0,
+        focus_effect: Some(FocusEffect {
+            target: "fixed".into(),
+            x: 0.8,
+            shape: "linear".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let prepared = PreparedScene::new(&p).unwrap();
+    for t in [0.5, 1.05, 2.0, 4.0, 8.0] {
+        assert_eq!(prepared.sample(t), p.scene_at(t));
+    }
+    near(
+        p.scene_at(2.0).unwrap().effects.focus.unwrap().center_x,
+        0.8,
+    );
+}
+#[test]
+fn camera_motion_interpolates_radius_and_can_duplicate() {
+    let mut p = project();
+    p.camera.enabled = true;
+    p.camera.source_path = "camera.mp4".into();
+    let m = CameraMotion {
+        start: 1.0,
+        duration: 3.0,
+        transition: 1.0,
+        shape: "square".into(),
+        size: 0.8,
+        x: 0.5,
+        ..Default::default()
+    };
+    let id = m.id.clone();
+    p.camera_motions.push(m);
+    near(
+        p.scene_at(1.5).unwrap().effects.camera.unwrap().roundness,
+        0.25,
+    );
+    near(
+        p.scene_at(2.0).unwrap().effects.camera.unwrap().roundness,
+        0.0,
+    );
+    p.duplicate_effect("cameraMotion", &id, 18.0).unwrap();
+    assert_ne!(p.camera_motions[0].id, p.camera_motions[1].id);
+    near(p.camera_motions[1].duration, 2.0);
+}
+#[test]
+fn imported_focus_roundtrips_without_duplicate_json_fields() {
+    let mut value = swift();
+    value["timeline"]["zoomClips"][0]["focusEffect"] = json!({"shape":"radial","target":"fixed","center":{"x":0.3,"y":0.4},"size":0.45,"blur":0.35,"softness":0.5,"dimming":0.18,"future":true});
+    let p = import_swift_project(value, metadata()).unwrap().project;
+    let restored = Project::from_json(&p.to_json().unwrap()).unwrap();
+    assert_eq!(p, restored);
+}
+#[test]
+fn image_background_is_copied_and_resolved_in_portable_package() {
+    let temp = Temp::new();
+    let screen = temp.0.join("screen.mp4");
+    let image = temp.0.join("wallpaper.png");
+    std::fs::write(&screen, b"screen").unwrap();
+    std::fs::write(&image, b"wallpaper").unwrap();
+    let mut p = project();
+    p.source_path = screen.to_string_lossy().into_owned();
+    p.canvas.background = format!("image:{}", image.to_string_lossy());
+    let destination = temp.0.join("Image.dogscproject");
+    save_project_package(&p, &destination).unwrap();
+    std::fs::remove_file(image).unwrap();
+    let loaded = load_project_package(&destination, |_| panic!()).unwrap();
+    let image = loaded
+        .project
+        .canvas
+        .background
+        .strip_prefix("image:")
+        .unwrap();
+    assert_eq!(std::fs::read(image).unwrap(), b"wallpaper");
+    assert!(loaded.warnings.is_empty());
+}
+
+#[test]
+fn restoring_recording_returns_effects_to_original_source_clock() {
+    let mut p = project();
+    p.segments = vec![Segment {
+        playback_rate: 2.0,
+        ..Segment::new(8.0, 8.0)
+    }];
+    p.zooms.push(Zoom::new(1.0, 2.0, 2.0, 0.5, 0.5));
+    p.restore_recording().unwrap();
+    near(p.output_duration(), 20.0);
+    near(p.zooms[0].start, 10.0);
+    near(p.zooms[0].duration, 4.0);
+    near(p.source_time(10.0).unwrap(), 10.0);
+}
+#[test]
+fn duplicate_effect_has_unique_id_and_fits_timeline() {
+    let mut p = project();
+    let z = Zoom::new(2.0, 5.0, 2.0, 0.5, 0.5);
+    let id = z.id.clone();
+    p.zooms.push(z);
+    p.duplicate_effect("zoom", &id, 19.0).unwrap();
+    assert_ne!(p.zooms[0].id, p.zooms[1].id);
+    near(p.zooms[1].duration, 1.0);
+    assert!(p.duplicate_effect("zoom", &id, 20.0).is_err());
+}
+#[test]
+fn cropped_canvas_uses_logical_pixels_and_retains_fit_aspect() {
+    let mut p = project();
+    p.canvas.crop = Crop {
+        x: 0.25,
+        y: 0.0,
+        width: 0.5,
+        height: 1.0,
+        extra: Extra::new(),
+    };
+    p.canvas.padding = 60.0;
+    p.canvas.border_width = 4.0;
+    let a = p.canvas_layout(1920.0, 1080.0).unwrap();
+    let b = p.canvas_layout(960.0, 540.0).unwrap();
+    near(a.source_x, 480.0);
+    near(a.source_width, 960.0);
+    near(a.width / a.height, 960.0 / 1080.0);
+    near(a.width / 2.0, b.width);
+    near(b.padding, 30.0);
+    near(b.border_width, 2.0);
+    near(a.left, (1920.0 - a.width) / 2.0);
+}
+#[test]
+fn crop_updates_zoom_focus_coordinates() {
+    let mut p = project();
+    p.canvas.crop = Crop {
+        x: 0.25,
+        y: 0.0,
+        width: 0.5,
+        height: 1.0,
+        extra: Extra::new(),
+    };
+    p.zooms.push(Zoom::new(0.0, 10.0, 2.0, 0.5, 0.5));
+    near(p.scene_at(5.0).unwrap().focus_x, 0.5);
+}
+#[test]
+fn stationary_capture_samples_do_not_reset_idle_timer_and_prepared_matches() {
+    let mut p = project();
+    p.cursor.hide_when_idle = true;
+    p.cursor.idle_delay = 0.5;
+    for i in 0..1000 {
+        p.pointer_events
+            .push(pointer(i as f64 / 60.0, 0.5, 0.5, "move"));
+    }
+    p.pointer_events.push(pointer(5.0, 0.5, 0.5, "leftClick"));
+    p.pointer_events.reverse();
+    let prepared = PreparedScene::new(&p).unwrap();
+    near(prepared.sample(3.0).unwrap().effects.cursor_opacity, 0.0);
+    near(prepared.sample(5.0).unwrap().effects.cursor_opacity, 1.0);
+    for time in [0.0, 0.25, 0.6, 3.0, 5.0, 5.1, 8.0, 16.5] {
+        assert_eq!(prepared.sample(time), p.scene_at(time));
+    }
+}
+
+#[test]
+fn camera_uses_source_clock_after_speed_and_offset() {
+    let mut p = project();
+    p.camera = Camera {
+        enabled: true,
+        source_path: "camera.mp4".into(),
+        start_offset: 2.0,
+        source_start_time: 0.25,
+        time_scale: 1.01,
+        ..Default::default()
+    };
+    let id = p.segments[0].id.clone();
+    p.set_playback_rate(&id, 2.0).unwrap();
+    assert!(p.scene_at(0.5).unwrap().effects.camera.is_none());
+    let c = p.scene_at(3.0).unwrap().effects.camera.unwrap();
+    near(c.source_time, 4.29);
+}
+#[test]
+fn camera_active_ranges_follow_source_clock_after_reorder_and_speed() {
+    let mut p = project();
+    p.camera.enabled = true;
+    p.camera.source_path = "camera.mp4".into();
+    p.camera.active_ranges = Some(vec![
+        TimeRange {
+            start: 2.0,
+            end: 4.0,
+        },
+        TimeRange {
+            start: 10.0,
+            end: 11.0,
+        },
+    ]);
+    p.segments = vec![Segment::new(9.0, 3.0), Segment::new(0.0, 6.0)];
+    p.segments[0].playback_rate = 2.0;
+    p.camera_motions.push(CameraMotion {
+        start: 0.0,
+        duration: 10.0,
+        transition: 0.0,
+        opacity: 0.8,
+        ..Default::default()
+    });
+    for (time, expected) in [
+        (0.0, 0.0),
+        (0.5, 0.8),
+        (0.999, 0.8),
+        (1.0, 0.0),
+        (3.49, 0.0),
+        (3.5, 0.8),
+        (5.499, 0.8),
+        (5.5, 0.0),
+    ] {
+        near(
+            p.scene_at(time).unwrap().effects.camera.unwrap().opacity,
+            expected,
+        );
+    }
+    let prepared = PreparedScene::new(&p).unwrap();
+    for time in [0.0, 0.5, 1.0, 3.5, 5.5] {
+        assert_eq!(prepared.sample(time), p.scene_at(time));
+    }
+    p.camera.active_ranges = Some(vec![]);
+    near(
+        p.scene_at(0.5).unwrap().effects.camera.unwrap().opacity,
+        0.0,
+    );
+    assert_eq!(ffmpeg_camera_expressions(&p, 30.0).unwrap().opacity, "0");
+    p.camera.active_ranges = None;
+    near(
+        p.scene_at(0.5).unwrap().effects.camera.unwrap().opacity,
+        0.8,
+    );
+    p.camera.active_ranges = Some(vec![TimeRange {
+        start: 2.0,
+        end: 1.0,
+    }]);
+    assert!(p.validate().is_err());
+}
+#[test]
+fn idle_cursor_fades_but_click_reveals_again() {
+    let mut p = project();
+    p.cursor.hide_when_idle = true;
+    p.cursor.idle_delay = 1.0;
+    p.pointer_events = vec![
+        pointer(0.0, 0.2, 0.3, "move"),
+        pointer(4.0, 0.5, 0.5, "leftClick"),
+    ];
+    near(p.scene_at(2.0).unwrap().effects.cursor_opacity, 0.0);
+    let scene = p.scene_at(4.0).unwrap();
+    near(scene.effects.cursor_opacity, 1.0);
+    near(scene.effects.click_opacity, 1.0);
+}
+#[test]
+fn screen_projection_and_intro_have_stable_endpoints() {
+    let mut p = project();
+    let base = p.scene_at(2.0).unwrap().effects.screen;
+    assert_eq!(
+        base.corners,
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+    );
+    p.intro = Intro {
+        enabled: true,
+        preset: "light3D".into(),
+        duration: 2.0,
+        ..Default::default()
+    };
+    near(p.scene_at(0.0).unwrap().effects.screen.opacity, 0.0);
+    assert_eq!(p.scene_at(2.0).unwrap().effects.screen, base);
+    p.screen_motions.push(ScreenMotion {
+        start: 4.0,
+        duration: 2.0,
+        rotation_y: 25.0,
+        ..Default::default()
+    });
+    let tilted = p.scene_at(5.0).unwrap().effects.screen;
+    assert_ne!(tilted.corners, base.corners);
+    assert!(tilted.corners.iter().flatten().all(|v| v.is_finite()));
+    near(p.scene_at(8.0).unwrap().effects.screen.rotation_y, 0.0);
+}
+#[test]
+fn timed_overlays_end_and_follow_ripple_edits() {
+    let mut p = project();
+    p.stickers.push(Sticker {
+        start: 8.0,
+        duration: 3.0,
+        source_path: "logo.png".into(),
+        ..Default::default()
+    });
+    p.redactions.push(Redaction {
+        start: 8.0,
+        duration: 3.0,
+        ..Default::default()
+    });
+    assert_eq!(p.scene_at(9.0).unwrap().effects.stickers.len(), 1);
+    assert!(p.scene_at(11.0).unwrap().effects.redactions.is_empty());
+    p.split_at(5.0).unwrap();
+    let id = p.segments[0].id.clone();
+    p.delete_segment(&id).unwrap();
+    near(p.stickers[0].start, 3.0);
+    near(p.redactions[0].start, 3.0);
+    assert_eq!(p.scene_at(4.0).unwrap().effects.redactions.len(), 1);
+}
+#[test]
+fn edit_action_accepts_frontend_camelcase_contract() {
+    let p = project();
+    let action: EditAction =
+        serde_json::from_value(json!({"type":"rate","segmentId":p.segments[0].id,"rate":2.0}))
+            .unwrap();
+    near(apply_edit(&p, action).unwrap().output_duration(), 10.0);
+}
+#[test]
+fn effects_validation_rejects_invalid_blur_rect_and_clock() {
+    let mut p = project();
+    p.redactions.push(Redaction {
+        x: 0.9,
+        width: 0.5,
+        ..Default::default()
+    });
+    assert!(p.validate().is_err());
+    p.redactions.clear();
+    p.camera.time_scale = 0.0;
+    assert!(p.validate().is_err());
+}
+#[test]
+fn camera_and_sticker_assets_are_portable() {
+    let temp = Temp::new();
+    let screen = temp.0.join("screen.mp4");
+    let camera = temp.0.join("camera.mp4");
+    let sticker = temp.0.join("logo.png");
+    std::fs::write(&screen, b"screen").unwrap();
+    std::fs::write(&camera, b"camera").unwrap();
+    std::fs::write(&sticker, b"png").unwrap();
+    let mut p = project();
+    p.source_path = screen.to_string_lossy().into_owned();
+    p.camera.source_path = camera.to_string_lossy().into_owned();
+    p.camera.enabled = true;
+    p.stickers.push(Sticker {
+        source_path: sticker.to_string_lossy().into_owned(),
+        ..Default::default()
+    });
+    let destination = temp.0.join("Assets.dogscproject");
+    save_project_package(&p, &destination).unwrap();
+    std::fs::remove_file(camera).unwrap();
+    std::fs::remove_file(sticker).unwrap();
+    let loaded = load_project_package(&destination, |_| panic!()).unwrap();
+    assert!(std::path::Path::new(&loaded.project.camera.source_path).is_file());
+    assert!(std::path::Path::new(&loaded.project.stickers[0].source_path).is_file());
+    assert!(loaded.warnings.is_empty());
+}
+impl Temp {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("dogsc-core-test-{}", new_id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+#[test]
+fn portable_package_save_load_and_resave() {
+    let temp = Temp::new();
+    let source = temp.0.join("source.mp4");
+    std::fs::write(&source, b"test media").unwrap();
+    let mut p = project();
+    p.source_path = source.to_string_lossy().into_owned();
+    let destination = temp.0.join("Portable.dogscproject");
+    let saved = save_project_package(&p, &destination).unwrap();
+    assert!(std::path::Path::new(&saved.source_path).is_file());
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(destination.join("project.json")).unwrap())
+            .unwrap();
+    assert!(manifest["sourcePath"]
+        .as_str()
+        .unwrap()
+        .starts_with("media/"));
+    let mut loaded = load_project_package(&destination, |_| {
+        panic!("Native package must not probe Swift metadata")
+    })
+    .unwrap()
+    .project;
+    loaded.name = "Second save".into();
+    save_project_package(&loaded, &destination).unwrap();
+    let again = load_project_package(&destination, |_| panic!()).unwrap();
+    assert_eq!(again.project.name, "Second save");
+}
+#[test]
+fn swift_package_save_as_preserves_all_assets_and_original_manifest() {
+    let temp = Temp::new();
+    let original = temp.0.join("Original.dogscproject");
+    std::fs::create_dir_all(original.join("media")).unwrap();
+    std::fs::write(original.join("media/screen.mp4"), b"screen").unwrap();
+    std::fs::write(original.join("media/camera.mov"), b"camera").unwrap();
+    let original_text = serde_json::to_string_pretty(&swift()).unwrap();
+    std::fs::write(original.join("project.json"), &original_text).unwrap();
+    let loaded = load_project_package(&original, |_| Ok(metadata())).unwrap();
+    let copied = temp.0.join("Edited.dogscproject");
+    let mut p = loaded.project;
+    p.name = "Windows edit".into();
+    save_project_package(&p, &copied).unwrap();
+    assert_eq!(
+        std::fs::read(copied.join("media/camera.mov")).unwrap(),
+        b"camera"
+    );
+    assert_eq!(
+        std::fs::read_to_string(copied.join("project.json")).unwrap(),
+        original_text
+    );
+    assert!(copied.join("windows-project.json").is_file());
+    assert_eq!(
+        load_project_package(&copied, |_| panic!())
+            .unwrap()
+            .project
+            .name,
+        "Windows edit"
+    );
+}

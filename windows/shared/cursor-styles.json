@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "viewBox": 32,
+  "description": "Cursor sprites shared by the WebView preview (src/cursorStyles.ts) and the FFmpeg export rasterizer (crates/dogsc-media/src/cursor.rs). Coordinates are in a 32-unit box scaled to the cursor size; the hotspot is placed exactly on the pointer.",
+  "styles": [
+    {
+      "id": "arrow",
+      "name": "白色箭头",
+      "hotspot": [4, 3],
+      "shadow": { "dx": 0, "dy": 0.9, "blur": 1.8, "color": "#00000055" },
+      "shapes": [
+        { "type": "polygon", "points": [[4, 3], [4, 26], [9.6, 20.6], [13.4, 29.2], [17.4, 27.4], [13.7, 19], [21.4, 19]], "fill": "#FFFFFF", "stroke": "#1D1F21", "strokeWidth": 1.6 }
+      ]
+    },
+    {
+      "id": "arrow-dark",
+      "name": "黑色箭头",
+      "hotspot": [4, 3],
+      "shadow": { "dx": 0, "dy": 0.9, "blur": 1.8, "color": "#00000066" },
+      "shapes": [
+        { "type": "polygon", "points": [[4, 3], [4, 26], [9.6, 20.6], [13.4, 29.2], [17.4, 27.4], [13.7, 19], [21.4, 19]], "fill": "#111214", "stroke": "#FFFFFF", "strokeWidth": 1.8 }
+      ]
+    },
+    {
+      "id": "pointing-hand",
+      "name": "指向手势",
+      "hotspot": [13.5, 3],
+      "shadow": { "dx": 0, "dy": 0.9, "blur": 1.8, "color": "#00000055" },
+      "shapes": [
+        { "type": "polygon", "points": [[12, 4.5], [12.4, 3.4], [13.5, 3], [14.6, 3.4], [15, 4.5], [15, 13], [15.4, 12.1], [16.5, 11.7], [17.6, 12.1], [18, 13], [18, 14], [18.4, 13.1], [19.5, 12.7], [20.6, 13.1], [21, 14], [21, 15], [21.4, 14.1], [22.5, 13.7], [23.6, 14.1], [24, 15], [24, 21.5], [23.2, 25], [21.5, 27.6], [19.5, 29], [13.5, 29], [11.6, 27.8], [7.2, 21.8], [6.8, 20.6], [7.2, 19.5], [8.3, 19.1], [9.4, 19.5], [12, 22]], "fill": "#FFFFFF", "stroke": "#1D1F21", "strokeWidth": 1.5 }
+      ]
+    },
+    {
+      "id": "crosshair",
+      "name": "十字准星",
+      "hotspot": [16, 16],
+      "shadow": { "dx": 0, "dy": 0.6, "blur": 1.4, "color": "#00000044" },
+      "shapes": [
+        { "type": "polygon", "points": [[15, 4], [17, 4], [17, 13], [15, 13]], "fill": "#111214", "stroke": "#FFFFFF", "strokeWidth": 1.2 },
+        { "type": "polygon", "points": [[15, 19], [17, 19], [17, 28], [15, 28]], "fill": "#111214", "stroke": "#FFFFFF", "strokeWidth": 1.2 },
+        { "type": "polygon", "points": [[4, 15], [13, 15], [13, 17], [4, 17]], "fill": "#111214", "stroke": "#FFFFFF", "strokeWidth": 1.2 },
+        { "type": "polygon", "points": [[19, 15], [28, 15], [28, 17], [19, 17]], "fill": "#111214", "stroke": "#FFFFFF", "strokeWidth": 1.2 },
+        { "type": "ellipse", "cx": 16, "cy": 16, "rx": 1.3, "ry": 1.3, "fill": "#111214", "stroke": "#FFFFFF", "strokeWidth": 0.9 }
+      ]
+    },
+    {
+      "id": "ibeam",
+      "name": "I 型光标",
+      "hotspot": [16, 16],
+      "shadow": { "dx": 0, "dy": 0.6, "blur": 1.4, "color": "#00000044" },
+      "shapes": [
+        { "type": "polygon", "points": [[11, 4], [14.4, 4], [16, 5.4], [17.6, 4], [21, 4], [21, 6], [18, 6], [17, 7], [17, 25], [18, 26], [21, 26], [21, 28], [17.6, 28], [16, 26.6], [14.4, 28], [11, 28], [11, 26], [14, 26], [15, 25], [15, 7], [14, 6], [11, 6]], "fill": "#111214", "stroke": "#FFFFFF", "strokeWidth": 1.2 }
+      ]
+    },
+    {
+      "id": "touch-dot",
+      "name": "触控圆点",
+      "hotspot": [16, 16],
+      "shadow": { "dx": 0, "dy": 0.9, "blur": 3.2, "color": "#00000061" },
+      "shapes": [
+        { "type": "ellipse", "cx": 16, "cy": 16, "rx": 12.3, "ry": 12.3, "fill": "#B8B8B8E0", "stroke": "#FFFFFFB8", "strokeWidth": 1.4 }
+      ]
+    },
+    {
+      "id": "spotlight-ring",
+      "name": "高亮光圈",
+      "hotspot": [16, 16],
+      "shadow": null,
+      "shapes": [
+        { "type": "ellipse", "cx": 16, "cy": 16, "rx": 14, "ry": 14, "fill": "#FFD54A3A", "stroke": "#FFD54AD9", "strokeWidth": 2 },
+        { "type": "ellipse", "cx": 16, "cy": 16, "rx": 2.2, "ry": 2.2, "fill": "#FFD54AFF", "stroke": "#FFFFFFCC", "strokeWidth": 0.8 }
+      ]
+    }
+  ]
+}

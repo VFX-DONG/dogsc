@@ -1,0 +1,633 @@
+//! One capture producer, bounded latest-frame delivery to native HTTP preview and recording.
+use crate::{MediaEngine, RecordingOptions, Region, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorOptions {
+    pub source_id: String,
+    pub source_kind: String,
+    pub region: Option<Region>,
+    pub fps: u32,
+}
+impl From<&RecordingOptions> for MonitorOptions {
+    fn from(v: &RecordingOptions) -> Self {
+        Self {
+            source_id: v.source_id.clone(),
+            source_kind: v.source_kind.clone(),
+            region: v.region.clone(),
+            fps: v.fps,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorStatus {
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    pub backend: String,
+    pub encoder: String,
+    pub shared_capture: bool,
+    pub fps: u32,
+    pub state: String,
+    pub error: Option<String>,
+    pub frames: u64,
+    pub preview_clients: usize,
+}
+pub(crate) struct Frame {
+    pub pixels: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+#[derive(Default)]
+pub(crate) struct Latest {
+    pub frame: Option<Arc<Frame>>,
+    pub count: u64,
+    pub error: Option<String>,
+    /// Window capture: on-screen part of the window (relative to its visible
+    /// frame) that the latest frame shows. Off-screen parts are cropped away.
+    pub view: Option<(u32, u32, u32, u32)>,
+    /// While recording, the view is frozen so every frame keeps one size.
+    pub lock_view: bool,
+}
+pub(crate) struct MonitorSession {
+    pub options: MonitorOptions,
+    pub latest: Arc<Mutex<Latest>>,
+    status: MonitorStatus,
+    stop: Arc<AtomicBool>,
+    clients: Arc<AtomicUsize>,
+    #[cfg(windows)]
+    capture: Option<wgc::Control>,
+}
+impl Drop for MonitorSession {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        #[cfg(windows)]
+        if let Some(c) = self.capture.take() {
+            let _ = c.stop();
+        }
+    }
+}
+impl MonitorSession {
+    pub(crate) fn status(&self) -> MonitorStatus {
+        let mut s = self.status.clone();
+        if let Ok(latest) = self.latest.lock() {
+            s.frames = latest.count;
+            s.error = latest.error.clone();
+            if let Some(frame) = &latest.frame {
+                s.width = frame.width;
+                s.height = frame.height;
+            }
+        }
+        #[cfg(windows)]
+        if self.capture.as_ref().is_some_and(|c| c.is_finished()) && s.error.is_none() {
+            s.error = Some("Capture source closed or capture thread stopped".into());
+        }
+        #[cfg(windows)]
+        if let Some(hwnd) = self
+            .options
+            .source_id
+            .strip_prefix("window:")
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn IsWindow(hwnd: *mut std::ffi::c_void) -> i32;
+                fn IsIconic(hwnd: *mut std::ffi::c_void) -> i32;
+            }
+            if unsafe { IsWindow(hwnd as *mut _) == 0 || IsIconic(hwnd as *mut _) != 0 } {
+                s.error = Some(
+                    "Selected window is closed or minimized; end recording and reselect a visible source"
+                        .into(),
+                );
+            }
+        }
+        if let Some(error) = &s.error {
+            if let Ok(mut latest) = self.latest.lock() {
+                latest.error = Some(error.clone());
+            }
+        }
+        s.state = if s.error.is_some() { "error" } else { "live" }.into();
+        s.preview_clients = self.clients.load(Ordering::Relaxed);
+        s
+    }
+}
+impl MediaEngine {
+    pub fn start_monitor(&mut self, options: MonitorOptions) -> Result<MonitorStatus> {
+        self.release_monitor_after_recording = false;
+        if let Some(m) = &self.monitor {
+            if m.options == options && m.status().error.is_none() {
+                return Ok(m.status());
+            }
+        }
+        if self
+            .recording_status()
+            .is_some_and(|s| s.state == "recording")
+        {
+            return Err("Pause recording before changing the capture source".into());
+        }
+        if !(1..=120).contains(&options.fps) {
+            return Err("Monitor FPS must be between 1 and 120".into());
+        }
+        let source = self
+            .list_sources()?
+            .into_iter()
+            .find(|s| s.id == options.source_id)
+            .ok_or("Selected capture source no longer exists")?;
+        if let Some(r) = &options.region {
+            if source.kind == "window"
+                || r.width < 2
+                || r.height < 2
+                || r.x < source.x
+                || r.y < source.y
+                || i64::from(r.x) + i64::from(r.width)
+                    > i64::from(source.x) + i64::from(source.width)
+                || i64::from(r.y) + i64::from(r.height)
+                    > i64::from(source.y) + i64::from(source.height)
+            {
+                return Err("Region must be inside the selected display".into());
+            }
+        }
+        // Keep the previous source alive until replacement successfully starts.
+        let latest = Arc::new(Mutex::new(Latest::default()));
+        #[cfg(windows)]
+        let capture = wgc::start(&options, source.x, source.y, latest.clone())?;
+        #[cfg(not(windows))]
+        return Err("Windows Graphics Capture requires Windows".into());
+        #[cfg(windows)]
+        {
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while latest.lock().unwrap().frame.is_none() {
+                if capture.is_finished() || Instant::now() > deadline {
+                    let source_error = latest.lock().unwrap().error.clone();
+                    let _ = capture.stop();
+                    return Err(source_error.unwrap_or_else(|| "Windows Graphics Capture produced no frame; source may be minimized, protected, or unavailable".into()));
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            let frame = latest.lock().unwrap().frame.clone().unwrap();
+            let encoder = self.recording_encoder();
+            let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+            let token = dogsc_core::new_id();
+            let url = format!(
+                "http://127.0.0.1:{}/{token}/stream.mjpg",
+                listener.local_addr().map_err(|e| e.to_string())?.port()
+            );
+            let stop = Arc::new(AtomicBool::new(false));
+            let clients = Arc::new(AtomicUsize::new(0));
+            serve(
+                listener,
+                format!("/{token}/stream.mjpg"),
+                latest.clone(),
+                stop.clone(),
+                clients.clone(),
+            );
+            let status = MonitorStatus {
+                url,
+                width: frame.width,
+                height: frame.height,
+                backend: "Windows Graphics Capture (D3D11 + CPU readback)".into(),
+                encoder,
+                shared_capture: true,
+                fps: options.fps,
+                state: "live".into(),
+                error: None,
+                frames: 0,
+                preview_clients: 0,
+            };
+            self.monitor = Some(MonitorSession {
+                options,
+                latest,
+                status,
+                stop,
+                clients,
+                capture: Some(capture),
+            });
+            Ok(self.monitor.as_ref().unwrap().status())
+        }
+    }
+    /// Freeze (or release) the cropped window view so a recording part keeps
+    /// one frame size even if the window is dragged further on/off screen.
+    pub(crate) fn lock_window_view(&self, lock: bool) {
+        if let Some(m) = &self.monitor {
+            if let Ok(mut latest) = m.latest.lock() {
+                latest.lock_view = lock;
+            }
+        }
+    }
+    pub fn stop_monitor(&mut self) -> Result<()> {
+        if self
+            .recording_status()
+            .is_some_and(|s| s.state == "recording")
+        {
+            self.release_monitor_after_recording = true;
+            return Ok(());
+        }
+        self.monitor.take();
+        Ok(())
+    }
+    pub fn monitor_status(&self) -> Option<MonitorStatus> {
+        self.monitor.as_ref().map(MonitorSession::status)
+    }
+}
+fn serve(
+    listener: TcpListener,
+    path: String,
+    latest: Arc<Mutex<Latest>>,
+    stop: Arc<AtomicBool>,
+    clients: Arc<AtomicUsize>,
+) {
+    let _ = listener.set_nonblocking(true);
+    thread::spawn(move || {
+        while !stop.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    if clients.load(Ordering::Relaxed) >= 4 {
+                        continue;
+                    }
+                    let (path, latest, stop, clients) =
+                        (path.clone(), latest.clone(), stop.clone(), clients.clone());
+                    thread::spawn(move || {
+                        let _ = stream_client(stream, &path, latest, stop, clients);
+                    });
+                }
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    });
+}
+fn stream_client(
+    mut stream: TcpStream,
+    path: &str,
+    latest: Arc<Mutex<Latest>>,
+    stop: Arc<AtomicBool>,
+    clients: Arc<AtomicUsize>,
+) -> std::io::Result<()> {
+    // Accepted sockets inherit the listener's nonblocking mode on Windows.
+    stream.set_nonblocking(false)?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let mut request = [0u8; 8192];
+    let len = stream.read(&mut request)?;
+    let request = String::from_utf8_lossy(&request[..len]);
+    if request.lines().next() != Some(&format!("GET {path} HTTP/1.1")) {
+        stream.write_all(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )?;
+        return Ok(());
+    }
+    clients.fetch_add(1, Ordering::Relaxed);
+    struct Client(Arc<AtomicUsize>);
+    impl Drop for Client {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    let _client = Client(clients);
+    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=dogsc-frame\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n")?;
+    stream.set_read_timeout(Some(Duration::from_millis(1)))?;
+    let mut previous = 0;
+    while !stop.load(Ordering::Acquire) {
+        let mut probe = [0u8; 1];
+        match stream.peek(&mut probe) {
+            Ok(0) => break,
+            Err(error)
+                if !matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                break
+            }
+            _ => {}
+        }
+        let tick = std::time::Instant::now();
+        let (frame, count, error) = {
+            let guard = latest.lock().unwrap();
+            (guard.frame.clone(), guard.count, guard.error.is_some())
+        };
+        if error {
+            break;
+        }
+        if count != previous {
+            if let Some(frame) = frame {
+                let jpeg = preview_jpeg(&frame).map_err(std::io::Error::other)?;
+                write!(
+                    stream,
+                    "--dogsc-frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                    jpeg.len()
+                )?;
+                stream.write_all(&jpeg)?;
+                stream.write_all(b"\r\n")?;
+                previous = count;
+            }
+        }
+        // Pace at ~30 fps including the encode time, so a sharper frame does not lower the rate.
+        thread::sleep(Duration::from_millis(33).saturating_sub(tick.elapsed()).max(Duration::from_millis(4)));
+    }
+    Ok(())
+}
+/// Longest edge of the live preview stream. Larger sources are averaged down.
+const PREVIEW_MAX_EDGE: u32 = 1600;
+const PREVIEW_QUALITY: u8 = 82;
+
+/// Area-averaged downscale to RGB. Nearest-neighbour sampling made text and
+/// thin UI lines shimmer and alias in the live view.
+pub(crate) fn preview_rgb(frame: &Frame, max_edge: u32) -> (Vec<u8>, u32, u32) {
+    let (sw, sh) = (frame.width.max(1), frame.height.max(1));
+    let scale = (f64::from(max_edge) / f64::from(sw.max(sh))).min(1.0);
+    let width = ((f64::from(sw) * scale).round() as u32).max(1);
+    let height = ((f64::from(sh) * scale).round() as u32).max(1);
+    let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+    if width == sw && height == sh {
+        for pixel in frame.pixels.chunks_exact(4).take((sw * sh) as usize) {
+            rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        }
+        return (rgb, width, height);
+    }
+    let stride = sw as usize * 4;
+    for y in 0..height {
+        let y0 = (u64::from(y) * u64::from(sh) / u64::from(height)) as usize;
+        let y1 = ((u64::from(y + 1) * u64::from(sh) / u64::from(height)) as usize).max(y0 + 1);
+        for x in 0..width {
+            let x0 = (u64::from(x) * u64::from(sw) / u64::from(width)) as usize;
+            let x1 = ((u64::from(x + 1) * u64::from(sw) / u64::from(width)) as usize).max(x0 + 1);
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            for row in y0..y1 {
+                let line = &frame.pixels[row * stride + x0 * 4..row * stride + x1 * 4];
+                for pixel in line.chunks_exact(4) {
+                    b += u32::from(pixel[0]);
+                    g += u32::from(pixel[1]);
+                    r += u32::from(pixel[2]);
+                }
+            }
+            let n = ((y1 - y0) * (x1 - x0)) as u32;
+            rgb.extend_from_slice(&[((r + n / 2) / n) as u8, ((g + n / 2) / n) as u8, ((b + n / 2) / n) as u8]);
+        }
+    }
+    (rgb, width, height)
+}
+
+fn preview_jpeg(frame: &Frame) -> Result<Vec<u8>> {
+    let (rgb, width, height) = preview_rgb(frame, PREVIEW_MAX_EDGE);
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, PREVIEW_QUALITY)
+        .encode(&rgb, width as u16, height as u16, jpeg_encoder::ColorType::Rgb)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn preview_encode_cost() {
+        for (w, h) in [(1920u32, 1080u32), (2560, 1440), (3840, 2160)] {
+            let pixels: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect();
+            let frame = Frame { pixels, width: w, height: h };
+            let start = std::time::Instant::now();
+            for _ in 0..10 { preview_jpeg(&frame).unwrap(); }
+            println!("{w}x{h}: {:.1} ms/frame", start.elapsed().as_secs_f64() * 100.0);
+        }
+    }
+
+    #[test]
+    fn preview_downscale_averages_and_keeps_aspect() {
+        // 4×2 BGRA: left half black, right half white; scaled to 2×1 by area averaging.
+        let mut pixels = Vec::new();
+        for _ in 0..2 {
+            for x in 0..4 {
+                let v = if x < 2 { 0 } else { 255 };
+                pixels.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let frame = Frame { pixels, width: 4, height: 2 };
+        let (rgb, w, h) = preview_rgb(&frame, 2);
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(rgb, vec![0, 0, 0, 255, 255, 255]);
+        // A thin one-pixel line survives as grey instead of vanishing.
+        let mut pixels = vec![0u8; 4 * 4 * 4];
+        for y in 0..4 { pixels[(y * 4 + 1) * 4..(y * 4 + 1) * 4 + 3].copy_from_slice(&[255, 255, 255]); }
+        let frame = Frame { pixels, width: 4, height: 4 };
+        let (rgb, w, _) = preview_rgb(&frame, 2);
+        assert_eq!(w, 2);
+        assert_eq!(rgb[0], 128, "half of each 2×2 block is the white line");
+        // Small sources are passed through unscaled; BGRA becomes RGB.
+        let frame = Frame { pixels: vec![10, 20, 30, 255], width: 1, height: 1 };
+        assert_eq!(preview_rgb(&frame, 1600), (vec![30, 20, 10], 1, 1));
+    }
+    #[test]
+    fn http_preview_requires_token_and_releases_disconnected_static_client() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        assert!(address.ip().is_loopback());
+        let latest = Arc::new(Mutex::new(Latest {
+            frame: Some(Arc::new(Frame {
+                pixels: [40, 100, 220, 255].repeat(16 * 12),
+                width: 16,
+                height: 12,
+            })),
+            count: 1,
+            error: None,
+            ..Default::default()
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let clients = Arc::new(AtomicUsize::new(0));
+        serve(
+            listener,
+            "/secret/stream.mjpg".into(),
+            latest,
+            stop.clone(),
+            clients.clone(),
+        );
+        let mut invalid = TcpStream::connect(address).unwrap();
+        invalid
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        invalid
+            .write_all(b"GET /bad/stream.mjpg HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut buf = [0; 4096];
+        let n = invalid.read(&mut buf).unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("404"));
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        stream
+            .write_all(b"GET /secret/stream.mjpg HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut bytes = vec![];
+        while !bytes.windows(2).any(|w| w == [255, 217]) {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&buf[..n]);
+        }
+        assert!(String::from_utf8_lossy(&bytes[..100]).contains("multipart/x-mixed-replace"));
+        assert_eq!(clients.load(Ordering::Relaxed), 1);
+        drop(stream);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while clients.load(Ordering::Relaxed) != 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        stop.store(true, Ordering::Release);
+        assert_eq!(clients.load(Ordering::Relaxed), 0);
+    }
+}
+#[cfg(windows)]
+mod wgc {
+    use super::*;
+    use windows_capture::{
+        capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
+        frame::Frame as NativeFrame,
+        graphics_capture_api::InternalCaptureControl,
+        monitor::Monitor,
+        settings::*,
+        window::Window,
+    };
+    pub(super) struct Handler {
+        flags: Flags,
+        last: Instant,
+    }
+    pub(super) type Control = CaptureControl<Handler, String>;
+    pub(super) struct Flags {
+        latest: Arc<Mutex<Latest>>,
+        crop: Option<(u32, u32, u32, u32)>,
+        window: Option<usize>,
+        fps: u32,
+    }
+    impl GraphicsCaptureApiHandler for Handler {
+        type Flags = Flags;
+        type Error = String;
+        fn new(ctx: Context<Flags>) -> Result<Self> {
+            Ok(Self {
+                flags: ctx.flags,
+                last: Instant::now() - Duration::from_secs(1),
+            })
+        }
+        fn on_frame_arrived(
+            &mut self,
+            frame: &mut NativeFrame,
+            control: InternalCaptureControl,
+        ) -> Result<()> {
+            if self.last.elapsed() + Duration::from_millis(1)
+                < Duration::from_secs_f64(1.0 / f64::from(self.flags.fps))
+            {
+                return Ok(());
+            }
+            self.last = Instant::now();
+            let result: Result<()> = (|| {
+                let mut buffer = if let Some((x, y, w, h)) = self.flags.crop {
+                    frame.buffer_crop(x, y, x + w, y + h)
+                } else if let Some(window) = self.flags.window {
+                    let (x, y, w, h) =
+                        crate::sources::window_capture_crop(window, frame.width(), frame.height())?;
+                    let (vx, vy, vw, vh) = {
+                        let mut latest = self.flags.latest.lock().unwrap();
+                        match latest.view {
+                            Some(view) if latest.lock_view => view,
+                            _ => *latest.view.insert(crate::sources::window_view(window, w, h)),
+                        }
+                    };
+                    if vx + vw > w || vy + vh > h {
+                        return Err("Capture window shrank while recording; end recording and reselect the window".into());
+                    }
+                    crate::sources::set_window_view(window, (vx, vy, vw, vh));
+                    frame.buffer_crop(x + vx, y + vy, x + vx + vw, y + vy + vh)
+                } else {
+                    // Preserve the full visible window, matching source bounds
+                    // and pointer coordinates from DWMWA_EXTENDED_FRAME_BOUNDS.
+                    frame.buffer()
+                }
+                .map_err(|e| e.to_string())?;
+                let (width, height, pitch) =
+                    (buffer.width(), buffer.height(), buffer.row_pitch() as usize);
+                let bytes = buffer.as_raw_buffer();
+                let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+                for row in bytes.chunks(pitch).take(height as usize) {
+                    pixels.extend_from_slice(&row[..width as usize * 4]);
+                }
+                let mut latest = self.flags.latest.lock().unwrap();
+                latest.frame = Some(Arc::new(Frame {
+                    pixels,
+                    width,
+                    height,
+                }));
+                latest.count += 1;
+                Ok(())
+            })();
+            if let Err(error) = &result {
+                self.flags.latest.lock().unwrap().error = Some(error.clone());
+                control.stop();
+            }
+            result
+        }
+        fn on_closed(&mut self) -> Result<()> {
+            self.flags.latest.lock().unwrap().error = Some("Capture source was closed".into());
+            Ok(())
+        }
+    }
+    pub(super) fn start(
+        options: &MonitorOptions,
+        x: i32,
+        y: i32,
+        latest: Arc<Mutex<Latest>>,
+    ) -> Result<Control> {
+        let flags = Flags {
+            latest,
+            window: options
+                .source_id
+                .strip_prefix("window:")
+                .and_then(|handle| handle.parse().ok()),
+            crop: options
+                .region
+                .as_ref()
+                .map(|r| ((r.x - x) as u32, (r.y - y) as u32, r.width, r.height)),
+            fps: options.fps,
+        };
+        macro_rules! settings {
+            ($item:expr) => {
+                Settings::new(
+                    $item,
+                    CursorCaptureSettings::WithoutCursor,
+                    DrawBorderSettings::Default,
+                    SecondaryWindowSettings::Default,
+                    MinimumUpdateIntervalSettings::Default,
+                    DirtyRegionSettings::Default,
+                    ColorFormat::Bgra8,
+                    flags,
+                )
+            };
+        }
+        if let Some(handle) = options.source_id.strip_prefix("window:") {
+            let handle = handle
+                .parse::<usize>()
+                .map_err(|_| "Invalid window handle")?;
+            Handler::start_free_threaded(settings!(Window::from_raw_hwnd(
+                handle as *mut std::ffi::c_void
+            )))
+            .map_err(|e| e.to_string())
+        } else {
+            let index = options
+                .source_id
+                .strip_prefix("display:")
+                .ok_or("Invalid display")?
+                .parse::<usize>()
+                .map_err(|_| "Invalid display index")?;
+            let monitor = Monitor::from_index(index + 1).map_err(|e| e.to_string())?;
+            Handler::start_free_threaded(settings!(monitor)).map_err(|e| e.to_string())
+        }
+    }
+}

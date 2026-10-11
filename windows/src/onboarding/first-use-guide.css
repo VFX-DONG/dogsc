@@ -1,0 +1,48 @@
+/* First-use guide: intro animation and spotlight tour. */
+.guide-intro { position: fixed; inset: 0; z-index: 50000; display: grid; place-items: center; align-content: center; gap: 0; color: white; cursor: default;
+  background: radial-gradient(circle at 50% 46%, transparent 30%, rgba(0, 0, 0, .46) 100%), rgba(5, 5, 5, .62); backdrop-filter: blur(22px) saturate(1.1);
+  animation: guide-fade-in 550ms ease both, guide-fade-out 520ms ease 2.7s forwards; }
+.guide-intro-glow { position: absolute; width: min(820px, 90vmin); aspect-ratio: 1; border-radius: 50%; top: 50%; left: 50%; transform: translate(-50%, -62%);
+  background: radial-gradient(circle, rgba(219, 235, 255, .16), rgba(219, 235, 255, .045) 45%, transparent 70%); animation: guide-fade-in 1.1s ease .1s both; }
+.guide-intro-mark { position: relative; width: 132px; height: 132px; margin-bottom: 34px; }
+.guide-intro-mark img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 28px; filter: drop-shadow(0 18px 30px rgba(0, 0, 0, .42));
+  animation: guide-icon-in 1s cubic-bezier(.16, 1, .3, 1) .15s both; }
+.guide-intro-ring { position: absolute; inset: -33px; width: calc(100% + 66px); height: calc(100% + 66px); overflow: visible; animation: guide-ring-out .6s ease 1.26s forwards; }
+.guide-intro-ring circle:first-child { fill: none; stroke: rgba(255, 255, 255, .36); stroke-width: 1.25; stroke-dasharray: 1; stroke-dashoffset: 1; transform: rotate(-90deg); transform-origin: center;
+  animation: guide-ring-draw .86s cubic-bezier(.62, 0, .3, 1) .4s forwards; }
+.guide-intro-head { fill: #ff4f4a; filter: drop-shadow(0 0 6px #ff4f4a); transform-origin: 100px 100px; opacity: 0;
+  animation: guide-head-travel .86s cubic-bezier(.62, 0, .3, 1) .4s forwards; }
+.guide-intro-wordmark { display: flex; font: 600 58px/1.05 "Alibaba PuHuiTi 3", "Segoe UI", sans-serif; letter-spacing: .01em; overflow: hidden; }
+.guide-intro-wordmark span { display: inline-block; transform: translateY(105%); animation: guide-letter-in .7s cubic-bezier(.16, 1, .3, 1) both; animation-delay: calc(.92s + var(--letter) * .055s); }
+.guide-intro-subtitle { margin: 14px 0 0; font-size: 17px; letter-spacing: .4em; text-indent: .4em; color: rgba(255, 255, 255, .6); animation: guide-rise-in .7s ease 1.36s both; }
+.guide-intro-skip { position: absolute; bottom: max(40px, 6vh); left: 0; right: 0; margin: 0; text-align: center; font-size: 12px; color: rgba(255, 255, 255, .4); animation: guide-fade-in .5s ease .7s both; }
+@keyframes guide-fade-in { from { opacity: 0; } }
+@keyframes guide-fade-out { to { opacity: 0; visibility: hidden; } }
+@keyframes guide-icon-in { from { opacity: 0; transform: scale(1.2); filter: blur(10px) drop-shadow(0 18px 30px rgba(0, 0, 0, .42)); } }
+@keyframes guide-ring-draw { to { stroke-dashoffset: 0; } }
+@keyframes guide-head-travel { 0% { opacity: 1; transform: rotate(0deg); } 100% { opacity: 1; transform: rotate(360deg); } }
+@keyframes guide-ring-out { to { opacity: 0; transform: scale(1.08); } }
+@keyframes guide-letter-in { to { transform: translateY(0); } }
+@keyframes guide-rise-in { from { opacity: 0; transform: translateY(9px); } }
+
+.guide-layer { position: fixed; inset: 0; z-index: 49000; pointer-events: none; }
+.guide-shade { position: absolute; inset: 0; background: rgba(10, 10, 10, .48); animation: guide-fade-in .3s ease both; }
+.guide-spotlight { position: absolute; box-shadow: 0 0 0 200vmax rgba(10, 10, 10, .48), 0 0 0 1.5px rgba(255, 255, 255, .86) inset;
+  transition: left .36s cubic-bezier(.3, 0, .1, 1), top .36s cubic-bezier(.3, 0, .1, 1), width .36s cubic-bezier(.3, 0, .1, 1), height .36s cubic-bezier(.3, 0, .1, 1), border-radius .36s; }
+.guide-card { position: absolute; width: min(320px, calc(100vw - 28px)); min-height: 160px; padding: 18px; border-radius: 16px; pointer-events: auto;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: 0 18px 50px rgba(0, 0, 0, .28); animation: guide-fade-in .3s ease .12s both;
+  transition: left .36s cubic-bezier(.3, 0, .1, 1), top .36s cubic-bezier(.3, 0, .1, 1); display: flex; flex-direction: column; }
+.guide-card header { display: flex; align-items: center; gap: 10px; }
+.guide-card-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: var(--accent); color: var(--accent-ink); flex-shrink: 0; }
+.guide-card header strong { font-size: 15px; font-weight: 600; }
+.guide-card p { margin: 12px 0 0; font-size: 13px; line-height: 1.65; opacity: .72; flex: 1; }
+.guide-card footer { display: flex; align-items: center; gap: 6px; margin-top: 18px; }
+.guide-progress { display: inline-flex; gap: 4px; margin-right: auto; }
+.guide-progress i { width: 5px; height: 5px; border-radius: 3px; background: var(--border); transition: width .2s, background .2s; }
+.guide-progress i.current { width: 16px; background: var(--accent-ink); }
+.guide-skip { font-size: 11px; color: var(--muted); padding: 6px 8px; border-radius: 7px; }
+.guide-skip:hover { background: var(--soft); }
+.guide-back { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; border: 1px solid var(--border); }
+.guide-primary { display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 12px; border-radius: 9px; font-size: 12px; font-weight: 600; background: var(--accent-ink); color: var(--surface); }
+.guide-primary:focus-visible, .guide-back:focus-visible, .guide-skip:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .guide-spotlight, .guide-card { transition: none; } }

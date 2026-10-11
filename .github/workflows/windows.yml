@@ -1,0 +1,54 @@
+name: Windows build
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['windows/**', '.github/workflows/windows.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Frontend dependencies
+        working-directory: windows
+        run: npm ci
+      - name: Prepare pinned compact media runtime
+        working-directory: windows
+        shell: pwsh
+        run: |
+          ./prepare-media-runtime.ps1
+          "DOGSC_FFMPEG=$((Resolve-Path 'src-tauri/resources/runtime/ffmpeg.exe').Path)" >> $env:GITHUB_ENV
+          "DOGSC_FFPROBE=$((Resolve-Path 'src-tauri/resources/runtime/ffprobe.exe').Path)" >> $env:GITHUB_ENV
+      - name: Core tests
+        run: cargo test --locked --manifest-path windows/crates/dogsc-core/Cargo.toml
+      - name: Media unit tests
+        run: cargo test --locked --manifest-path windows/crates/dogsc-media/Cargo.toml
+      - name: Packaged codec compatibility
+        working-directory: windows
+        run: node tests/runtime-formats.mjs
+      - name: Frontend, localization and scene parity tests
+        working-directory: windows
+        shell: pwsh
+        run: |
+          Get-ChildItem tests -Filter *.mjs | Where-Object Name -ne 'runtime-formats.mjs' | ForEach-Object {
+            Write-Host "== $($_.Name)"
+            node $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "$($_.Name) failed" }
+          }
+      - name: Build desktop application
+        working-directory: windows
+        run: npm run tauri -- build --bundles nsis --config src-tauri/runtime-bundle.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dogsc-windows-x64
+          path: |
+            windows/src-tauri/target/release/bundle/nsis/*.exe
+            windows/src-tauri/target/release/dogsc-windows.exe

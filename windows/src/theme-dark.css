@@ -1,0 +1,115 @@
+/*
+ * Dark theme: neutral greys with a blue accent, modelled on Blender's default
+ * theme. Loaded last so it replaces the older green-tinted dark overrides.
+ */
+[data-theme="dark"] {
+  --surface: #2b2b2b;
+  --raised: #333333;
+  --canvas: #1f1f1f;
+  --border: #3d3d3d;
+  --text: #e3e3e3;
+  --muted: #9a9a9a;
+  --soft: #363636;
+  --accent: #2e4363;
+  --accent-ink: #9cbcec;
+  --accent-strong: #4772b3;
+  --accent-strong-hover: #5682c6;
+  --dot: #2c2c2c;
+  --shadow: 0 4px 18px #00000040;
+  --playhead: #5b8ee0;
+  background: var(--canvas);
+}
+
+/* Chrome */
+[data-theme="dark"] .browser-banner { background: #2a2f38; color: #a9b3c2; }
+[data-theme="dark"] .button.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+[data-theme="dark"] .button.primary:hover:not(:disabled) { background: var(--accent-strong-hover); border-color: var(--accent-strong-hover); }
+[data-theme="dark"] .range-control > span { color: #b5b5b5; }
+[data-theme="dark"] input[type="range"] { accent-color: var(--accent-strong); }
+[data-theme="dark"] :is(button, input, select, textarea):focus-visible { outline-color: var(--accent-strong); }
+[data-theme="dark"] .tool-rail button.active { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
+[data-theme="dark"] .settings-toggle[aria-checked=true],
+[data-theme="dark"] .toggle-row input:checked + .toggle-track { background: var(--accent-strong); }
+[data-theme="dark"] .toggle-row input:focus-visible + .toggle-track { box-shadow: 0 0 0 2px var(--accent-strong); }
+[data-theme="dark"] .swatches button.selected,
+[data-theme="dark"] .frame-presets button.selected,
+[data-theme="dark"] .effect-presets button.selected,
+[data-theme="dark"] .source-list > button.selected,
+[data-theme="dark"] .capture-modes > button.selected { border-color: var(--accent-strong); background-color: #2e436380; color: var(--text); }
+[data-theme="dark"] .effect-presets button > span { background: #3a3a3a; border-color: #4a4a4a; }
+[data-theme="dark"] .round-control { background: #333; }
+[data-theme="dark"] .round-control.enabled { color: var(--accent-ink); background: var(--accent); }
+[data-theme="dark"] .round-control.enabled i { background: var(--accent-strong); }
+[data-theme="dark"] .export-progress progress { accent-color: var(--accent-strong); }
+[data-theme="dark"] .export-success { color: #8fd19e; }
+[data-theme="dark"] .empty-landscape, [data-theme="dark"] .camera-proxy-status { background-color: #262626; }
+[data-theme="dark"] .mini-frame { border-color: #555; }
+
+/* Material library */
+[data-theme="dark"] .material-library-card.is-selected,
+[data-theme="dark"] .material-library-card:focus-visible { border-color: var(--accent-strong); box-shadow: 0 0 0 1px var(--accent-strong); }
+[data-theme="dark"] .material-library-use-count { background: var(--accent-strong); color: #fff; }
+[data-theme="dark"] .material-library-rename input { border-color: var(--accent-strong); }
+[data-theme="dark"] .material-library-resizer:hover,
+[data-theme="dark"] .material-library-resizer:focus-visible { background: var(--accent-strong); }
+[data-theme="dark"] .material-drag-preview { border-color: var(--accent-strong); }
+[data-theme="dark"] .preview-stage.library-drop-active { outline-color: var(--accent-strong); box-shadow: inset 0 0 0 2px var(--accent-strong); }
+[data-theme="dark"] .preview-drop-hint { background: var(--accent-strong); color: #fff; }
+[data-theme="dark"] .project-choice-card:not(:disabled):hover { border-color: #5a5a5a; }
+
+/* Timeline */
+[data-theme="dark"] .timeline { --object-selection: #6d9be6; --object-selection-soft: #2e4363; --object-selection-text: #dce8fb; }
+[data-theme="dark"] .segment { background: #3a3a3a; border-color: #555; }
+[data-theme="dark"] .segment-film { background: #232323; }
+[data-theme="dark"] .segment-film svg line { stroke: #8fa7c9; }
+[data-theme="dark"] .segment-footer, [data-theme="dark"] .segment-placeholder { color: #b0b0b0; }
+[data-theme="dark"] .segment-duration { background: #000000a0; color: #eee; }
+[data-theme="dark"] .segment.selected { border-color: var(--accent-strong); box-shadow: inset 0 0 0 2px var(--accent-strong); background: #34405a; }
+[data-theme="dark"] .trim-handle { background: #6b6b6ba6; }
+[data-theme="dark"] .segment.selected .trim-handle,
+[data-theme="dark"] .segment:hover .trim-handle,
+[data-theme="dark"] .segment.trimming .trim-handle { background: var(--accent-strong); }
+[data-theme="dark"] .segment.trimming { border-color: var(--accent-strong); box-shadow: 0 0 0 2px #4772b340; }
+[data-theme="dark"] .trim-feedback { background: #1a2638; color: #dce8fb; }
+[data-theme="dark"] .clip-insertion, [data-theme="dark"] .clip-insertion span { background: #ffaf29; color: #1f1f1f; }
+[data-theme="dark"] .clip-drag-preview { border-color: var(--accent-strong); background: #2b2b2b; }
+[data-theme="dark"] .timeline-marquee { border-color: var(--accent-strong); background: #4772b326; }
+[data-theme="dark"] .timeline-hover-guide > i { background: #8a8a8a; }
+[data-theme="dark"] .timeline-hover-guide > span { background: #111; color: #ddd; }
+[data-theme="dark"] .timeline-resizer:hover::before,
+[data-theme="dark"] .timeline-resizer:focus-visible::before { background: var(--accent-strong); }
+[data-theme="dark"] .timeline-scroll::-webkit-scrollbar-thumb { background: #4a4a4a; }
+[data-theme="dark"] .timeline-scroll::-webkit-scrollbar-thumb:hover { background: #5e5e5e; }
+[data-theme="dark"] .timeline-scroll { scrollbar-color: #4a4a4a transparent; }
+[data-theme="dark"] .effect-track > button.selected { border-color: var(--object-selection); outline-color: var(--object-selection); }
+[data-theme="dark"] .effect-track > button:not(.selected):hover { box-shadow: inset 0 0 0 1px currentColor, 0 2px 5px #0006; }
+[data-theme="dark"] .effect-track > button.effect-manipulating { box-shadow: 0 0 0 2px var(--object-selection); }
+[data-theme="dark"] .zoom-segment { background: #5a4a2c; border-color: #7a6538; color: #f0d9a6; }
+
+/* Playhead: a thin line with a small head, in both themes. */
+.playhead::after { left: 11.25px; width: 1.5px; box-shadow: none; background: var(--playhead, #2f6650); }
+.playhead > span { width: 12px; height: 14px; margin-left: 6px; border-radius: 3px 3px 6px 6px; background: var(--playhead, #2f6650); box-shadow: none; }
+.playhead:hover > span, .playhead.dragging > span { background: var(--playhead-hover, #3f8a6b); }
+[data-theme="dark"] .playhead::after,
+[data-theme="dark"] .playhead > span { background: var(--playhead); }
+[data-theme="dark"] .playhead:hover > span,
+[data-theme="dark"] .playhead.dragging > span { background: #7aa7ee; }
+
+/* Trim handles appear only when the pointer is near a clip edge, while trimming,
+   or when focused from the keyboard; the hit area stays full size. */
+.trim-handle, [data-theme="dark"] .trim-handle { opacity: 0; transition: opacity .12s; }
+.trim-handle:hover, .trim-handle:focus-visible, .segment.trimming .trim-handle,
+[data-theme="dark"] .trim-handle:hover, [data-theme="dark"] .trim-handle:focus-visible, [data-theme="dark"] .segment.trimming .trim-handle { opacity: 1; }
+/* Narrow clips drop the label first, then the duration; tiny clips keep only the frames. */
+.segment.narrow .segment-footer { visibility: hidden; }
+.segment.tiny .segment-duration, .segment.tiny .segment-placeholder { display: none; }
+.segment.micro .trim-handle { width: 5px; }
+/* The track line stays under the sticky ruler (z 9) so it never shows above the
+   head when the timeline scrolls; the head draws its own stem down through the
+   ruler, so head and line always meet. */
+.playhead::after { top: 10px; z-index: 7; }
+.playhead > span { z-index: 12; }
+.playhead > span::after {
+  content: ""; position: absolute; left: 50%; top: 100%; width: 1.5px; margin-left: -0.75px;
+  height: calc(var(--timeline-ruler-height) - 16px); background: inherit; pointer-events: none;
+}

@@ -1,0 +1,142 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import type { Project } from "./model";
+import { t } from "./i18n";
+import { readSession, writeSession, clearSession, loadPreviewMedia, type EditorSession } from "./editorSession";
+
+interface Options {
+  native: boolean;
+  standalone: string | null;
+  project: Project | null;
+  projectPath: string;
+  directory: string;
+  time: number;
+  restore: (session: EditorSession, mediaUrl?: string) => void;
+  saved: (project: Project, path: string) => void;
+  report: (error: unknown) => void;
+}
+export default function useEditorPersistence(options: Options) {
+  const current = useRef(options);
+  current.current = options;
+  const [ready, setReady] = useState(!!options.standalone);
+  const [status, setStatus] = useState("");
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const lastSaved = useRef<Project | null>(null);
+  const lastBackupError = useRef(false);
+  const sessionGeneration = useRef(0);
+  const backup = () => {
+    const value = current.current;
+    if (!value.project || value.standalone) return null;
+    const session: EditorSession = {
+      project: value.project, projectPath: value.projectPath || null,
+      time: value.time, savedAt: Date.now(),
+    };
+    try { writeSession(session); lastBackupError.current = false; }
+    catch (error) {
+      if (!lastBackupError.current) value.report(t("恢复快照写入失败：{error}", { error: String(error) }));
+      lastBackupError.current = true;
+    }
+    return session;
+  };
+  useEffect(() => {
+    if (options.standalone) return;
+    let active = true;
+    void (async () => {
+      try {
+        let snapshot = readSession();
+        if (options.native) {
+          let stored: EditorSession | null = null;
+          try { stored = await invoke<EditorSession | null>("load_editor_session"); }
+          catch (error) { if (!snapshot) throw error; }
+          if (stored && (!snapshot || stored.savedAt > snapshot.savedAt)) snapshot = stored;
+          else if (snapshot) {
+            await invoke("save_editor_session", snapshot as unknown as Record<string, unknown>);
+            snapshot = await invoke<EditorSession | null>("load_editor_session");
+          }
+        }
+        if (!snapshot || !active || current.current.project) return;
+        let mediaUrl: string | undefined;
+        if (!options.native) {
+          const blob = await loadPreviewMedia(snapshot.project.id);
+          if (blob) mediaUrl = URL.createObjectURL(blob);
+        }
+        if (active && !current.current.project) {
+          current.current.restore(snapshot, mediaUrl);
+          setStatus(t("已恢复上次编辑"));
+        }
+      } catch (error) { if (active) current.current.report(t("恢复上次编辑失败：{error}", { error: String(error) })); }
+      finally { if (active) setReady(true); }
+    })();
+    return () => { active = false; };
+  }, [options.native, options.standalone]);
+
+  // Journal for crash/refresh recovery. Serializing the whole project on every
+  // slider tick is expensive, so it is written once edits pause (and on unload).
+  const journaled = useRef<Project | null>(null);
+  useEffect(() => {
+    if (!ready || options.standalone || !options.project) return;
+    const generation = sessionGeneration.current;
+    const timer = setTimeout(() => {
+      if (generation !== sessionGeneration.current) return;
+      const snapshot = backup();
+      journaled.current = current.current.project;
+      if (!options.native || !snapshot) return;
+      void invoke("save_editor_session", snapshot as unknown as Record<string, unknown>)
+        .catch(error => current.current.report(t("恢复快照保存失败：{error}", { error: String(error) })));
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [ready, options.project, options.projectPath]);
+  useEffect(() => {
+    if (!ready || options.standalone) return;
+    const flush = () => { if (current.current.project && journaled.current !== current.current.project) { backup(); journaled.current = current.current.project; } };
+    const timer = setInterval(flush, 1500);
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("beforeunload", flush);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("beforeunload", flush);
+    };
+  }, [ready, options.standalone]);
+
+  function saveNow() {
+    const work = queue.current.catch(() => {}).then(async () => {
+      const value = current.current;
+      const project = value.project;
+      if (!project || !value.native || value.standalone) return;
+      setStatus(t("正在保存工程…"));
+      const result = await invoke<{project: Project; projectPath: string}>("autosave_project", {
+        project, path: value.projectPath || null,
+      });
+      if (current.current.project === project) {
+        lastSaved.current = result.project;
+        current.current.saved(result.project, result.projectPath);
+        // Close/reload can happen before React commits the saved path.
+        writeSession({project: result.project, projectPath: result.projectPath,
+          time: current.current.time, savedAt: Date.now()});
+        setStatus(t("工程已自动保存"));
+      } else setStatus(t("有新的修改待保存"));
+    });
+    queue.current = work;
+    return work.catch(error => {
+      setStatus(t("自动保存失败 · 按 Ctrl+S 重试"));
+      current.current.report(error);
+      throw error;
+    });
+  }
+  useEffect(() => {
+    if (!ready || options.standalone || !options.native || !options.directory ||
+        !options.project || lastSaved.current === options.project) return;
+    const timer = setTimeout(() => { void saveNow().catch(() => {}); }, 650);
+    return () => clearTimeout(timer);
+  }, [ready, options.project, options.projectPath, options.directory, options.native, options.standalone]);
+  async function clear() {
+    ++sessionGeneration.current;
+    current.current = { ...current.current, project: null, projectPath: "" };
+    lastSaved.current = null;
+    clearSession();
+    setStatus("");
+    if (current.current.native) await invoke("clear_editor_session", { savedAt: Date.now() });
+  }
+  return { ready, status, saveNow, clear };
+}

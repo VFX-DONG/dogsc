@@ -12,3 +12,5 @@ DerivedData/
 *.keychain-db
 *.dogscproject/
 *.silkyproject/
+/work/
+/outputs/

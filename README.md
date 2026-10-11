@@ -21,6 +21,10 @@
 
 ![DogSC 编辑器：画面预览、布局设置与多轨时间线](docs/images/editor.png)
 
+## Windows 移植开发
+
+本 Fork 的 Windows 版本采用 Rust + Tauri 2 + React，代码位于 [`windows/`](windows/README.md)。原始 macOS 源码继续保留。构建方法见 [Windows 开发说明](windows/README.md)，已验证能力及差异见 [验收清单](windows/ACCEPTANCE.md)。Windows 安装包目前用于本地验收，尚未签名或发布到 Releases。
+
 ## 录制
 
 ![DogSC 悬浮录制条](docs/images/recorder.png)

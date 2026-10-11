@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "capture-frame",
+  "description": "Protected capture border; geometry changes go through recording-state-checked commands",
+  "windows": ["capture-frame"],
+  "permissions": ["core:default"]
+}

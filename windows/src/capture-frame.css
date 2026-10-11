@@ -1,0 +1,166 @@
+.capture-frame {
+  position: fixed;
+  inset: 0;
+  background: transparent;
+  pointer-events: none;
+  color: #f3fff9;
+  font-family: "Microsoft YaHei UI", sans-serif;
+  user-select: none;
+}
+.capture-frame-outline {
+  position: absolute;
+  inset: 0;
+  border: 2px solid #67dbab;
+  /* Square corners: the border marks a rectangular capture area exactly. */
+  border-radius: 0;
+  box-shadow: inset 0 0 0 1px #112d2466;
+  pointer-events: none;
+}
+.capture-frame.is-recording .capture-frame-outline {
+  border-color: #e5484d;
+}
+.capture-frame-edge {
+  position: absolute;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  pointer-events: auto;
+  min-width: 0;
+  min-height: 0;
+}
+.capture-frame-edge:hover,
+.capture-frame-edge:focus-visible {
+  background: #82e1b655;
+  outline: 0;
+}
+.capture-frame-edge::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  background: #d9ffed;
+  border-radius: 2px;
+  pointer-events: none;
+}
+.capture-frame-edge.handle-n::after,
+.capture-frame-edge.handle-s::after {
+  left: 50%;
+  width: 24px;
+  transform: translateX(-50%);
+}
+.capture-frame-edge.handle-e::after,
+.capture-frame-edge.handle-w::after {
+  top: 50%;
+  height: 24px;
+  transform: translateY(-50%);
+}
+.capture-frame-edge.handle-n,
+.capture-frame-edge.handle-s {
+  left: var(--capture-border);
+  right: var(--capture-border);
+  height: var(--capture-border);
+  cursor: ns-resize;
+}
+.capture-frame-edge.handle-n {
+  top: 0;
+}
+.capture-frame-edge.handle-s {
+  bottom: 0;
+}
+.capture-frame-edge.handle-e,
+.capture-frame-edge.handle-w {
+  top: var(--capture-border);
+  bottom: var(--capture-border);
+  width: var(--capture-border);
+  cursor: ew-resize;
+}
+.capture-frame-edge.handle-e {
+  right: 0;
+}
+.capture-frame-edge.handle-w {
+  left: 0;
+}
+.capture-frame-edge.handle-ne,
+.capture-frame-edge.handle-nw,
+.capture-frame-edge.handle-se,
+.capture-frame-edge.handle-sw {
+  width: var(--capture-border);
+  height: var(--capture-border);
+}
+.capture-frame-edge.handle-ne {
+  right: 0;
+  top: 0;
+  cursor: nesw-resize;
+}
+.capture-frame-edge.handle-nw {
+  left: 0;
+  top: 0;
+  cursor: nwse-resize;
+}
+.capture-frame-edge.handle-se {
+  right: 0;
+  bottom: 0;
+  cursor: nwse-resize;
+}
+.capture-frame-edge.handle-sw {
+  left: 0;
+  bottom: 0;
+  cursor: nesw-resize;
+}
+.capture-frame-label {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 240px;
+  max-width: calc(100% - 16px);
+  height: 28px;
+  min-height: 0;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 0 8px;
+  color: #edfff5;
+  background: #214a3ceb;
+  border: 1px solid #6bdcaf;
+  border-radius: 0 0 7px 7px;
+  font-size: 10px;
+  cursor: move;
+  pointer-events: auto;
+  box-shadow: none;
+}
+.capture-frame-label span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+.capture-frame-label small {
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.capture-frame-label:disabled {
+  opacity: 1;
+  cursor: default;
+  pointer-events: none;
+}
+.capture-frame.is-recording .capture-frame-label {
+  color: #fff4f1;
+  background: #703b36e8;
+  border-color: #e5484d;
+}
+.capture-frame-error {
+  position: absolute;
+  top: 32px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 360px;
+  padding: 6px 10px;
+  background: #792f32;
+  border-radius: 6px;
+  font-size: 11px;
+  pointer-events: none;
+}

@@ -1,0 +1,17 @@
+.wallpaper-library { margin-bottom: 6px; }
+.wallpaper-library-header { display: flex; align-items: center; justify-content: space-between; }
+.wallpaper-library-header h3 { margin-bottom: 8px; }
+.wallpaper-refresh { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--muted); }
+.wallpaper-refresh:hover { background: var(--soft); }
+.wallpaper-group h4 { margin: 8px 0 6px; font-size: 10.5px; font-weight: 550; color: var(--muted); }
+.wallpaper-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.wallpaper-item { position: relative; aspect-ratio: 92 / 54; padding: 0; border-radius: 7px; overflow: hidden; background: var(--soft); border: 1px solid var(--border); }
+.wallpaper-item img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 160ms ease; }
+.wallpaper-item:hover:not(:disabled) img { transform: scale(1.05); }
+.wallpaper-item.selected { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+.wallpaper-check { position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--accent-ink); color: var(--surface); }
+.wallpaper-busy { position: absolute; inset: 0; display: grid; place-items: center; background: #0006; color: white; }
+.wallpaper-more { margin-top: 8px; font-size: 11px; }
+.wallpaper-note { display: flex; align-items: center; gap: 6px; }
+.canvas-background-media { position: absolute; pointer-events: none; }
+.wallpaper-fallback { display: grid; place-items: center; width: 100%; height: 100%; font-size: 10px; color: var(--muted); }

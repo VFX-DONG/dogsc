@@ -1,0 +1,436 @@
+import {
+  defaults,
+  totalDuration,
+  uid,
+  type Project,
+  type Segment,
+  type SourceAsset,
+} from "./model";
+import { reorderClipGroup } from "./clipReorderGeometry";
+import { t } from "./i18n";
+
+/** Copy a legacy source without embedding its timeline or workspace identity. */
+function legacySource(project: Project): SourceAsset {
+  const {
+    sources: _sources,
+    segments: _segments,
+    canvas: _canvas,
+    zooms: _zooms,
+    markers: _markers,
+    cursor: _cursor,
+    intro: _intro,
+    screenMotions: _screenMotions,
+    cameraMotions: _cameraMotions,
+    stickers: _stickers,
+    redactions: _redactions,
+    version: _version,
+    workspaceProjectPath: _workspacePath,
+    workspaceMain: _workspaceMain,
+    packageRoot: _packageRoot,
+    ...source
+  } = project;
+  return {
+    ...source,
+    hasAudio: typeof project.hasAudio === "boolean" ? project.hasAudio : true,
+    pointerEvents: project.pointerEvents || [],
+    camera: { ...defaults.camera, ...project.camera },
+    audio: { ...defaults.audio, ...project.audio },
+  };
+}
+
+/** Explicit source ids must resolve; silently falling back could play the wrong recording. */
+export function resolveSource(
+  project: Project,
+  segment: Pick<Segment, "sourceId">,
+): SourceAsset {
+  if (segment.sourceId == null) return legacySource(project);
+  const source = project.sources?.find((item) => item.id === segment.sourceId);
+  if (!source) throw new Error(`Unknown recording source ${segment.sourceId}`);
+  return source;
+}
+
+/** Available sources, including an unpromoted legacy source when still referenced. */
+export function projectSources(project: Project): SourceAsset[] {
+  const sources = project.sources || [];
+  if (project.libraryEmpty === true) return sources;
+  if (
+    sources.length &&
+    !project.segments.some((segment) => segment.sourceId == null) &&
+    !project.markers.some((marker) => marker.sourceId == null)
+  )
+    return sources;
+  return [legacySource(project), ...sources];
+}
+
+export interface SegmentLayout { left: number; top: number; width: number; height: number }
+function layoutForSource(
+  project: Pick<Project, "width" | "height">,
+  source: Pick<SourceAsset, "width" | "height">,
+  segment?: Pick<Segment, "placement">,
+): SegmentLayout {
+  const placement = segment?.placement;
+  const mode = placement?.mode ?? "fit", scale = placement?.scale ?? 1,
+    positionX = placement?.positionX ?? .5, positionY = placement?.positionY ?? .5;
+  if (![project.width, project.height, source.width, source.height].every(n => Number.isFinite(n) && n > 0)
+    || !["fit", "fill", "original"].includes(mode) || !Number.isFinite(scale) || scale < .01 || scale > 10
+    || ![positionX, positionY].every(n => Number.isFinite(n) && n >= 0 && n <= 1))
+    throw Error("Invalid segment placement");
+  const fitX = project.width / source.width, fitY = project.height / source.height;
+  const base = mode === "original" ? 1 : mode === "fill" ? Math.max(fitX, fitY) : Math.min(fitX, fitY);
+  const width = source.width * base * scale, height = source.height * base * scale;
+  return { left: (project.width - width) * positionX, top: (project.height - height) * positionY, width, height };
+}
+/** Source pixels placed in the fixed project pixel plane before global crop. */
+export function segmentLayout(project: Project, segment: Pick<Segment, "sourceId" | "placement">): SegmentLayout {
+  return layoutForSource(project, resolveSource(project, segment), segment);
+}
+
+/** The four-argument legacy helper keeps its centered contain behavior. */
+export function sourcePoint(
+  project: Pick<Project, "width" | "height">,
+  source: Pick<SourceAsset, "width" | "height">,
+  x: number,
+  y: number,
+  segment?: Pick<Segment, "placement">,
+) {
+  const { left, top, width, height } = layoutForSource(project, source, segment);
+  return {
+    x: (left + x * width) / project.width,
+    y: (top + y * height) / project.height,
+  };
+}
+
+/** Asset-local clocks and media with the shared composition and style preserved.
+ * Pointer events here are mapped for UI use. Scene evaluation must interpolate
+ * raw asset events first, then call sourcePoint to preserve smoothing thresholds.
+ */
+export function sourceProject(
+  project: Project,
+  segment: Pick<Segment, "sourceId" | "placement">,
+): Project {
+  const source = resolveSource(project, segment);
+  const camera = { ...defaults.camera, ...source.camera };
+  const audio = { ...defaults.audio, ...source.audio };
+  return {
+    ...project,
+    sourcePath: source.sourcePath,
+    duration: source.duration,
+    fps: source.fps,
+    hasAudio: source.hasAudio ?? true,
+    pointerEvents: (source.pointerEvents || []).map((event) => ({
+      ...event,
+      ...sourcePoint(project, source, event.x, event.y, segment),
+    })),
+    camera: {
+      ...defaults.camera,
+      ...project.camera,
+      sourcePath: camera.sourcePath,
+      startOffset: camera.startOffset,
+      sourceStartTime: camera.sourceStartTime,
+      timeScale: camera.timeScale,
+      sourceEndTime: camera.sourceEndTime,
+      activeRanges: camera.activeRanges,
+    },
+    audio: {
+      ...defaults.audio,
+      ...project.audio,
+      microphonePath: audio.microphonePath,
+      microphoneOffset: audio.microphoneOffset,
+    },
+  };
+}
+
+export function promote(project: Project): Project {
+  const next = structuredClone(project);
+  next.sources ||= [];
+  if (next.libraryEmpty === true) return next;
+  if (
+    !next.sources.length ||
+    next.segments.some((segment) => segment.sourceId == null) ||
+    next.markers.some((marker) => marker.sourceId == null)
+  ) {
+    const source = legacySource(next);
+    if (next.sources.some((item) => item.id === source.id)) source.id = uid();
+    next.sources.unshift(source);
+    next.segments.forEach((segment) => {
+      if (segment.sourceId == null) segment.sourceId = source.id;
+    });
+    next.markers.forEach((marker) => {
+      if (marker.sourceId == null) marker.sourceId = source.id;
+    });
+  }
+  next.version = 2;
+  return next;
+}
+
+/** Browser counterpart of Rust append_recording: metadata only, no media rewrite. */
+export function appendSources(
+  project: Project | null,
+  recording: Project,
+): Project {
+  for (const value of project ? [project, recording] : [recording]) {
+    for (const segment of value.segments) resolveSource(value, segment);
+    for (const marker of value.markers) resolveSource(value, marker);
+  }
+  if (!project) return promote(recording);
+  if (recording.workspaceMain === true && recording.id === project.id)
+    throw new Error("Cannot append the main timeline to itself");
+  const next = promote(project),
+    take = promote(recording);
+  const sources = next.sources!,
+    offset = totalDuration(next),
+    mapping = new Map<string, string>();
+  const hadCamera = sources.some((source) => !!source.camera?.sourcePath);
+  for (const source of take.sources!) {
+    const previousId = source.id;
+    const existing = sources.find(
+      (item) => item.id === source.id && item.sourcePath === source.sourcePath,
+    );
+    if (existing) {
+      mapping.set(previousId, existing.id);
+      continue;
+    }
+    if (sources.some((item) => item.id === source.id)) source.id = uid();
+    mapping.set(previousId, source.id);
+    sources.push(source);
+  }
+  if (sources.length) delete next.libraryEmpty;
+  if (!hadCamera && sources.some((source) => !!source.camera?.sourcePath))
+    next.camera = { ...defaults.camera, ...next.camera, enabled: true };
+  next.segments.push(
+    ...take.segments.map((segment) => ({
+      ...segment,
+      id: uid(),
+      sourceId: mapping.get(segment.sourceId!)!,
+    })),
+  );
+  next.markers.push(
+    ...take.markers.map((marker) => ({
+      ...marker,
+      id: uid(),
+      sourceId: mapping.get(marker.sourceId!)!,
+    })),
+  );
+  for (const kind of [
+    "zooms",
+    "screenMotions",
+    "cameraMotions",
+    "stickers",
+    "redactions",
+    "music",
+    "subtitles",
+  ] as const) {
+    // All effect tracks use the output clock, while markers keep the source clock.
+    const additions = (take[kind] || []).map((effect) => ({
+      ...effect,
+      id: uid(),
+      start: effect.start + offset,
+    }));
+    (next[kind] as { id: string; start: number }[] | undefined) ||= [];
+    (next[kind] as { id: string; start: number }[]).push(...additions);
+  }
+  return next;
+}
+
+/** Move the contiguous new tail returned by native/browser append into an edit.
+ * existingSegmentIds is the exact baseline order passed to append. A stale drop
+ * anchor or changed prefix is rejected rather than silently inserting elsewhere.
+ * Source clocks, asset metadata and segment identities are never rewritten.
+ */
+export function moveAppendedSegments(
+  appended: Project,
+  existingSegmentIds: readonly string[],
+  beforeSegmentId?: string,
+): Project {
+  if (new Set(existingSegmentIds).size !== existingSegmentIds.length ||
+      existingSegmentIds.some((id, index) => appended.segments[index]?.id !== id))
+    throw new Error("Timeline changed before insertion; retry the drop");
+  const existingCount = existingSegmentIds.length;
+  if (appended.segments.slice(existingCount).some(segment => existingSegmentIds.includes(segment.id)))
+    throw new Error("Appended segments must have new identities");
+  const at = beforeSegmentId === undefined ? existingCount : existingSegmentIds.indexOf(beforeSegmentId);
+  if (at < 0) throw new Error("Insertion segment no longer exists; retry the drop");
+  const next = structuredClone(appended);
+  if (at === existingCount || existingCount === appended.segments.length) return next;
+  const prefix = next.segments.slice(0, at);
+  const suffix = next.segments.slice(at, existingCount);
+  const incoming = next.segments.slice(existingCount);
+  const length = (segments: Segment[]) => segments.reduce((sum, segment) => sum + segment.sourceDuration / segment.playbackRate, 0);
+  const insertion = length(prefix), oldDuration = insertion + length(suffix), addedDuration = length(incoming);
+  // Keep contiguous runs intact: an animation spanning several clips should
+  // not acquire a new transition at every unchanged clip boundary.
+  remapEffectTracks(next, [
+    { oldStart: 0, oldEnd: insertion, newStart: 0 },
+    { oldStart: oldDuration, oldEnd: oldDuration + addedDuration, newStart: insertion },
+    { oldStart: insertion, oldEnd: oldDuration, newStart: insertion + addedDuration },
+  ], false);
+  next.segments = [...prefix, ...incoming, ...suffix];
+  return next;
+}
+
+/** Browser convenience wrapper; native callers append using their scoped IPC
+ * first, then use moveAppendedSegments on the returned project.
+ */
+export function insertSources(
+  base: Project | null,
+  incoming: Project,
+  beforeSegmentId?: string,
+): Project {
+  return moveAppendedSegments(appendSources(base, incoming), base?.segments.map(segment => segment.id) || [], beforeSegmentId);
+}
+
+/** Browser counterpart of RemoveSource. Only references are removed; source files stay intact. */
+export function removeSource(project: Project, sourceId: string): Project {
+  const next = promote(project);
+  if (!next.sources!.some((source) => source.id === sourceId))
+    throw new Error(`Unknown recording source ${sourceId}`);
+  retainTimelineSegments(next, (segment) => segment.sourceId !== sourceId);
+  next.markers = next.markers.filter((marker) => marker.sourceId !== sourceId);
+  next.sources = next.sources!.filter((source) => source.id !== sourceId);
+  if (!next.sources.length) next.libraryEmpty = true;
+  return next;
+}
+
+/** Delete an edit while preserving the library and its source-clock bookmarks. */
+export function removeTimelineSegment(
+  project: Project,
+  segmentId: string,
+): Project {
+  if (!project.segments.some((segment) => segment.id === segmentId))
+    throw new Error(`Unknown timeline segment ${segmentId}`);
+  const next = structuredClone(project);
+  retainTimelineSegments(next, (segment) => segment.id !== segmentId);
+  return next;
+}
+
+/** Non-destructive trim in source time, including restoring previously cut media.
+ * Only effects belonging to the retained part of each old edit travel with it.
+ */
+export function trimTimelineSegment(project: Project, segmentId: string, start: number, end: number): Project {
+  const segment = project.segments.find(item => item.id === segmentId);
+  if (!segment) throw new Error(`Unknown timeline segment ${segmentId}`);
+  const limit = resolveSource(project, segment).duration;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > limit + 1e-9 || end <= start)
+    throw new Error(t("裁剪范围必须在原始素材内，且至少保留一段有效内容"));
+  const next = structuredClone(project), intervals: TimelineInterval[] = [];
+  let oldStart = 0, newStart = 0;
+  for (const item of next.segments) {
+    const oldDuration = item.sourceDuration / item.playbackRate;
+    const begin = item.id === segmentId ? oldStart + (start - item.sourceStart) / item.playbackRate : oldStart;
+    const finish = item.id === segmentId ? oldStart + (end - item.sourceStart) / item.playbackRate : oldStart + oldDuration;
+    const retainedStart = Math.max(oldStart, begin), retainedEnd = Math.min(oldStart + oldDuration, finish);
+    intervals.push({ oldStart: retainedStart, oldEnd: retainedEnd, newStart: newStart + retainedStart - begin });
+    if (item.id === segmentId) { item.sourceStart = start; item.sourceDuration = end - start; }
+    newStart += item.sourceDuration / item.playbackRate;
+    oldStart += oldDuration;
+  }
+  remapEffectTracks(next, intervals);
+  return next;
+}
+
+/** Remap effects through retained output intervals, matching Rust apply_sequence. */
+function retainTimelineSegments(
+  next: Project,
+  keep: (segment: Segment) => boolean,
+): void {
+  const retained: Segment[] = [], intervals: TimelineInterval[] = [];
+  let oldStart = 0, newStart = 0;
+  for (const segment of next.segments) {
+    const duration = segment.sourceDuration / segment.playbackRate;
+    if (keep(segment)) {
+      intervals.push({ oldStart, oldEnd: oldStart + duration, newStart });
+      retained.push(segment);
+      newStart += duration;
+    }
+    oldStart += duration;
+  }
+  remapEffectTracks(next, intervals);
+  next.segments = retained;
+}
+
+interface TimelineInterval { oldStart: number; oldEnd: number; newStart: number }
+
+/** One edit for a stable group move, including all output-clock effect tracks.
+ * Source-clock markers, source assets and placement metadata stay unchanged.
+ */
+export function reorderTimelineSegments(project: Project, ids: readonly string[], toIndex: number): Project {
+  const next = structuredClone(project);
+  const ordered = reorderClipGroup(next.segments, ids, toIndex);
+  if (ordered.every((segment, index) => segment.id === next.segments[index].id)) return next;
+  const oldStarts = new Map<string, number>();
+  let clock = 0;
+  for (const segment of next.segments) {
+    oldStarts.set(segment.id, clock);
+    clock += segment.sourceDuration / segment.playbackRate;
+  }
+  const intervals: TimelineInterval[] = [];
+  clock = 0;
+  for (const segment of ordered) {
+    const oldStart = oldStarts.get(segment.id)!;
+    const duration = segment.sourceDuration / segment.playbackRate;
+    const previous = intervals.at(-1);
+    if (previous && Math.abs(previous.oldEnd - oldStart) < 1e-9)
+      previous.oldEnd = oldStart + duration;
+    else intervals.push({ oldStart, oldEnd: oldStart + duration, newStart: clock });
+    clock += duration;
+  }
+  remapEffectTracks(next, intervals, false);
+  next.segments = ordered;
+  return next;
+}
+
+/** Preserve whole animations on unchanged intervals. Splitting at an actual
+ * edit boundary follows core apply_sequence semantics: new fragment IDs and
+ * zoom transition limited to half the retained duration. The model has no
+ * animation-phase offset, so split-fragment easing is recalculated.
+ */
+function remapEffectTracks(next: Project, intervals: TimelineInterval[], clampWholeZoom = true): void {
+  const tracks = [
+    "zooms",
+    "screenMotions",
+    "cameraMotions",
+    "stickers",
+    "redactions",
+    "music",
+    "subtitles",
+  ] as const;
+  const originalTracks = {
+    zooms: next.zooms,
+    screenMotions: next.screenMotions || [],
+    cameraMotions: next.cameraMotions || [],
+    stickers: next.stickers || [],
+    redactions: next.redactions || [],
+    music: next.music || [],
+    subtitles: next.subtitles || [],
+  };
+  for (const kind of tracks) next[kind] = [];
+  const usedIds = new Set<string>();
+  for (const { oldStart, oldEnd, newStart } of intervals) {
+    if (oldEnd > oldStart) {
+      for (const kind of tracks) {
+        for (const original of originalTracks[kind]) {
+          const begin = Math.max(original.start, oldStart),
+            end = Math.min(original.start + original.duration, oldEnd);
+          if (end <= begin + 1e-9) continue;
+          const effect = {
+            ...original,
+            start: newStart + begin - oldStart,
+            duration: end - begin,
+          };
+          if (usedIds.has(effect.id)) effect.id = uid();
+          usedIds.add(effect.id);
+          // A music fragment that starts later plays later in its file.
+          if (kind === "music" && "sourceStart" in effect)
+            (effect as { sourceStart: number }).sourceStart += begin - original.start;
+          if (kind === "zooms" && (clampWholeZoom || begin > original.start + 1e-9 || end < original.start + original.duration - 1e-9))
+            effect.transition = Math.min(
+              effect.transition,
+              effect.duration / 2,
+            );
+          (next[kind] as (typeof effect)[]).push(effect);
+        }
+      }
+    }
+  }
+  next.zooms.sort((a, b) => a.start - b.start);
+}

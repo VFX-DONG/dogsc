@@ -1,0 +1,1147 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { createPortal } from "react-dom";
+import {
+  ArrowDownWideNarrow,
+  ArrowUpWideNarrow,
+  ChevronLeft,
+  FileVideo,
+  Folder,
+  FolderInput,
+  FolderOpen,
+  FolderPlus,
+  Music,
+  Info,
+  LoaderCircle,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from "lucide-react";
+import { timecode } from "./model";
+import { t } from "./i18n";
+import "./material-library.css";
+
+export interface MediaProperties {
+  name?: string;
+  path?: string;
+  duration?: number | null;
+  width?: number | null;
+  height?: number | null;
+  fps?: number | null;
+  sizeBytes?: number;
+  videoCodec?: string | null;
+  audioCodec?: string | null;
+}
+export interface LibraryItem {
+  id: string;
+  name: string;
+  duration?: number;
+  thumbnail?: string;
+  usedCount?: number;
+  onAppend: () => Promise<void>;
+  onRename: (name: string) => Promise<void>;
+  onDelete: () => Promise<void>;
+  onProperties?: () => Promise<MediaProperties>;
+  kind?: "video" | "audio" | "image";
+  folderId?: string | null;
+  /** Show the file selected in Explorer. */
+  onReveal?: () => Promise<void>;
+}
+export interface LibraryFolderItem { id: string; name: string }
+export interface MaterialLibraryProps {
+  items: LibraryItem[];
+  busy: boolean;
+  /** Retained for older hosts; the material library no longer collapses. */
+  onClose?: () => void;
+  onError: (error: unknown) => void;
+  onPointerDragStart?: LibraryPointerDragStart;
+  onDeleteItems?: (ids: string[]) => Promise<void>;
+  onWidthChange?: (width: number) => void;
+  maxWidth?: number;
+  /** Primary actions (import, record) shown above the library. */
+  actions?: React.ReactNode;
+  folders?: LibraryFolderItem[];
+  onCreateFolder?: (name: string) => Promise<string | void>;
+  onRenameFolder?: (id: string, name: string) => Promise<void>;
+  onDeleteFolder?: (id: string) => Promise<void>;
+  onMoveItems?: (ids: string[], folderId: string | null) => Promise<void>;
+}
+export type LibraryPointerDragStart = (
+  id: string,
+  event: ReactPointerEvent<HTMLElement>,
+  onDragged: () => void,
+) => void;
+export interface LibraryPreferences {
+  previewSize: number;
+  sort: "import" | "name" | "duration";
+  descending: boolean;
+}
+export const libraryPreferencesKey = "dogsc.material-library.v1";
+export const libraryWidthKey = "dogsc.material-library.width.v1";
+export const libraryPreviewSizes = [
+  { label: "小", value: 96 },
+  { label: "中", value: 144 },
+  { label: "大", value: 192 },
+] as const;
+export function clampLibraryWidth(
+  width: number,
+  viewportWidth: number,
+  maxWidth = 560,
+) {
+  return Math.max(
+    220,
+    Math.min(
+      Math.max(220, Math.min(560, maxWidth, viewportWidth - 640)),
+      Number.isFinite(width) ? width : 240,
+    ),
+  );
+}
+export interface LibrarySelection {
+  ids: string[];
+  anchor: string | null;
+}
+interface SelectionModifiers {
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+}
+type SelectionReason = "click" | "focus" | "context" | "drag";
+export function selectLibraryItems(
+  selection: LibrarySelection,
+  id: string,
+  orderedIds: string[],
+  modifiers: SelectionModifiers = {},
+  reason: SelectionReason = "click",
+): LibrarySelection {
+  const current = selection.ids.filter((value) => orderedIds.includes(value));
+  if (!orderedIds.includes(id))
+    return { ids: current, anchor: selection.anchor };
+  if (reason !== "click")
+    return current.includes(id)
+      ? { ids: current, anchor: selection.anchor }
+      : { ids: [id], anchor: id };
+  if (modifiers.shiftKey) {
+    const anchor =
+      selection.anchor && orderedIds.includes(selection.anchor)
+        ? selection.anchor
+        : id;
+    const a = orderedIds.indexOf(anchor),
+      b = orderedIds.indexOf(id),
+      range = orderedIds.slice(Math.min(a, b), Math.max(a, b) + 1);
+    return {
+      ids:
+        modifiers.ctrlKey || modifiers.metaKey
+          ? [...new Set([...current, ...range])]
+          : range,
+      anchor,
+    };
+  }
+  if (modifiers.ctrlKey || modifiers.metaKey)
+    return {
+      ids: current.includes(id)
+        ? current.filter((value) => value !== id)
+        : [...current, id],
+      anchor: id,
+    };
+  return { ids: [id], anchor: id };
+}
+export const libraryItemMime = "application/x-dogsc-library-item";
+export function normalizeLibraryPreferences(
+  value: unknown,
+): LibraryPreferences {
+  const input = (
+    value && typeof value === "object" ? value : {}
+  ) as Partial<LibraryPreferences>;
+  return {
+    previewSize:
+      typeof input.previewSize === "number" &&
+      Number.isFinite(input.previewSize)
+        ? input.previewSize < 120
+          ? 96
+          : input.previewSize < 168
+            ? 144
+            : 192
+        : 96,
+    sort:
+      input.sort === "name" || input.sort === "duration"
+        ? input.sort
+        : "import",
+    descending: input.descending === true,
+  };
+}
+export function readLibraryPreferences(): LibraryPreferences {
+  try {
+    return normalizeLibraryPreferences(
+      JSON.parse(localStorage.getItem(libraryPreferencesKey) || "null"),
+    );
+  } catch {
+    return normalizeLibraryPreferences(null);
+  }
+}
+export function sortLibraryItems(
+  items: LibraryItem[],
+  preferences: LibraryPreferences,
+): LibraryItem[] {
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => {
+      let order = a.index - b.index;
+      if (preferences.sort === "name")
+        order = a.item.name.localeCompare(b.item.name, "zh-CN", {
+          numeric: true,
+          sensitivity: "base",
+        });
+      if (preferences.sort === "duration") {
+        const av = a.item.duration,
+          bv = b.item.duration;
+        const validA = typeof av === "number" && Number.isFinite(av),
+          validB = typeof bv === "number" && Number.isFinite(bv);
+        if (validA !== validB) return validA ? -1 : 1;
+        order = validA && validB ? av - bv : 0;
+      }
+      return (preferences.descending ? -order : order) || a.index - b.index;
+    })
+    .map((entry) => entry.item);
+}
+export function libraryMenuPosition(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+) {
+  return {
+    left: Math.max(8, Math.min(x, width - 198)),
+    top: Math.max(8, Math.min(y, height - 170)),
+  };
+}
+export function formatMediaSize(bytes?: number) {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes,
+    index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index++;
+  }
+  return `${index ? value.toFixed(value >= 100 ? 0 : 1) : value} ${units[index]}`;
+}
+
+export function MediaPropertiesDialog({
+  name,
+  properties,
+  loading,
+  error,
+  onClose,
+}: {
+  name: string;
+  properties: MediaProperties | null;
+  loading: boolean;
+  error: string;
+  onClose: () => void;
+}) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    closeRef.current?.focus();
+  }, []);
+  const p = properties;
+  const rows = [
+    ["名称", p?.name || name],
+    ["路径", p?.path || "—"],
+    [
+      "时长",
+      p?.duration != null && Number.isFinite(p.duration)
+        ? timecode(p.duration)
+        : "—",
+    ],
+    ["分辨率", p?.width && p.height ? `${p.width} × ${p.height}` : "—"],
+    [
+      "帧率",
+      p?.fps != null && p.fps > 0 ? `${Number(p.fps.toFixed(3))} fps` : "—",
+    ],
+    ["文件大小", formatMediaSize(p?.sizeBytes)],
+    ["视频编码", p?.videoCodec || "—"],
+    ["音频编码", p?.audioCodec || "—"],
+  ];
+  return (
+    <div
+      className="material-properties-overlay"
+      onPointerDown={(event) => {
+        event.stopPropagation();
+        if (event.target === event.currentTarget) onClose();
+      }}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onClose();
+        }
+        if (event.key === "Tab") {
+          event.preventDefault();
+          closeRef.current?.focus();
+        }
+      }}
+    >
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("媒体属性：{name}", { name })}
+        className="material-properties-dialog"
+      >
+        <header>
+          <strong>{t("媒体属性")}</strong>
+          <button
+            type="button"
+            ref={closeRef}
+            aria-label={t("关闭媒体属性")}
+            onClick={onClose}
+          >
+            <X size={17} />
+          </button>
+        </header>
+        {loading ? (
+          <div className="material-properties-loading" role="status">
+            <LoaderCircle size={18} className="material-library-spinner" />
+            {t("正在读取媒体信息…")}
+          </div>
+        ) : (
+          <dl>
+            {rows.map(([label, value]) => (
+              <div key={label}>
+                <dt>{t(label)}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        {error && (
+          <p className="material-library-error error-details" role="alert">
+            {error}
+          </p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+export function MaterialLibraryCard({
+  item,
+  busy,
+  onError,
+  selected = false,
+  onSelect,
+  onPointerDragStart,
+  onDeleteSelected,
+  selectionCount = 1,
+  folders = [],
+  onMove,
+}: {
+  folders?: LibraryFolderItem[];
+  onMove?: (folderId: string | null) => Promise<void>;
+  item: LibraryItem;
+  busy: boolean;
+  onError: (error: unknown) => void;
+  selected?: boolean;
+  onSelect?: (modifiers?: SelectionModifiers, reason?: SelectionReason) => void;
+  onPointerDragStart?: LibraryPointerDragStart;
+  onDeleteSelected?: () => Promise<void>;
+  selectionCount?: number;
+}) {
+  const [editing, setEditing] = useState(false),
+    [draft, setDraft] = useState(item.name);
+  const [pending, setPending] = useState<"append" | "rename" | "delete" | null>(
+      null,
+    ),
+    [error, setError] = useState("");
+  const [menu, setMenu] = useState<{ left: number; top: number } | null>(null);
+  const [properties, setProperties] = useState<{
+    loading: boolean;
+    value: MediaProperties | null;
+    error: string;
+  } | null>(null);
+  const locked = useRef(false),
+    cardRef = useRef<HTMLElement>(null),
+    menuRef = useRef<HTMLDivElement>(null),
+    propertiesRevision = useRef(0),
+    suppressClick = useRef(false),
+    pointerGeneration = useRef(0),
+    pointerFocusPending = useRef(false),
+    renameCanceled = useRef(false);
+  const disabled = busy || pending !== null;
+  function ignoreDraggedEvent(event: {
+    preventDefault: () => void;
+    stopPropagation: () => void;
+    target?: EventTarget | null;
+  }) {
+    // Portals still bubble through the card in React; do not swallow their actions.
+    if (
+      (event.target as Element | null)?.closest?.(
+        "[role='menu'],[role='dialog'],input,button,select,textarea",
+      )
+    )
+      return false;
+    if (!suppressClick.current) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+  const focusCard = () => cardRef.current?.focus();
+  const closeMenu = () => {
+    setMenu(null);
+    focusCard();
+  };
+  useEffect(
+    () => () => {
+      ++propertiesRevision.current;
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!menu) return;
+    menuRef.current
+      ?.querySelector<HTMLButtonElement>("button:not(:disabled)")
+      ?.focus();
+    const outside = (event: PointerEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) setMenu(null);
+    };
+    const close = () => setMenu(null);
+    document.addEventListener("pointerdown", outside, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("blur", close);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
+  async function run(
+    kind: "append" | "rename" | "delete",
+    operation: () => Promise<void>,
+  ) {
+    if (busy || locked.current) return;
+    locked.current = true;
+    setPending(kind);
+    setError("");
+    try {
+      await operation();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      onError(cause);
+    } finally {
+      locked.current = false;
+      setPending(null);
+    }
+  }
+  function beginRename() {
+    if (disabled) return;
+    renameCanceled.current = false;
+    setMenu(null);
+    setDraft(item.name);
+    setEditing(true);
+    setError("");
+  }
+  function cancelRename() {
+    if (!disabled) {
+      renameCanceled.current = true;
+      setEditing(false);
+      setDraft(item.name);
+      setError("");
+      focusCard();
+    }
+  }
+  function saveRename(restoreFocus = true) {
+    if (renameCanceled.current || disabled || locked.current) return;
+    const name = draft.trim();
+    if (!name) {
+      setError(t("请输入素材名称。"));
+      return;
+    }
+    if (name === item.name) {
+      setEditing(false);
+      setError("");
+      if (restoreFocus) focusCard();
+      return;
+    }
+    void run("rename", async () => {
+      await item.onRename(name);
+      setEditing(false);
+      if (restoreFocus) focusCard();
+    });
+  }
+  function openMenu(x: number, y: number) {
+    if (editing) return;
+    onSelect?.({}, "context");
+    setMenu(libraryMenuPosition(x, y, window.innerWidth, window.innerHeight));
+  }
+  function closeProperties() {
+    ++propertiesRevision.current;
+    setProperties(null);
+    focusCard();
+  }
+  async function showProperties() {
+    closeMenu();
+    const revision = ++propertiesRevision.current;
+    setProperties({ loading: true, value: null, error: "" });
+    try {
+      const value = item.onProperties
+        ? await item.onProperties()
+        : { name: item.name, duration: item.duration };
+      if (revision === propertiesRevision.current)
+        setProperties({ loading: false, value, error: "" });
+    } catch (cause) {
+      if (revision === propertiesRevision.current) {
+        setProperties({
+          loading: false,
+          value: { name: item.name, duration: item.duration },
+          error: String(cause),
+        });
+        onError(cause);
+      }
+    }
+  }
+  return (
+    <article
+      ref={cardRef}
+      className={`material-library-card${selected ? " is-selected" : ""}${editing ? " is-editing" : ""}`}
+      aria-label={t("素材 {name}", { name: item.name })}
+      aria-selected={selected}
+      role="option"
+      tabIndex={0}
+      draggable={!onPointerDragStart && !disabled && !editing}
+      onPointerDown={(event) => {
+        pointerFocusPending.current = true;
+        suppressClick.current = false;
+        const generation = ++pointerGeneration.current;
+        if (
+          event.button !== 0 ||
+          disabled ||
+          locked.current ||
+          editing ||
+          !onPointerDragStart
+        )
+          return;
+        const target = event.target as Element;
+        if (
+          target.closest(
+            "input,button,select,textarea,[role='menu'],[role='dialog'],[contenteditable]",
+          )
+        )
+          return;
+        onPointerDragStart(item.id, event, () => {
+          if (generation !== pointerGeneration.current) return;
+          suppressClick.current = true;
+          setMenu(null);
+        });
+      }}
+      onClickCapture={ignoreDraggedEvent}
+      onDoubleClickCapture={ignoreDraggedEvent}
+      onClick={(event) => {
+        pointerFocusPending.current = false;
+        if (!ignoreDraggedEvent(event)) onSelect?.(event, "click");
+      }}
+      onFocus={() => {
+        if (!pointerFocusPending.current) onSelect?.({}, "focus");
+      }}
+      onDoubleClick={(event) => {
+        if (ignoreDraggedEvent(event)) return;
+        if (!editing) {
+          event.stopPropagation();
+          void run("append", item.onAppend);
+        }
+      }}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openMenu(event.clientX, event.clientY);
+      }}
+      onDragStart={(event) => {
+        if (onPointerDragStart || disabled || editing) {
+          event.preventDefault();
+          return;
+        }
+        onSelect?.({}, "drag");
+        setMenu(null);
+        event.dataTransfer.effectAllowed = "copy";
+        event.dataTransfer.setData(libraryItemMime, item.id);
+        event.dataTransfer.setData("text/plain", item.name);
+      }}
+      onKeyDown={(event) => {
+        pointerFocusPending.current = false;
+        if (editing) return;
+        if (event.key === "F2") {
+          event.preventDefault();
+          event.stopPropagation();
+          beginRename();
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          void run("append", item.onAppend);
+        }
+        if (
+          event.key === "ContextMenu" ||
+          (event.shiftKey && event.key === "F10")
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          const bounds = event.currentTarget.getBoundingClientRect();
+          openMenu(bounds.left + 12, bounds.top + 16);
+        }
+      }}
+    >
+      <div className="material-library-thumbnail">
+        {item.thumbnail ? (
+          <img src={item.thumbnail} alt="" loading="lazy" draggable={false} />
+        ) : (
+          item.kind === "audio" ? <Music size={24} aria-hidden="true" /> : <FileVideo size={24} aria-hidden="true" />
+        )}
+        {item.duration != null && (
+          <span className="material-library-duration">
+            {timecode(item.duration)}
+          </span>
+        )}
+        {!!item.usedCount && item.usedCount > 0 && (
+          <span
+            className="material-library-use-count"
+            aria-label={t("时间轴使用 {count} 次", { count: item.usedCount })}
+          >
+            {item.usedCount}
+          </span>
+        )}
+        {pending && (
+          <span className="material-library-pending">
+            <LoaderCircle size={15} className="material-library-spinner" />
+          </span>
+        )}
+      </div>
+      {editing ? (
+        <div
+          className="material-library-rename"
+          onDoubleClick={(event) => event.stopPropagation()}
+        >
+          <input
+            autoFocus
+            aria-label={t("素材名称：{name}", { name: item.name })}
+            value={draft}
+            disabled={disabled}
+            onFocus={(event) => event.currentTarget.select()}
+            onChange={(event) => setDraft(event.target.value)}
+            onBlur={() => saveRename(false)}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (event.nativeEvent?.isComposing) return;
+              if (event.key === "Enter") {
+                event.preventDefault();
+                saveRename();
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                cancelRename();
+              }
+            }}
+          />
+        </div>
+      ) : (
+        <div
+          className="material-library-name"
+          title={item.name}
+          onDoubleClick={(event) => {
+            event.stopPropagation();
+            if (ignoreDraggedEvent(event)) return;
+            beginRename();
+          }}
+        >
+          {item.name}
+        </div>
+      )}
+      {error && (
+        <p className="material-library-error error-details" role="alert">
+          {error}
+        </p>
+      )}
+      {menu &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            aria-label={t("{name} 操作", { name: item.name })}
+            className="material-library-menu"
+            style={menu}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (event.key === "Escape" || event.key === "Tab") {
+                event.preventDefault();
+                closeMenu();
+              }
+              if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+                event.preventDefault();
+                const buttons = Array.from(
+                  event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                    "button:not(:disabled)",
+                  ),
+                );
+                const at = buttons.indexOf(
+                  document.activeElement as HTMLButtonElement,
+                );
+                const next =
+                  event.key === "Home"
+                    ? 0
+                    : event.key === "End"
+                      ? buttons.length - 1
+                      : (at +
+                          (event.key === "ArrowDown" ? 1 : -1) +
+                          buttons.length) %
+                        buttons.length;
+                buttons[next]?.focus();
+              }
+              if (event.key === "F2") {
+                event.preventDefault();
+                beginRename();
+              }
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              disabled={disabled}
+              onClick={() => {
+                closeMenu();
+                void run("append", item.onAppend);
+              }}
+            >
+              <Plus size={14} />
+              <span>{t("加入时间轴")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={disabled}
+              onClick={beginRename}
+            >
+              <Pencil size={14} />
+              <span>{t("重命名")}</span>
+              <kbd>F2</kbd>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={disabled}
+              onClick={() => {
+                closeMenu();
+                void run("delete", onDeleteSelected || item.onDelete);
+              }}
+            >
+              <Trash2 size={14} />
+              <span>
+                {selectionCount > 1 ? t("删除所选 ({count})", { count: selectionCount }) : t("删除")}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => void showProperties()}
+            >
+              <Info size={14} />
+              <span>{t("媒体属性")}</span>
+            </button>
+            {item.onReveal && (
+              <button type="button" role="menuitem" onClick={() => { closeMenu(); void item.onReveal!().catch(onError); }}>
+                <FolderOpen size={14} />
+                <span>{t("在资源管理器中显示")}</span>
+              </button>
+            )}
+            {onMove && (folders.length > 0 || item.folderId) && (
+              <>
+                <hr />
+                {item.folderId && (
+                  <button type="button" role="menuitem" disabled={disabled} onClick={() => { closeMenu(); void onMove(null).catch(onError); }}>
+                    <FolderInput size={14} />
+                    <span>{t("移出文件夹")}</span>
+                  </button>
+                )}
+                {folders.filter(folder => folder.id !== item.folderId).map(folder => (
+                  <button key={folder.id} type="button" role="menuitem" disabled={disabled} onClick={() => { closeMenu(); void onMove(folder.id).catch(onError); }}>
+                    <FolderInput size={14} />
+                    <span>{t("移到「{name}」", { name: folder.name })}</span>
+                  </button>
+                ))}
+              </>
+            )}
+          </div>,
+          document.body,
+        )}
+      {properties &&
+        createPortal(
+          <MediaPropertiesDialog
+            name={item.name}
+            properties={properties.value}
+            loading={properties.loading}
+            error={properties.error}
+            onClose={closeProperties}
+          />,
+          document.body,
+        )}
+    </article>
+  );
+}
+
+export default function MaterialLibrary({
+  items,
+  busy,
+  onError,
+  onPointerDragStart,
+  onDeleteItems,
+  onWidthChange,
+  maxWidth = 560,
+  actions,
+  folders = [],
+  onCreateFolder,
+  onRenameFolder,
+  onDeleteFolder,
+  onMoveItems,
+}: MaterialLibraryProps) {
+  const [folderId, setFolderId] = useState<string | null>(null);
+  const [folderEdit, setFolderEdit] = useState<{ id: string | null; name: string } | null>(null);
+  const [folderMenu, setFolderMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (!folderMenu) return;
+    const close = () => setFolderMenu(null);
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("blur", close);
+    return () => { window.removeEventListener("pointerdown", close); window.removeEventListener("blur", close); };
+  }, [folderMenu]);
+  const openFolder = folderId && folders.some(folder => folder.id === folderId) ? folders.find(folder => folder.id === folderId)! : null;
+  const commitFolderEdit = async () => {
+    const edit = folderEdit;
+    setFolderEdit(null);
+    const name = edit?.name.trim();
+    if (!edit || !name) return;
+    try {
+      if (edit.id) await onRenameFolder?.(edit.id, name);
+      else await onCreateFolder?.(name);
+    } catch (error) { onError(error); }
+  };
+  const [preferences, setPreferences] = useState(readLibraryPreferences),
+    [selection, setSelection] = useState<LibrarySelection>({
+      ids: [],
+      anchor: null,
+    }),
+    [deleting, setDeleting] = useState(false),
+    [width, setWidth] = useState(() => {
+      let stored = 240;
+      try {
+        const value = localStorage.getItem(libraryWidthKey);
+        if (value) stored = Number(value);
+      } catch {
+        /* Use default when storage is unavailable. */
+      }
+      return clampLibraryWidth(stored, window.innerWidth, maxWidth);
+    });
+  const deletingRef = useRef(false),
+    resizeRef = useRef<{ startX: number; width: number } | null>(null),
+    widthRef = useRef(width);
+  widthRef.current = width;
+  useEffect(() => {
+    onWidthChange?.(width);
+    try {
+      localStorage.setItem(libraryWidthKey, String(width));
+    } catch {
+      /* Width remains usable without storage. */
+    }
+  }, [width, onWidthChange]);
+  useEffect(() => {
+    const resize = () =>
+      setWidth((current) =>
+        clampLibraryWidth(current, window.innerWidth, maxWidth),
+      );
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [maxWidth]);
+  function update(next: LibraryPreferences) {
+    const normalized = normalizeLibraryPreferences(next);
+    setPreferences(normalized);
+    try {
+      localStorage.setItem(libraryPreferencesKey, JSON.stringify(normalized));
+    } catch {
+      /* Preferences are optional in restricted browser storage. */
+    }
+  }
+  const sorted = sortLibraryItems(items, preferences);
+  const orderedIds = sorted.map((item) => item.id),
+    selectedIds = selection.ids.filter((id) => orderedIds.includes(id));
+  function select(
+    id: string,
+    modifiers: SelectionModifiers = {},
+    reason: SelectionReason = "click",
+  ) {
+    if (deletingRef.current) return;
+    setSelection((current) =>
+      selectLibraryItems(current, id, orderedIds, modifiers, reason),
+    );
+  }
+  async function deleteSelected(fallbackId?: string) {
+    if (busy || deletingRef.current) return;
+    const ids =
+      fallbackId && !selectedIds.includes(fallbackId)
+        ? [fallbackId]
+        : selectedIds;
+    if (!ids.length) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    try {
+      if (onDeleteItems) await onDeleteItems(ids);
+      else if (ids.length === 1)
+        await items.find((item) => item.id === ids[0])?.onDelete();
+      else throw Error(t("当前界面尚未连接批量删除，请逐个删除素材。"));
+    } catch (cause) {
+      onError(cause);
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
+    }
+  }
+  return (
+    <section
+      className="material-sidebar"
+      aria-label={t("项目素材库")}
+      style={
+        {
+          "--material-preview-size": `${preferences.previewSize}px`,
+          "--material-sidebar-width": `${width}px`,
+          width: `${width}px`,
+        } as CSSProperties
+      }
+      onKeyDown={(event) => {
+        if (event.key !== "Delete") return;
+        if (
+          (event.target as Element).closest(
+            "input,textarea,select,[contenteditable],[role='menu'],[role='dialog']",
+          )
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) void deleteSelected();
+      }}
+    >
+      <header className="material-library-header">
+        <strong>
+          {t("素材库")} <span>{items.length}</span>
+        </strong>
+        {selectedIds.length > 0 && (
+          <span className="material-library-selection-count">
+            {t("已选 {count}", { count: selectedIds.length })}
+          </span>
+        )}
+        {actions && <span className="material-library-actions">{actions}</span>}
+      </header>
+      <div className="material-library-controls">
+        <select
+          aria-label={t("素材排序")}
+          value={preferences.sort}
+          onChange={(event) =>
+            update({
+              ...preferences,
+              sort: event.target.value as LibraryPreferences["sort"],
+            })
+          }
+        >
+          <option value="import">{t("导入顺序")}</option>
+          <option value="name">{t("名称")}</option>
+          <option value="duration">{t("时长")}</option>
+        </select>
+        <button
+          type="button"
+          aria-label={preferences.descending ? t("切换为升序") : t("切换为降序")}
+          title={preferences.descending ? t("降序") : t("升序")}
+          onClick={() =>
+            update({ ...preferences, descending: !preferences.descending })
+          }
+        >
+          {preferences.descending ? (
+            <ArrowDownWideNarrow size={15} />
+          ) : (
+            <ArrowUpWideNarrow size={15} />
+          )}
+        </button>
+        {onCreateFolder && (
+          <button type="button" aria-label={t("新建文件夹")} title={t("新建文件夹")} disabled={!!openFolder}
+            onClick={() => setFolderEdit({ id: null, name: t("新建文件夹") })}>
+            <FolderPlus size={15} />
+          </button>
+        )}
+        <div
+          className="material-library-size-options"
+          role="group"
+          aria-label={t("素材预览尺寸")}
+        >
+          {libraryPreviewSizes.map((size) => (
+            <button
+              key={size.value}
+              type="button"
+              aria-label={t("{size}预览", { size: t(size.label) })}
+              aria-pressed={preferences.previewSize === size.value}
+              onClick={() =>
+                update({ ...preferences, previewSize: size.value })
+              }
+            >
+              {t(size.label)}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div
+        className="material-library-list"
+        role="listbox"
+        aria-multiselectable="true"
+        aria-label={t("素材列表")}
+      >
+        {openFolder && (
+          <button type="button" className="material-library-crumb" onClick={() => setFolderId(null)}
+            data-library-folder="">
+            <ChevronLeft size={14} />{t("素材库")} / <strong>{openFolder.name}</strong>
+          </button>
+        )}
+        {!openFolder && folderEdit?.id === null && (
+          <div className="material-library-folder editing">
+            <Folder size={22} />
+            <input autoFocus aria-label={t("文件夹名称")} value={folderEdit.name} maxLength={60}
+              onFocus={event => event.currentTarget.select()}
+              onChange={event => setFolderEdit({ id: null, name: event.target.value })}
+              onBlur={() => void commitFolderEdit()}
+              onKeyDown={event => { event.stopPropagation(); if (event.key === "Enter") void commitFolderEdit(); if (event.key === "Escape") setFolderEdit(null); }} />
+          </div>
+        )}
+        {!openFolder && folders.map(folder => (
+          <div key={folder.id} className="material-library-folder" data-library-folder={folder.id} role="option" aria-selected={false}
+            tabIndex={0} title={folder.name}
+            onDoubleClick={() => setFolderId(folder.id)}
+            onKeyDown={event => { if (event.key === "Enter") setFolderId(folder.id); if (event.key === "F2") setFolderEdit({ id: folder.id, name: folder.name }); }}
+            onContextMenu={event => { event.preventDefault(); event.stopPropagation(); setFolderMenu({ id: folder.id, x: event.clientX, y: event.clientY }); }}>
+            <Folder size={22} />
+            {folderEdit?.id === folder.id ? (
+              <input autoFocus aria-label={t("文件夹名称")} value={folderEdit.name} maxLength={60}
+                onFocus={event => event.currentTarget.select()}
+                onChange={event => setFolderEdit({ id: folder.id, name: event.target.value })}
+                onBlur={() => void commitFolderEdit()}
+                onKeyDown={event => { event.stopPropagation(); if (event.key === "Enter") void commitFolderEdit(); if (event.key === "Escape") setFolderEdit(null); }} />
+            ) : (
+              <span>{folder.name}</span>
+            )}
+            <small>{items.filter(item => item.folderId === folder.id).length}</small>
+          </div>
+        ))}
+        {folderMenu && createPortal(
+          <div className="material-library-menu" role="menu" style={libraryMenuPosition(folderMenu.x, folderMenu.y, window.innerWidth, window.innerHeight)}
+            onPointerDown={event => event.stopPropagation()}>
+            <button type="button" role="menuitem" onClick={() => { setFolderId(folderMenu.id); setFolderMenu(null); }}><FolderOpen size={14} /><span>{t("打开")}</span></button>
+            <button type="button" role="menuitem" onClick={() => { const folder = folders.find(item => item.id === folderMenu.id); if (folder) setFolderEdit({ id: folder.id, name: folder.name }); setFolderMenu(null); }}><Pencil size={14} /><span>{t("重命名")}</span></button>
+            <button type="button" role="menuitem" onClick={() => { const id = folderMenu.id; setFolderMenu(null); void onDeleteFolder?.(id).catch(onError); }}><Trash2 size={14} /><span>{t("删除文件夹（保留素材）")}</span></button>
+          </div>,
+          document.body,
+        )}
+        {sorted.filter(item => (item.folderId ?? null) === (openFolder?.id ?? null)).length ? (
+          sorted.filter(item => (item.folderId ?? null) === (openFolder?.id ?? null)).map((item) => (
+            <MaterialLibraryCard
+              key={item.id}
+              item={item}
+              busy={busy || deleting}
+              selected={selectedIds.includes(item.id)}
+              selectionCount={
+                selectedIds.includes(item.id) ? selectedIds.length : 1
+              }
+              onSelect={(modifiers, reason) =>
+                select(item.id, modifiers, reason)
+              }
+              onDeleteSelected={() => deleteSelected(item.id)}
+              onError={onError}
+              onPointerDragStart={onPointerDragStart}
+              folders={folders}
+              onMove={onMoveItems ? (target) => onMoveItems(selectedIds.includes(item.id) ? selectedIds : [item.id], target) : undefined}
+            />
+          ))
+        ) : (
+          <div className="material-library-empty">
+            <FileVideo size={28} />
+            <strong>{t("还没有素材")}</strong>
+            <p>{t("录制或导入视频后，素材会显示在这里。")}</p>
+          </div>
+        )}
+      </div>
+      <div
+        className="material-library-resizer"
+        role="separator"
+        aria-label={t("调整素材库宽度")}
+        aria-orientation="vertical"
+        aria-valuemin={220}
+        aria-valuemax={clampLibraryWidth(560, window.innerWidth, maxWidth)}
+        aria-valuenow={width}
+        tabIndex={0}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          event.stopPropagation();
+          resizeRef.current = {
+            startX: event.clientX,
+            width: widthRef.current,
+          };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          if (!resizeRef.current) return;
+          event.preventDefault();
+          setWidth(
+            clampLibraryWidth(
+              resizeRef.current.width +
+                event.clientX -
+                resizeRef.current.startX,
+              window.innerWidth,
+              maxWidth,
+            ),
+          );
+        }}
+        onPointerUp={(event) => {
+          resizeRef.current = null;
+          if (event.currentTarget.hasPointerCapture(event.pointerId))
+            event.currentTarget.releasePointerCapture(event.pointerId);
+        }}
+        onPointerCancel={() => {
+          resizeRef.current = null;
+        }}
+        onKeyDown={(event) => {
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
+            return;
+          event.preventDefault();
+          event.stopPropagation();
+          const next =
+            event.key === "Home"
+              ? 220
+              : event.key === "End"
+                ? 560
+                : width +
+                  (event.key === "ArrowRight" ? 1 : -1) *
+                    (event.shiftKey ? 40 : 10);
+          setWidth(clampLibraryWidth(next, window.innerWidth, maxWidth));
+        }}
+      />
+    </section>
+  );
+}

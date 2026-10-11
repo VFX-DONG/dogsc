@@ -1,0 +1,23 @@
+/* Floating monitor window: picture only, black where fullscreen cannot fill. */
+html.monitor-view, html.monitor-view body, html.monitor-view #root { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+.monitor-app { position: fixed; inset: 0; display: grid; place-items: center; background: #000; cursor: grab; user-select: none; }
+.monitor-app.is-fullscreen { cursor: default; }
+.monitor-app .canvas-fit { pointer-events: none; }
+.monitor-waiting { color: #888; font-size: 12px; }
+.monitor-hint {
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 6px 12px; border-radius: 8px;
+  background: #000000b3; color: #eee; font-size: 12px; white-space: nowrap; pointer-events: none;
+  animation: monitor-hint 3.5s ease forwards;
+}
+@keyframes monitor-hint { 0%, 80% { opacity: 1; } 100% { opacity: 0; } }
+.monitor-resize {
+  position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; opacity: 0; transition: opacity .2s;
+  background: linear-gradient(135deg, transparent 50%, #ffffff90 50%, #ffffff90 60%, transparent 60%, transparent 70%, #ffffff90 70%, #ffffff90 80%, transparent 80%);
+}
+.monitor-app:hover .monitor-resize { opacity: 1; }
+.monitor-close {
+  position: absolute; top: 8px; right: 8px; z-index: 5; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%;
+  background: #000000b3; color: #fff; font-size: 16px; line-height: 26px; cursor: pointer; opacity: 0; transition: opacity .15s;
+}
+.monitor-app:hover .monitor-close { opacity: 1; }
+.monitor-close:hover { background: #e5484d; }

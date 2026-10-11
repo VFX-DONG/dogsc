@@ -1,0 +1,29 @@
+[package]
+name = "dogsc-windows"
+version = "0.1.31"
+description = "DogSC Windows desktop port"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "dogsc_windows_app"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+dogsc-core = { path = "../crates/dogsc-core" }
+dogsc-media = { path = "../crates/dogsc-media" }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 8
