@@ -624,12 +624,15 @@ pub async fn prepare_recording_project(
 pub async fn autosave_project(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
-    project: Project,
+    mut project: Project,
     path: Option<String>,
 ) -> Result<Value> {
     let state = state.inner().clone();
     blocking(move || {
         let _guard = state.workspace.lock().map_err(|e| e.to_string())?;
+        // Projects created empty and then given media by drop/import had no
+        // primary media path, and every save failed with "Source media".
+        let repaired = adopt_primary_source(&mut project);
         let has_path = path.as_deref().is_some_and(|s| !s.is_empty())
             || project
                 .extra
@@ -647,10 +650,20 @@ pub async fn autosave_project(
         // Only the first save of a project rewrites media paths. Returning an
         // identical project would make the editor replace its state, re-render
         // everything and re-seek the preview after every autosave.
-        let changed = saved != project;
+        let changed = repaired || saved != project;
         Ok(json!({"projectPath":project_path,"project":changed.then_some(saved)}))
     })
     .await
+}
+/// Give a project without primary media the path of its first source.
+fn adopt_primary_source(project: &mut Project) -> bool {
+    match project.sources.first() {
+        Some(first) if project.source_path.is_empty() => {
+            project.source_path = first.source_path.clone();
+            true
+        }
+        _ => false,
+    }
 }
 #[tauri::command]
 pub async fn save_editor_session(
@@ -2328,6 +2341,16 @@ fn selection_to_region(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_project_adopts_first_source_as_primary_media() {
+        let take = Project::new("take", "C:/media/take.mp4", 4.0, 1920, 1080, 30.0);
+        let mut project = Project::new("empty", "", 0.0, 2560, 1440, 30.0);
+        assert!(!adopt_primary_source(&mut project), "nothing to adopt without sources");
+        project.sources.push(dogsc_core::SourceAsset::from_project(&take));
+        assert!(adopt_primary_source(&mut project));
+        assert_eq!(project.source_path, "C:/media/take.mp4");
+        assert!(!adopt_primary_source(&mut project), "existing primary media is kept");
+    }
     #[test]
     fn recording_transition_blocks_overlapping_start_and_workspace_switch_and_releases_on_error() {
         let state = AppState::new("ffmpeg".into(), "ffprobe".into());

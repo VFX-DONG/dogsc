@@ -1,0 +1,53 @@
+{"info": {
+ "project": "验收-长录制",
+ "sources": 1,
+ "segments": 1,
+ "pointerEvents": 36000,
+ "version": "Windows 0.1.31"
+}, "playback": {
+ "seconds": 6.82,
+ "frames": 410,
+ "fps": 60.1,
+ "gapP95": 16.8,
+ "gapMax": 17.2,
+ "stalls33": 0,
+ "longTasks": 0,
+ "longMs": 0,
+ "longMax": 0,
+ "videoPresented": 190,
+ "videoDropped": 0
+}, "scrub": {
+ "seconds": 3.47,
+ "frames": 208,
+ "fps": 60,
+ "gapP95": 16.8,
+ "gapMax": 16.8,
+ "stalls33": 0,
+ "longTasks": 0,
+ "longMs": 0,
+ "longMax": 0,
+ "videoPresented": 640,
+ "videoDropped": 0
+}, "trim": {
+ "seconds": 4.31,
+ "frames": 244,
+ "fps": 56.6,
+ "gapP95": 16.8,
+ "gapMax": 66.7,
+ "stalls33": 7,
+ "longTasks": 1,
+ "longMs": 54,
+ "longMax": 54,
+ "videoPresented": 21,
+ "videoDropped": 0
+}, "edit": {
+ "median": 74.2,
+ "max": 109.6,
+ "all": [
+  58.5,
+  69.4,
+  74.2,
+  98.4,
+  109.6
+ ]
+}}

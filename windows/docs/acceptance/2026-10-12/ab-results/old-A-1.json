@@ -1,0 +1,53 @@
+{"info": {
+ "project": "临时录制-1791653139656",
+ "sources": 5,
+ "segments": 7,
+ "pointerEvents": 4258,
+ "version": "Windows 0.1.31"
+}, "playback": {
+ "seconds": 6.8,
+ "frames": 404,
+ "fps": 59.4,
+ "gapP95": 16.8,
+ "gapMax": 66.6,
+ "stalls33": 1,
+ "longTasks": 0,
+ "longMs": 0,
+ "longMax": 0,
+ "videoPresented": 190,
+ "videoDropped": 2
+}, "scrub": {
+ "seconds": 3.51,
+ "frames": 208,
+ "fps": 59.2,
+ "gapP95": 16.8,
+ "gapMax": 66.3,
+ "stalls33": 1,
+ "longTasks": 0,
+ "longMs": 0,
+ "longMax": 0,
+ "videoPresented": 176,
+ "videoDropped": -2
+}, "trim": {
+ "seconds": 3.41,
+ "frames": 205,
+ "fps": 60.1,
+ "gapP95": 16.8,
+ "gapMax": 16.8,
+ "stalls33": 0,
+ "longTasks": 0,
+ "longMs": 0,
+ "longMax": 0,
+ "videoPresented": 347,
+ "videoDropped": 0
+}, "edit": {
+ "median": 13.7,
+ "max": 15.2,
+ "all": [
+  11.8,
+  12.6,
+  13.7,
+  14.1,
+  15.2
+ ]
+}}

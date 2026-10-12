@@ -5,6 +5,8 @@ pub mod cursor;
 mod dpi;
 mod effects;
 mod export;
+#[cfg(test)]
+mod export_acceptance;
 mod hardware;
 mod job;
 mod monitor;

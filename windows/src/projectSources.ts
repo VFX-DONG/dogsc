@@ -216,6 +216,9 @@ export function appendSources(
     sources.push(source);
   }
   if (sources.length) delete next.libraryEmpty;
+  // A project created empty (drop or import into a new project) has no primary
+  // media yet; saving resolves the primary path, so adopt the first source.
+  if (!next.sourcePath && sources.length) next.sourcePath = sources[0].sourcePath;
   if (!hadCamera && sources.some((source) => !!source.camera?.sourcePath))
     next.camera = { ...defaults.camera, ...next.camera, enabled: true };
   next.segments.push(

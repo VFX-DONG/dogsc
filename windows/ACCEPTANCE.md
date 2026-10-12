@@ -113,3 +113,12 @@ Verification: 28 frontend test scripts, core 62 tests, media 19 tests including 
 - Verified: `tsc`, 29 frontend test scripts (one new `visibleFilm` check), `dogsc-core` 21 tests, `dogsc-media` 32 tests with real FFmpeg renders, Tauri library 52 of 53 (the failing `real_hwnd_capture_is_thread_owned_and_all_nine_gestures_change_actual_bounds` reports access denied in this RDP session and belongs to the capture work in progress). Browser production build: scrubbing 2 s went from 16–25 JPEG encodes and 6–7 frames over 16 ms to 0 and 0.
 - Not yet accepted natively: export with a hardware encoder on real GPUs (nvenc/qsv/amf argument sets are untested beyond the probe), the keyboard-trim native reconciliation, and the session journal cache across app restarts.
 
+## Native acceptance of the performance pass (2026-10-12)
+
+Run on the release build in the real Tauri window (WebView2 driven over the DevTools protocol), RTX 5090 + AMD iGPU machine.
+
+- Keyboard trim: holding ArrowLeft for 30 steps trims exactly 30 frames; the native result 300 ms after the key rests matches the local one; the whole hold is one undo step (undo → original, redo → trimmed); an edit made inside the 300 ms window (padding) survives the reconciliation.
+- Session journal: a normal restart and a forced process kill one second after an edit both reopen the project with the edit.
+- Hardware export (`export_acceptance`, opt-in test, 8 s 4K): libx264 6.9 s / SSIM 0.9996 / 33 MB; AMF 7.5 s / SSIM 0.9997 / 49 MB. NVENC needs NVIDIA driver 610+ with the bundled FFmpeg 9 (this machine has API 13.0); QSV needs an Intel GPU. AMF tags BT.709 while x264 leaves colour untagged; pixels match.
+- Before/after (0.1.31 vs current, 2 runs each): playback, playhead dragging and trims are smooth in both on a real 4.3k-event project. On a 10-minute project with 36k cursor events one edit took 61–74 ms (max 110 ms) before and 6–8 ms after; holding a trim stalled 5–7 frames before and 0–1 after.
+- Found and fixed during acceptance (pre-existing, not from this pass): dropping or importing a video into a new empty project left the project without primary media, so every autosave failed with "Source media". `appendSources` now adopts the first source, and `autosave_project` repairs such projects.

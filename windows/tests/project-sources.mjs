@@ -665,4 +665,16 @@ check("group reorder preserves effects spanning an unchanged contiguous run and 
   assert.deepEqual(reorderTimelineSegments(project,["d","b","c","a"],0),project);
   assert.throws(()=>reorderTimelineSegments(project,["missing"],0));
 });
+check("appending into an empty project adopts the first source as primary media",()=>{
+  const empty=make("empty");
+  Object.assign(empty,{sourcePath:"",segments:[],markers:[],sources:[],libraryEmpty:true});
+  const take=make("take");
+  const next=appendSources(empty,take);
+  assert.equal(next.sources.length,1);
+  assert.equal(next.sourcePath,next.sources[0].sourcePath);
+  assert.notEqual(next.sourcePath,"");
+  // A project that already has primary media keeps it.
+  const again=appendSources(next,make("second"));
+  assert.equal(again.sourcePath,next.sourcePath);
+});
 console.log(`PASS: ${count} multi-source model and evaluation regressions.`);
