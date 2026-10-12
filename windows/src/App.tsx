@@ -2801,6 +2801,7 @@ function EditorApp() {
       { type: "separator", id: "help-1" },
       { id: "update", label: t("检查更新…"), disabled: !native, onSelect: () => { openSettings("about"); void runUpdateCheck(true); } },
       { id: "feedback", label: t("反馈问题"), onSelect: () => openUrl(ISSUES_URL) },
+      { id: "diagnostics", label: t("录制诊断报告…"), disabled: !native, onSelect: () => { void invoke("open_recording_diagnostics").catch(report); } },
       { id: "source", label: t("源码仓库"), onSelect: () => openUrl(REPOSITORY_URL) },
       { id: "support", label: t("请杯咖啡"), onSelect: () => setSupportOpen(true) },
       { type: "separator", id: "help-2" },

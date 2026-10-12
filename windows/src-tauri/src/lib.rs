@@ -100,6 +100,7 @@ pub fn run() {
             resume_recording,
             stop_recording,
             discard_recording,
+            open_recording_diagnostics,
             recording_status,
             add_recording_marker,
             get_media_preview,

@@ -59,6 +59,20 @@ pub(crate) struct Latest {
     pub view: Option<(u32, u32, u32, u32)>,
     /// While recording, the view is frozen so every frame keeps one size.
     pub lock_view: bool,
+    /// Frame-time grid (origin, period in seconds) shared with the recording
+    /// feeder. Capture keeps the first frame of every grid slot, so each
+    /// output frame gets a fresh picture instead of drifting between clocks.
+    pub grid: Option<(Instant, f64)>,
+    /// Grid origin and slot of `frame`.
+    pub slot: Option<(Instant, i64)>,
+    /// Frames kept by the capture handler and their processing time.
+    pub stats: CaptureStats,
+}
+#[derive(Default, Clone, Copy)]
+pub(crate) struct CaptureStats {
+    pub frames: u64,
+    pub handler_ms_total: f64,
+    pub handler_ms_max: f64,
 }
 pub(crate) struct MonitorSession {
     pub options: MonitorOptions,
@@ -486,6 +500,13 @@ mod tests {
         assert_eq!(clients.load(Ordering::Relaxed), 0);
     }
 }
+/// Index of the grid slot containing `now` (slot 0 starts at `origin`).
+pub(crate) fn grid_slot(origin: Instant, period: f64, now: Instant) -> i64 {
+    match now.checked_duration_since(origin) {
+        Some(elapsed) => (elapsed.as_secs_f64() / period).floor() as i64,
+        None => -1,
+    }
+}
 #[cfg(windows)]
 mod wgc {
     use super::*;
@@ -499,7 +520,8 @@ mod wgc {
     };
     pub(super) struct Handler {
         flags: Flags,
-        last: Instant,
+        origin: Instant,
+        slot: i64,
     }
     pub(super) type Control = CaptureControl<Handler, String>;
     pub(super) struct Flags {
@@ -514,7 +536,8 @@ mod wgc {
         fn new(ctx: Context<Flags>) -> Result<Self> {
             Ok(Self {
                 flags: ctx.flags,
-                last: Instant::now() - Duration::from_secs(1),
+                origin: Instant::now(),
+                slot: i64::MIN,
             })
         }
         fn on_frame_arrived(
@@ -522,13 +545,21 @@ mod wgc {
             frame: &mut NativeFrame,
             control: InternalCaptureControl,
         ) -> Result<()> {
-            if self.last.elapsed() + Duration::from_millis(1)
-                < Duration::from_secs_f64(1.0 / f64::from(self.flags.fps))
-            {
+            // Keep the first frame that arrives in each slot of the frame grid.
+            // A minimum-interval throttle drifts against the display's vsync
+            // and the feeder clock, repeating every other frame.
+            let now = Instant::now();
+            let (origin, period) = self.flags.latest.lock().unwrap().grid.unwrap_or((
+                self.origin,
+                1.0 / f64::from(self.flags.fps),
+            ));
+            let slot = grid_slot(origin, period, now);
+            if slot == self.slot {
                 return Ok(());
             }
-            self.last = Instant::now();
+            self.slot = slot;
             let result: Result<()> = (|| {
+                let started = Instant::now();
                 let mut buffer = if let Some((x, y, w, h)) = self.flags.crop {
                     frame.buffer_crop(x, y, x + w, y + h)
                 } else if let Some(window) = self.flags.window {
@@ -565,6 +596,12 @@ mod wgc {
                     width,
                     height,
                 }));
+                latest.slot = Some((origin, slot));
+                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                latest.stats.frames += 1;
+                latest.stats.handler_ms_total += elapsed;
+                latest.stats.handler_ms_max = latest.stats.handler_ms_max.max(elapsed);
+
                 latest.count += 1;
                 Ok(())
             })();

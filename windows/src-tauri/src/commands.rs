@@ -331,6 +331,21 @@ fn recycle(_path: &Path) -> Result<()> {
     Err("回收站仅在 Windows 上可用。".into())
 }
 /// Show a file or folder selected in Explorer.
+/// Open the folder holding per-recording diagnostics reports.
+#[tauri::command]
+pub async fn open_recording_diagnostics() -> Result<String> {
+    blocking(move || {
+        let dir = std::env::temp_dir().join("DogSC-diagnostics");
+        fs::create_dir_all(&dir).map_err(|e| format!("无法创建诊断文件夹：{e}"))?;
+        #[cfg(windows)]
+        std::process::Command::new("explorer.exe")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("无法打开资源管理器：{e}"))?;
+        Ok(dir.to_string_lossy().into_owned())
+    })
+    .await
+}
 #[tauri::command]
 pub async fn reveal_path(path: String) -> Result<()> {
     blocking(move || {

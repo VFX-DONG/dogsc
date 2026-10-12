@@ -7,6 +7,9 @@
  * every Chinese UI string has an entry.
  */
 export const en: Record<string, string> = {
+  "无法创建诊断文件夹：{a}": "Cannot create the diagnostics folder: {a}",
+  "找不到该文件或文件夹：{a}": "File or folder not found: {a}",
+  "录制诊断报告…": "Recording diagnostics…",
   "无硬件加速": "No hardware acceleration",
   "未知": "Unknown",
   "播放后开始统计": "Press play to start measuring",

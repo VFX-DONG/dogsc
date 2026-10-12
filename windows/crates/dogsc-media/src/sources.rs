@@ -84,6 +84,16 @@ impl crate::MediaEngine {
         }
     }
 }
+/// Displays with refresh rates, for recording diagnostics.
+#[cfg(windows)]
+pub(crate) fn display_modes() -> Vec<serde_json::Value> {
+    let _physical = crate::dpi::PhysicalCoordinates::enter();
+    native::display_modes()
+}
+#[cfg(not(windows))]
+pub(crate) fn display_modes() -> Vec<serde_json::Value> {
+    Vec::new()
+}
 /// Window-relative part of each captured window that recording shows.
 #[cfg(windows)]
 static WINDOW_VIEWS: std::sync::Mutex<Vec<(usize, (u32, u32, u32, u32))>> =
@@ -225,6 +235,7 @@ mod native {
             data: isize,
         ) -> i32;
         fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfo) -> i32;
+        fn EnumDisplaySettingsW(device: *const u16, mode: u32, devmode: *mut u16) -> i32;
         fn EnumWindows(
             callback: unsafe extern "system" fn(Handle, isize) -> i32,
             data: isize,
@@ -374,6 +385,52 @@ mod native {
             y,
         })
     }
+    /// Every display with its device name, primary flag and current refresh rate.
+    pub(super) fn display_modes() -> Vec<serde_json::Value> {
+        unsafe extern "system" fn collect(h: Handle, _: Handle, _: *mut Rect, data: isize) -> i32 {
+            let out = &mut *(data as *mut Vec<serde_json::Value>);
+            let mut i = MonitorInfo {
+                size: std::mem::size_of::<MonitorInfo>() as u32,
+                monitor: Rect::default(),
+                work: Rect::default(),
+                flags: 0,
+                device: [0; 32],
+            };
+            if GetMonitorInfoW(h, &mut i) == 0 {
+                return 1;
+            }
+            // DEVMODEW is 220 bytes: dmSize at byte 68, dmDisplayFrequency at 184.
+            let mut mode = [0u16; 110];
+            mode[34] = 220;
+            let refresh = if EnumDisplaySettingsW(i.device.as_ptr(), u32::MAX, mode.as_mut_ptr()) != 0 {
+                u32::from(mode[92]) | (u32::from(mode[93]) << 16)
+            } else {
+                0
+            };
+            let end = i.device.iter().position(|c| *c == 0).unwrap_or(32);
+            out.push(serde_json::json!({
+                "id": format!("display:{}", out.len()),
+                "device": String::from_utf16_lossy(&i.device[..end]),
+                "primary": i.flags & 1 != 0,
+                "x": i.monitor.left,
+                "y": i.monitor.top,
+                "width": i.monitor.right - i.monitor.left,
+                "height": i.monitor.bottom - i.monitor.top,
+                "refreshHz": refresh,
+                // Mode size read from the same DEVMODEW, as a layout check.
+                "modeSize": [
+                    u32::from(mode[86]) | (u32::from(mode[87]) << 16),
+                    u32::from(mode[88]) | (u32::from(mode[89]) << 16),
+                ],
+            }));
+            1
+        }
+        let mut out = Vec::new();
+        unsafe {
+            EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), collect, &mut out as *mut _ as isize);
+        }
+        out
+    }
     pub(super) fn displays() -> Vec<CaptureSource> {
         let mut out = Vec::new();
         unsafe {
@@ -428,6 +485,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn display_modes_report_the_current_mode_of_every_display() {
+        let modes = display_modes();
+        assert!(!modes.is_empty());
+        for mode in &modes {
+            let size = mode["modeSize"].as_array().unwrap();
+            // The DEVMODEW layout is right when its size matches the monitor rectangle.
+            assert_eq!(size[0].as_i64(), mode["width"].as_i64(), "{mode}");
+            assert_eq!(size[1].as_i64(), mode["height"].as_i64(), "{mode}");
+            let hz = mode["refreshHz"].as_u64().unwrap();
+            assert!((1..=1000).contains(&hz), "{mode}");
+        }
+    }
     #[test]
     fn off_screen_parts_of_a_window_are_cropped() {
         let displays = [(0, 0, 1920, 1080), (1920, 0, 2560, 1440)];

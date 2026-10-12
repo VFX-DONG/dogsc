@@ -8,6 +8,8 @@ mod export;
 mod hardware;
 mod job;
 mod monitor;
+#[cfg(windows)]
+mod pipe;
 mod pointer;
 mod recovery;
 mod sources;

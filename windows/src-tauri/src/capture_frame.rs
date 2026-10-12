@@ -376,7 +376,19 @@ pub fn start(
                             border_width: 8,
                         };
                         let key = serde_json::to_string(&frame).unwrap_or_default();
-                        if key != previous
+                        // Recording a whole display: the frame lies inside the
+                        // captured pixels, so the window itself is hidden (an
+                        // emptied but visible window can still show up black).
+                        if hidden_while_recording(&frame) {
+                            if key != previous {
+                                if let Some(window) = app.get_webview_window("capture-frame") {
+                                    let _ = window.hide();
+                                }
+                                *state.capture_frame.snapshot.lock().unwrap() = Some(frame.clone());
+                                let _ = app.emit("capture-frame-state", &frame);
+                                previous = key;
+                            }
+                        } else if key != previous
                             || state.capture_frame.dirty.swap(false, Ordering::AcqRel)
                             || app.get_webview_window("capture-frame").is_none()
                         {
@@ -408,6 +420,10 @@ pub fn start(
         }
     });
     Ok(())
+}
+/// A display recording captures the frame's own screen area: hide the frame.
+fn hidden_while_recording(frame: &FrameState) -> bool {
+    frame.recording_state != "idle" && frame.source_kind == "display"
 }
 /// Whether the frame currently surrounds the region from outside (no label).
 static OUTSIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -903,6 +919,28 @@ mod tests {
         assert!(ring_geometry([0, 0, 0, 10], [0, 0, 0, 10], 1.0).is_err());
     }
     #[cfg(windows)]
+    #[test]
+    fn display_recording_hides_the_frame_window() {
+        let mut frame = FrameState {
+            rect: Region { x: 0, y: 0, width: 1920, height: 1080 },
+            source_id: "display:0".into(),
+            source_kind: "display".into(),
+            source_name: "Display 1".into(),
+            locked: true,
+            recording_state: "recording".into(),
+            border_width: 8,
+        };
+        assert!(hidden_while_recording(&frame));
+        frame.recording_state = "paused".into();
+        assert!(hidden_while_recording(&frame));
+        frame.recording_state = "idle".into();
+        assert!(!hidden_while_recording(&frame), "visible while choosing the source");
+        frame.recording_state = "recording".into();
+        for kind in ["window", "region"] {
+            frame.source_kind = kind.into();
+            assert!(!hidden_while_recording(&frame), "{kind} recordings keep their frame");
+        }
+    }
     #[test]
     fn recording_region_frame_sits_outside_the_region() {
         let region = Region { x: 100, y: 50, width: 640, height: 360 };
