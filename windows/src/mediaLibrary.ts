@@ -2,6 +2,7 @@
 // touches the timeline; adding a video to the library does not add a clip.
 import { uid, type LibraryFolder, type MediaAsset, type Project } from "./model";
 import { appendSources } from "./projectSources";
+import { cloneProject } from "./projectClone";
 
 /** Library item ids: workspace takes are listed as `take-<id>` but stored by `<id>`. */
 export const libraryKey = (itemId: string) => itemId.replace(/^take-/, "");
@@ -9,7 +10,7 @@ export const libraryKey = (itemId: string) => itemId.replace(/^take-/, "");
 /** Add a single-source video project to the library without creating clips. */
 export function addLibraryVideo(project: Project | null, take: Project): Project {
   const clipless: Project = {
-    ...structuredClone(take), segments: [], markers: [],
+    ...cloneProject(take), segments: [], markers: [],
     zooms: [], screenMotions: [], cameraMotions: [], stickers: [], redactions: [],
   };
   if (!clipless.sources?.length) {
@@ -20,7 +21,7 @@ export function addLibraryVideo(project: Project | null, take: Project): Project
     } as NonNullable<Project["sources"]>[number]];
   }
   if (!project) {
-    const next = structuredClone(clipless);
+    const next = cloneProject(clipless);
     delete next.libraryEmpty;
     next.version = 2;
     return next;
@@ -29,7 +30,7 @@ export function addLibraryVideo(project: Project | null, take: Project): Project
 }
 
 export function addMediaAssets(project: Project, assets: Omit<MediaAsset, "id">[]): { project: Project; ids: string[] } {
-  const next = structuredClone(project);
+  const next = cloneProject(project);
   const list = next.mediaAssets ||= [];
   const ids: string[] = [];
   for (const asset of assets) {
@@ -43,7 +44,7 @@ export function addMediaAssets(project: Project, assets: Omit<MediaAsset, "id">[
 }
 
 export function removeMediaAsset(project: Project, id: string): Project {
-  const next = structuredClone(project);
+  const next = cloneProject(project);
   next.mediaAssets = (next.mediaAssets || []).filter(item => item.id !== id);
   if (next.libraryPlacement) delete next.libraryPlacement[id];
   return next;
@@ -52,7 +53,7 @@ export function removeMediaAsset(project: Project, id: string): Project {
 export function renameMediaAsset(project: Project, id: string, name: string): Project {
   const clean = name.trim();
   if (!clean) throw Error("Name cannot be empty");
-  const next = structuredClone(project);
+  const next = cloneProject(project);
   const asset = next.mediaAssets?.find(item => item.id === id);
   if (!asset) throw Error(`Unknown media asset ${id}`);
   asset.name = clean;
@@ -62,7 +63,7 @@ export function renameMediaAsset(project: Project, id: string, name: string): Pr
 export function createFolder(project: Project, name: string): { project: Project; folder: LibraryFolder } {
   const clean = name.trim().slice(0, 60);
   if (!clean) throw Error("Folder name cannot be empty");
-  const next = structuredClone(project);
+  const next = cloneProject(project);
   const folder = { id: uid(), name: clean };
   next.libraryFolders = [...(next.libraryFolders || []), folder];
   return { project: next, folder };
@@ -71,7 +72,7 @@ export function createFolder(project: Project, name: string): { project: Project
 export function renameFolder(project: Project, id: string, name: string): Project {
   const clean = name.trim().slice(0, 60);
   if (!clean) throw Error("Folder name cannot be empty");
-  const next = structuredClone(project);
+  const next = cloneProject(project);
   const folder = next.libraryFolders?.find(item => item.id === id);
   if (!folder) throw Error(`Unknown folder ${id}`);
   folder.name = clean;
@@ -80,7 +81,7 @@ export function renameFolder(project: Project, id: string, name: string): Projec
 
 /** Delete a folder; its items go back to the library root (nothing is deleted). */
 export function deleteFolder(project: Project, id: string): Project {
-  const next = structuredClone(project);
+  const next = cloneProject(project);
   next.libraryFolders = (next.libraryFolders || []).filter(item => item.id !== id);
   for (const [key, folder] of Object.entries(next.libraryPlacement || {})) if (folder === id) delete next.libraryPlacement![key];
   return next;
@@ -89,7 +90,7 @@ export function deleteFolder(project: Project, id: string): Project {
 /** Move library items into a folder, or to the root with `null`. */
 export function moveToFolder(project: Project, itemIds: readonly string[], folderId: string | null): Project {
   if (folderId && !project.libraryFolders?.some(item => item.id === folderId)) throw Error(`Unknown folder ${folderId}`);
-  const next = structuredClone(project);
+  const next = cloneProject(project);
   const placement = next.libraryPlacement ||= {};
   for (const id of itemIds) {
     if (folderId) placement[libraryKey(id)] = folderId;

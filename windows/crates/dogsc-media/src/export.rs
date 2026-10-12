@@ -50,7 +50,24 @@ pub fn export(
     cancel: Arc<AtomicBool>,
     progress: impl Fn(ExportProgress),
 ) -> Result<String> {
-    render(engine, project, options, cancel, progress, None)
+    let encoder = engine.export_encoder();
+    match render(engine, project, options, cancel.clone(), &progress, None) {
+        // A hardware encoder that passed the probe can still reject a real
+        // export (driver limits, resolution); software encoding is always available.
+        Err(error)
+            if encoder != "libx264" && !options.audio_only && !cancel.load(Ordering::Relaxed) =>
+        {
+            progress(ExportProgress {
+                progress: 0.0,
+                message: format!("{encoder} failed; retrying with software encoding"),
+                done: false,
+            });
+            let software = MediaEngine::new(&engine.ffmpeg, &engine.ffprobe);
+            render(&software, project, options, cancel, &progress, None)
+                .map_err(|retry| format!("{error}\n{retry}"))
+        }
+        result => result,
+    }
 }
 pub(crate) fn render(
     engine: &MediaEngine,
@@ -279,20 +296,9 @@ pub(crate) fn render(
     } else if options.audio_only {
         cmd.args(["-map", "[aout]", "-vn", "-c:a", "aac", "-b:a", "192k"]);
     } else {
-        cmd.args([
-            "-map",
-            "[vout]",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "medium",
-            "-crf",
-            "18",
-            "-pix_fmt",
-            "yuv420p",
-            "-r",
-            &options.fps.to_string(),
-        ]);
+        cmd.args(["-map", "[vout]"]);
+        crate::hardware::export_encoder_args(&mut cmd, &engine.export_encoder());
+        cmd.args(["-r", &options.fps.to_string()]);
         if has_audio {
             cmd.args(["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]);
         } else {

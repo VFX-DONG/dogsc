@@ -39,6 +39,39 @@ pub struct SourceContext<'a> {
     pub audio: &'a AudioStyle,
 }
 impl SourceAsset {
+    /// The checks `Project::validate` applies to a recording's own fields. Earlier this
+    /// built a throwaway `Project` and cloned every pointer event per source, which made
+    /// each edit of a long recording cost tens of milliseconds.
+    pub fn validate(&self) -> CoreResult<()> {
+        if !self.duration.is_finite()
+            || self.duration < 0.0
+            || !self.fps.is_finite()
+            || self.fps <= 0.0
+            || self.width == 0
+            || self.height == 0
+        {
+            return Err("Invalid source duration, dimensions or frame rate".into());
+        }
+        for e in &self.pointer_events {
+            if !e.time.is_finite()
+                || e.time < 0.0
+                || !e.x.is_finite()
+                || !e.y.is_finite()
+                || !(0.0..=1.0).contains(&e.x)
+                || !(0.0..=1.0).contains(&e.y)
+            {
+                return Err("Invalid pointer event".into());
+            }
+        }
+        if self.camera.active_ranges.as_ref().is_some_and(|ranges| {
+            ranges.iter().any(|r| {
+                !r.start.is_finite() || !r.end.is_finite() || r.start < 0.0 || r.end <= r.start
+            })
+        }) {
+            return Err("Invalid camera active range".into());
+        }
+        Ok(())
+    }
     pub fn from_project(project: &Project) -> Self {
         let mut extra = project.extra.clone();
         extra.remove("packageRoot");
@@ -125,18 +158,7 @@ impl Project {
             if source.id.is_empty() || !ids.insert(&source.id) {
                 return Err("Duplicate or empty source asset ID".into());
             }
-            let mut check = Project::new(
-                &source.name,
-                &source.source_path,
-                source.duration,
-                source.width,
-                source.height,
-                source.fps,
-            );
-            check.pointer_events = source.pointer_events.clone();
-            check.camera = source.camera.clone();
-            check.audio = source.audio.clone();
-            check.validate()?;
+            source.validate()?;
         }
         Ok(())
     }

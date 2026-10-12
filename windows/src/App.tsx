@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -61,8 +62,17 @@ import ClipContextMenu from "./ClipContextMenu";
 import { selectTimelineClips, applyClipPlacementMode } from "./timelineSelection";
 import { effectSelectionOrder, selectTimelineEffects, moveSelectedEffects, deleteSelectedEffects, type EffectSelection } from "./effectSelection";
 import { copyEffects, pasteEffects, pasteEffectAttributes, clipboardInsertionTime, type EffectClipboard, type ClipboardPointer } from "./effectClipboard";
-import { pixelsPerSecond, timelineExtent, rulerTicks, filmSamples } from "./timelineGeometry";
+import { pixelsPerSecond, timelineExtent, rulerTicks, filmSamples, visibleFilm } from "./timelineGeometry";
+import { useStableCallback } from "./useStableCallback";
+
+// The editor re-renders on every presented video frame; these large panels only
+// depend on the project and selection, so they are memoized here (the component
+// modules stay plain functions for the test harness).
+const MemoEffectInspector = memo(EffectInspector);
+const MemoCanvasInspector = memo(CanvasInspector);
+const MemoEffectTrackRows = memo(EffectTrackRows);
 import { transformLatest } from "./projectTransactions";
+import { cloneProject } from "./projectClone";
 import { projectSources, resolveSource, sourceProject, appendSources, moveAppendedSegments, removeSource, removeTimelineSegment, trimTimelineSegment, segmentLayout, reorderTimelineSegments } from "./projectSources";
 import { createSceneEvaluator, canvasLayout } from "./scene";
 import { applyProjectFormat, exportDimensions as formatExportDimensions, projectFormat, setProjectFormat, EXPORT_SCALES } from "./projectFormat";
@@ -328,6 +338,17 @@ function EditorApp() {
   const [takePreviews, setTakePreviews] = useState<Record<string, { project: Project; thumbnail?: string }>>({});
   const [materialConfirmation, setMaterialConfirmation] = useState<{ text: string; resolve: (confirmed: boolean) => void } | null>(null);
   const [timelineViewport, setTimelineViewport] = useState(800);
+  // Horizontal scroll position, sampled once per frame, so thumbnail strips only render the visible cells.
+  const [timelineScrollLeft, setTimelineScrollLeft] = useState(0);
+  const scrollSample = useRef(0);
+  const sampleTimelineScroll = () => {
+    if (scrollSample.current) return;
+    scrollSample.current = requestAnimationFrame(() => {
+      scrollSample.current = 0;
+      const element = timelineRef.current;
+      if (element) setTimelineScrollLeft(element.scrollLeft);
+    });
+  };
   const [trimFeedback, setTrimFeedback] = useState<{ id: string; edge: string; start: number; end: number } | null>(null);
   const [appendBusy, setAppendBusy] = useState(false);
   const [trackMode, setTrackMode] = useState<"frames" | "wave">("frames"),
@@ -594,8 +615,10 @@ function EditorApp() {
       timeRef.current = session.time;
     },
     saved: (saved, path) => {
-      setProject(saved);
-      projectRef.current = saved;
+      if (saved !== projectRef.current) {
+        setProject(saved);
+        projectRef.current = saved;
+      }
       setProjectPath(path);
       setDirty(false);
       dirtyRef.current = false;
@@ -807,10 +830,10 @@ function EditorApp() {
     const old = projectRef.current;
     if (!old) return;
     const now = performance.now();
-    if (now - lastEditAt.current > 300) setHistory((h) => [...h.slice(-49), structuredClone(old)]);
+    if (now - lastEditAt.current > 300) setHistory((h) => [...h.slice(-49), cloneProject(old)]);
     lastEditAt.current = now;
     setFuture([]);
-    const next = structuredClone(old);
+    const next = cloneProject(old);
     fn(next);
     projectRef.current = next;
     setProject(next);
@@ -822,7 +845,7 @@ function EditorApp() {
     const current = projectRef.current;
     if (!current) return;
     if (!liveBaseline.current) liveBaseline.current = current;
-    const next = structuredClone(current);
+    const next = cloneProject(current);
     fn(next);
     projectRef.current = next;
     setProject(next);
@@ -1092,7 +1115,7 @@ function EditorApp() {
   }
   function undo() {
     if (!project || !history.length) return;
-    setFuture((f) => [structuredClone(project), ...f]);
+    setFuture((f) => [cloneProject(project), ...f]);
     const restored = history[history.length - 1];
     projectRef.current = restored;
     setProject(restored);
@@ -1104,7 +1127,7 @@ function EditorApp() {
   }
   function redo() {
     if (!project || !future.length) return;
-    setHistory((h) => [...h, structuredClone(project)]);
+    setHistory((h) => [...h, cloneProject(project)]);
     projectRef.current = future[0];
     setProject(future[0]);
     setFuture((f) => f.slice(1));
@@ -1158,7 +1181,9 @@ function EditorApp() {
     if (!v || !pending || v.currentSrc !== activeMediaUrl.current) return;
     pendingMedia.current = null;
     v.playbackRate = pending.rate;
-    v.currentTime = pending.source;
+    // Every project change re-syncs the video; seeking to the frame it already shows
+    // would still fire seeking/seeked and redecode, so only seek when the time differs.
+    if (Math.abs(v.currentTime - pending.source) > 0.001) v.currentTime = pending.source;
     const request = mediaRequest.current;
     if (pending.play && playingRef.current) void v.play().catch(error => {
       if (request !== mediaRequest.current || !playingRef.current) return;
@@ -1220,10 +1245,21 @@ function EditorApp() {
   togglePlayRef.current = () => void togglePlay();
   useEffect(() => {
     // Null tells the monitor there is nothing to show (it then goes black, not white).
-    if (monitorOpen) void emitTo("monitor", "monitor-project", project);
+    // Drags change the project every frame; the monitor only needs the settled result.
+    if (!monitorOpen) return;
+    const timer = setTimeout(() => void emitTo("monitor", "monitor-project", project), 100);
+    return () => clearTimeout(timer);
   }, [monitorOpen, project]);
+  const monitorClockAt = useRef(0);
   useEffect(() => {
-    if (monitorOpen) void emitTo("monitor", "monitor-clock", { time, playing, url: url || undefined });
+    if (!monitorOpen) return;
+    // At most ~30 clock messages per second; the latest value always goes out.
+    const payload = { time, playing, url: url || undefined };
+    const send = () => { monitorClockAt.current = performance.now(); void emitTo("monitor", "monitor-clock", payload); };
+    const wait = 33 - (performance.now() - monitorClockAt.current);
+    if (wait <= 0 || !playing) { send(); return; }
+    const timer = setTimeout(send, wait);
+    return () => clearTimeout(timer);
   }, [monitorOpen, time, playing, url]);
   async function togglePlay() {
     setPreviewMode("timeline");
@@ -1257,9 +1293,13 @@ function EditorApp() {
   }, [volume, muted]);
   useEffect(() => {
     if (!playing) return;
-    let frame = 0;
+    let frame = 0, lastSeen = -1;
     const tick = () => {
-      onVideoTime();
+      // The display refreshes at 60-144 Hz while the video presents 30-60 frames;
+      // only a newly presented frame needs a state update (and a render).
+      const v = videoRef.current;
+      const seen = v ? v.currentTime : -1;
+      if (!v || v.ended || seen !== lastSeen) { lastSeen = seen; onVideoTime(); }
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
@@ -1311,7 +1351,7 @@ function EditorApp() {
           const insertedIndex = merged.segments.findIndex(segment => !previousIds.has(segment.id));
           const start = merged.segments.slice(0, Math.max(0, insertedIndex)).reduce((sum, segment) => sum + segment.sourceDuration / segment.playbackRate, 0);
           pause();
-          if (baseline) setHistory(items => [...items.slice(-79), structuredClone(baseline)]);
+          if (baseline) setHistory(items => [...items.slice(-79), cloneProject(baseline)]);
           setFuture([]);
           projectRef.current = merged;
           setProject(merged);
@@ -1365,27 +1405,33 @@ function EditorApp() {
   }
   const libraryDrop = useLibraryDrop(project?.segments || [], pps, timelineRef, appendBusy || libraryBusy, insertLibraryItem, report, previewStageRef,
     (id, folderId) => { if (projectRef.current) edit(p => { Object.assign(p, moveToFolder(p, [id], folderId)); }); });
+  // Keyed by source ids rather than the source list: every edit produces a new list,
+  // and restarting this loop per edit re-read takes that were already in flight.
+  const timelineSourceIds = useMemo(() => sources.map(source => source.id).join("|"), [sources]);
+  const takePreviewAttempted = useRef(new Set<string>());
   useEffect(() => {
     if (!native || standalone || !libraryOpen) return;
     let cancelled = false;
+    const onTimeline = new Set(timelineSourceIds.split("|"));
     // Limit background work to one take at a time; opening authorizes its media for previews/properties.
     void (async () => {
       for (const take of workspace.recordings) {
         if (cancelled) break;
-        if (sources.some(source => source.id === take.id) || takePreviews[take.projectPath]) continue;
+        if (onTimeline.has(take.id) || takePreviews[take.projectPath] || takePreviewAttempted.current.has(take.projectPath)) continue;
+        takePreviewAttempted.current.add(take.projectPath);
         try {
           const loaded = await invoke<Project>("open_project", { path: take.projectPath });
-          if (cancelled) break;
+          if (cancelled) { takePreviewAttempted.current.delete(take.projectPath); break; }
           setTakePreviews(cache => ({ ...cache, [take.projectPath]: { project: loaded } }));
           const preview = await invoke<{thumbnails: string[]}>("get_media_preview", { path: loaded.sourcePath });
           if (cancelled) break;
           const first = preview.thumbnails[0];
           setTakePreviews(cache => ({ ...cache, [take.projectPath]: { project: loaded, thumbnail: first ? (first.startsWith("data:") ? first : convertFileSrc(first)) : undefined } }));
-        } catch { /* An unavailable take remains visible and reports its error when opened. */ }
+        } catch { /* An unavailable take remains visible and reports its error when opened; it is not re-read on every edit. */ }
       }
     })();
     return () => { cancelled = true; };
-  }, [native, standalone, libraryOpen, workspace.recordings, sources]);
+  }, [native, standalone, libraryOpen, workspace.recordings, timelineSourceIds]);
   async function mediaProperties(path: string, base: MediaProperties): Promise<MediaProperties> {
     if (native) return { ...await invoke<MediaProperties>("get_media_properties", { path }), name: base.name };
     const current = projectRef.current;
@@ -1393,7 +1439,9 @@ function EditorApp() {
     const blob = source ? await loadPreviewMedia(source.id) : null;
     return { ...base, path: /^(blob:|browser-media:)/.test(path) ? t("浏览器导入的本地媒体") : path, sizeBytes: blob?.size };
   }
-  const libraryItems: LibraryItem[] = [
+  // Rebuilt only when the library's inputs change; a fresh list every render made the
+  // library re-sort and re-render its rows on each playback frame.
+  const libraryItems: LibraryItem[] = useMemo(() => [
     ...sources.map(source => ({ id: source.id, name: source.name, duration: source.duration,
       kind: "video" as const, folderId: folderOf(project, source.id),
       onReveal: native ? () => invoke<void>("reveal_path", { path: source.sourcePath }) : undefined,
@@ -1425,7 +1473,8 @@ function EditorApp() {
       onReveal: native ? () => invoke<void>("reveal_path", { path: asset.sourcePath }) : undefined,
       onProperties: () => mediaProperties(asset.sourcePath, { name: asset.name, duration: asset.duration, width: asset.width, height: asset.height }),
     })),
-  ];
+  // Handlers read the latest project through refs, so the list only tracks its visible inputs.
+  ], [sources, workspace.recordings, project, mediaPreviews, takePreviews, native]);
   /** Library edits need a project; an empty editor gets an empty one (through the same path as a first recording). */
   async function ensureProject(): Promise<Project> {
     if (projectRef.current) return projectRef.current;
@@ -1568,7 +1617,7 @@ function EditorApp() {
     } finally { setLibraryBusy(false); }
   }
   function relocateHistoryMedia(snapshot: Project, saved: Project) {
-    const p = structuredClone(snapshot), canonical = projectSources(saved);
+    const p = cloneProject(snapshot), canonical = projectSources(saved);
     const originals = projectSources(p);
     const primary = canonical.find(source => originals.some(old => old.id === source.id && old.sourcePath === p.sourcePath));
     if (primary) {
@@ -1635,13 +1684,40 @@ function EditorApp() {
     appendQueue.current = work;
     return work;
   }
+  // Held arrow keys repeat at about 30 Hz; a native round trip per step cannot keep up,
+  // so keyboard trims apply locally and the native editor reconciles once the key rests.
+  const keyboardTrim = useRef<{ timer: number } | null>(null);
   function trimSegmentById(id: string, edge: "start" | "end", direction: number) {
     const p = projectRef.current, s = p?.segments.find(item => item.id === id); if (!p || !s) return;
     const step = direction / (p.fps || 30), limit = resolveSource(p, s).duration;
     const sourceStart = edge === "start" ? Math.max(0, Math.min(s.sourceStart + s.sourceDuration - 0.05, s.sourceStart + step)) : s.sourceStart;
     const sourceEnd = edge === "end" ? Math.max(sourceStart + 0.05, Math.min(limit, s.sourceStart + s.sourceDuration + step)) : s.sourceStart + s.sourceDuration;
-    if (native) void nativeEdit({ type: "trim", segmentId: id, sourceStart, sourceEnd });
-    else edit(next => Object.assign(next, trimTimelineSegment(next, id, sourceStart, sourceEnd)));
+    edit(next => Object.assign(next, trimTimelineSegment(next, id, sourceStart, sourceEnd)));
+    if (!native) return;
+    if (keyboardTrim.current) clearTimeout(keyboardTrim.current.timer);
+    keyboardTrim.current = { timer: window.setTimeout(() => {
+      keyboardTrim.current = null;
+      void reconcileNative({ type: "trim", segmentId: id, sourceStart, sourceEnd });
+    }, 300) };
+  }
+  /** Replays an already applied edit through the native editor without adding an undo step. */
+  async function reconcileNative(action: Record<string, unknown>) {
+    if (!projectRef.current) return;
+    const generation = editorGeneration.current;
+    try {
+      await dragCommit.current;
+      await transformLatest(() => projectRef.current, async p => {
+        await dragCommit.current;
+        if (generation !== editorGeneration.current || !p) throw Error(t("工程已切换，此次编辑已取消"));
+        return invoke<Project>("edit_project", { project: p, action });
+      }, updated => {
+        if (generation !== editorGeneration.current) return;
+        projectRef.current = updated;
+        setProject(updated);
+        setDirty(true);
+        dirtyRef.current = true;
+      });
+    } catch (error) { report(error); }
   }
   async function importVideo() {
     try {
@@ -1830,8 +1906,8 @@ function EditorApp() {
       if (baseline) { setHistory(h => [...h.slice(-49), baseline]); setFuture([]); }
       return;
     }
-    if (!subtitleBaseline.current) subtitleBaseline.current = structuredClone(current);
-    const next = structuredClone(current);
+    if (!subtitleBaseline.current) subtitleBaseline.current = cloneProject(current);
+    const next = cloneProject(current);
     const item = (next.subtitles as Subtitle[] | undefined)?.find(value => value.id === id);
     if (!item) return;
     if (patch.text !== undefined) item.text = patch.text;
@@ -1955,8 +2031,8 @@ function EditorApp() {
   function moveMarker(id: string, outputTime: number, commit: boolean) {
     const current = projectRef.current;
     if (!current) return;
-    if (!markerBaseline.current) markerBaseline.current = structuredClone(current);
-    const next = structuredClone(current);
+    if (!markerBaseline.current) markerBaseline.current = cloneProject(current);
+    const next = cloneProject(current);
     const marker = next.markers.find(item => item.id === id);
     const loc = locate(next, Math.max(0, Math.min(outputTime, totalDuration(next) - 0.0001)));
     if (marker && loc) { marker.sourceTime = loc.source; marker.sourceId = loc.segment.sourceId; }
@@ -2338,7 +2414,7 @@ function EditorApp() {
     const sources = baseline.segments.filter(segment => ids.includes(segment.id));
     if (!sources.length) return;
     const target = libraryInsertion(baseline.segments, insertionTime);
-    const appended = structuredClone(baseline);
+    const appended = cloneProject(baseline);
     const copies = sources.map(segment => ({ ...structuredClone(segment), id: uid() }));
     appended.segments.push(...copies);
     const next = moveAppendedSegments(appended, baseline.segments.map(segment => segment.id), target.beforeSegmentId);
@@ -2374,13 +2450,13 @@ function EditorApp() {
     pause();
     // Alt+drag duplicates: copies are created first and the copies move; the
     // original project is the undo step (and is restored if nothing moved).
-    const original = structuredClone(projectRef.current);
-    const baseline = structuredClone(projectRef.current);
+    const original = cloneProject(projectRef.current);
+    const baseline = cloneProject(projectRef.current);
     const selectedGroup = edge === "move" && selectedEffects.some(value => value.kind === kind && value.id === id)
       ? selectedEffects : [{kind,id}];
     // Copies are prepared up front; whether the drag moves or copies follows the
     // Alt key throughout the drag (its state on release decides).
-    const copyBase = structuredClone(projectRef.current);
+    const copyBase = cloneProject(projectRef.current);
     let copyId = id;
     const copyGroup: EffectSelection[] = edge !== "move" ? [] : selectedGroup.flatMap(value => {
       const list = (copyBase as unknown as Record<string, { id: string }[] | undefined>)[value.kind];
@@ -2445,7 +2521,7 @@ function EditorApp() {
       duplicate = copying;
       group = copying ? copyGroup : selectedGroup;
       const delta = (event.clientX - startX) / pps,
-        next = structuredClone(copying ? copyBase : baseline),
+        next = cloneProject(copying ? copyBase : baseline),
         target = next[kind]?.find((x) => x.id === (copying ? copyId : id));
       if (!target) return;
       if (!changed && Math.abs(event.clientX - startX) <= 2 && !modeChanged) return;
@@ -2516,7 +2592,7 @@ function EditorApp() {
     e.stopPropagation();
     e.preventDefault();
     pause();
-    const baseline = structuredClone(projectRef.current),
+    const baseline = cloneProject(projectRef.current),
       segment = baseline.segments.find((s) => s.id === id);
     if (!segment) return;
     const track = e.currentTarget.closest(".video-track");
@@ -2532,7 +2608,7 @@ function EditorApp() {
     let sourceStart = segment.sourceStart,
       sourceEnd = sourceStart + segment.sourceDuration,
       changed = false;
-    const move = (event: PointerEvent) => {
+    const applyMove = (event: PointerEvent) => {
       const delta =
         ((event.clientX - startX + (timelineRef.current?.scrollLeft || 0) - initialScroll) / pps) *
         segment.playbackRate;
@@ -2561,11 +2637,20 @@ function EditorApp() {
       setProject(next);
       seek(edge === "start" ? clipOffset : Math.max(clipOffset, clipOffset + s.sourceDuration / s.playbackRate - 1 / (baseline.fps || 30)));
     };
+    // Pointer events arrive faster than frames; one trim per animation frame is enough.
+    let moveFrame = 0, pendingMove: PointerEvent | null = null;
+    const move = (event: PointerEvent) => {
+      pendingMove = event;
+      if (!moveFrame) moveFrame = requestAnimationFrame(() => { moveFrame = 0; const latest = pendingMove; pendingMove = null; if (latest) applyMove(latest); });
+    };
     const up = async (event: Event) => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
       window.removeEventListener("blur", up);
+      cancelAnimationFrame(moveFrame); moveFrame = 0;
+      if (event.type === "pointerup" && pendingMove) { const latest = pendingMove; pendingMove = null; applyMove(latest); }
+      pendingMove = null;
       setTrimFeedback(null);
       if (event.type !== "pointerup") {
         projectRef.current = baseline; setProject(baseline); seek(startTime); finishDrag(); return;
@@ -2614,6 +2699,13 @@ function EditorApp() {
     if (before) animateTrackOrder(document.querySelector(".timeline-body") || document, before);
   }, [trackOrder]);
   useEffect(() => { saveTrackOrder(trackOrder); }, [trackOrder]);
+  // Stable identities so memoized children (effect tracks, inspectors) skip re-rendering on every playback frame.
+  const stableReport = useStableCallback(report);
+  const stableOpenRecorder = useStableCallback(openRecorder);
+  const stableSelectTimelineEffect = useStableCallback(selectTimelineEffect);
+  const stableBeginEffectDrag = useStableCallback(beginEffectDrag);
+  const stableRulerSeek = useStableCallback(rulerSeek);
+  const currentTime = useCallback(() => timeRef.current, []);
   const effectTracks = useMemo(() => {
     const disabled = disabledTracks(project);
     return buildEffectTracks(project, collapsedTracks, trackOrder)
@@ -2831,13 +2923,12 @@ function EditorApp() {
     onLoadedMetadata: () => {
       if (restoredTime.current != null) { seek(restoredTime.current); restoredTime.current = null; }
       else completeMediaLoad();
-      capturePreview();
     },
     onEnded: onVideoTime,
     onPlaying: () => setVideoRunning(playingRef.current && !pendingMedia.current),
     onWaiting: () => setVideoRunning(false),
     onSeeking: () => setVideoRunning(false),
-    onSeeked: () => { capturePreview(); setVideoRunning(playingRef.current && !pendingMedia.current && !videoRef.current?.paused); },
+    onSeeked: () => { setVideoRunning(playingRef.current && !pendingMedia.current && !videoRef.current?.paused); },
     onError: previewError,
   };
   // The composite is rendered by the viewer and, as a muted copy, by the floating monitor.
@@ -3175,14 +3266,14 @@ function EditorApp() {
               {panel === "motion" && <span>{t("缩放片段")}</span>}
             </div>
             {panel === "canvas" && (
-              <CanvasInspector
+              <MemoCanvasInspector
                 editLive={editLive}
                 project={project}
                 selectedSegmentId={selected}
                 selectedSegmentIds={selectedClipIds}
                 edit={edit}
                 onPanel={setPanel}
-                onError={report}
+                onError={stableReport}
               />
             )}
             {panel === "motion" && (
@@ -3357,14 +3448,15 @@ function EditorApp() {
               "sticker",
               "redaction",
             ].includes(panel) && (
-              <EffectInspector
+              <MemoEffectInspector
                 editLive={editLive}
                 panel={panel}
                 project={project}
                 edit={edit}
-                time={time}
-                onError={report}
-                onOpenRecorder={openRecorder}
+                sourceId={scene?.sourceId ?? null}
+                getTime={currentTime}
+                onError={stableReport}
+                onOpenRecorder={stableOpenRecorder}
                 selection={selectedEffectId}
               />
             )}
@@ -3638,6 +3730,7 @@ function EditorApp() {
               onScroll={(e) => {
                 synchronizeTrackScroll(e.currentTarget);
                 hoverPreview.onScroll();
+                sampleTimelineScroll();
               }}
             >
               <div
@@ -3724,9 +3817,11 @@ function EditorApp() {
                         />
                         <div className="segment-film">
                           {trackMode === "frames" && thumbnails.length ? (
-                            filmSamples(s, source.duration, s.sourceDuration / s.playbackRate * pps).map((sample, index) => (
-                              <img key={index} draggable={false} style={{ width: sample.width, flex: `0 0 ${sample.width}px` }}
-                                src={thumbnails[Math.min(thumbnails.length - 1, Math.floor(sample.sourceTime / source.duration * thumbnails.length))]} alt={t("视频实际帧")} />
+                            visibleFilm(filmSamples(s, source.duration, s.sourceDuration / s.playbackRate * pps), offset * pps, timelineScrollLeft, timelineViewport).map(cell => cell.kind === "gap" ? (
+                              <span key={cell.key} className="film-gap" style={{ width: cell.width, flex: `0 0 ${cell.width}px` }} aria-hidden />
+                            ) : (
+                              <img key={cell.key} draggable={false} style={{ width: cell.sample.width, flex: `0 0 ${cell.sample.width}px` }}
+                                src={thumbnails[Math.min(thumbnails.length - 1, Math.floor(cell.sample.sourceTime / source.duration * thumbnails.length))]} alt={t("视频实际帧")} />
                             ))
                           ) : trackMode === "wave" && waveform.length ? (
                             <svg
@@ -3793,16 +3888,16 @@ function EditorApp() {
                     </span>
                   )}
                 </div>
-                <EffectTrackRows
+                <MemoEffectTrackRows
                   tracks={effectTracks}
                   duration={extent}
                   selectedZoom={selectedZoom}
                   selectedEffect={selectedEffectId}
                   selectedEffects={selectedEffects}
                   gesture={effectGesture}
-                  onSelect={selectTimelineEffect}
-                  onDrag={beginEffectDrag}
-                  onSeek={rulerSeek}
+                  onSelect={stableSelectTimelineEffect}
+                  onDrag={stableBeginEffectDrag}
+                  onSeek={stableRulerSeek}
                 />
                 {snapGuide !== null && (
                   <div

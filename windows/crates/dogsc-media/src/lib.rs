@@ -84,6 +84,19 @@ impl MediaEngine {
         width: u32,
         height: u32,
     ) -> Result<()> {
+        self.render_project_frame_cancellable(project, time, output, width, height, Arc::new(AtomicBool::new(false)))
+    }
+    /// Same as `render_project_frame`; setting `cancel` stops the render (cursor
+    /// and focus video generation included) when a newer request supersedes it.
+    pub fn render_project_frame_cancellable(
+        &self,
+        project: &dogsc_core::Project,
+        time: f64,
+        output: &Path,
+        width: u32,
+        height: u32,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<()> {
         if !time.is_finite() || time < 0.0 {
             return Err("Invalid preview time".into());
         }
@@ -96,15 +109,23 @@ impl MediaEngine {
             fps,
             audio_only: false,
         };
-        export::render(
-            self,
-            project,
-            &options,
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-            Some(time),
-        )
-        .map(|_| ())
+        export::render(self, project, &options, cancel, |_| {}, Some(time)).map(|_| ())
+    }
+    /// The encoder a previous probe (recording or export) found working here, if any.
+    pub fn cached_encoder(&self) -> Option<String> {
+        self.encoder.clone()
+    }
+    /// Adopt an encoder another engine instance already verified on this machine.
+    pub fn use_encoder(&mut self, encoder: String) {
+        self.encoder = Some(encoder);
+    }
+    /// Verify the hardware encoders once (up to a few seconds) and remember the result.
+    pub fn probe_encoder(&mut self) -> String {
+        self.recording_encoder()
+    }
+    /// Encoder used by export: the verified hardware encoder, otherwise libx264.
+    pub(crate) fn export_encoder(&self) -> String {
+        self.encoder.clone().unwrap_or_else(|| "libx264".into())
     }
     /// A seekable H.264/AAC preview; project source media stays untouched.
     pub fn playback_proxy(&self, source: &Path, output: &Path) -> Result<()> {

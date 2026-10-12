@@ -31,6 +31,10 @@ export default function useEditorPersistence(options: Options) {
       project: value.project, projectPath: value.projectPath || null,
       time: value.time, savedAt: Date.now(),
     };
+    // The desktop app journals through the native session file; serializing a
+    // long recording into localStorage as well costs milliseconds per pause and
+    // exceeds the storage quota for big projects.
+    if (value.native) return session;
     try { writeSession(session); lastBackupError.current = false; }
     catch (error) {
       if (!lastBackupError.current) value.report(t("恢复快照写入失败：{error}", { error: String(error) }));
@@ -105,15 +109,19 @@ export default function useEditorPersistence(options: Options) {
       const project = value.project;
       if (!project || !value.native || value.standalone) return;
       setStatus(t("正在保存工程…"));
-      const result = await invoke<{project: Project; projectPath: string}>("autosave_project", {
+      // The native side returns the project only when saving rewrote it (first save
+      // relocates media); otherwise the editor keeps its own object untouched.
+      const result = await invoke<{project: Project | null; projectPath: string}>("autosave_project", {
         project, path: value.projectPath || null,
       });
       if (current.current.project === project) {
-        lastSaved.current = result.project;
-        current.current.saved(result.project, result.projectPath);
-        // Close/reload can happen before React commits the saved path.
-        writeSession({project: result.project, projectPath: result.projectPath,
-          time: current.current.time, savedAt: Date.now()});
+        const saved = result.project ?? project;
+        lastSaved.current = saved;
+        current.current.saved(saved, result.projectPath);
+        // Close/reload can happen before React commits a newly assigned path.
+        if (result.projectPath !== value.projectPath)
+          void invoke("save_editor_session", { project: saved, projectPath: result.projectPath,
+            time: current.current.time, savedAt: Date.now() }).catch(() => {});
         setStatus(t("工程已自动保存"));
       } else setStatus(t("有新的修改待保存"));
     });

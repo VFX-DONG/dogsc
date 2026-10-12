@@ -5,9 +5,11 @@ use dogsc_core::Project;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -166,6 +168,13 @@ pub fn read_json(path: &Path) -> Result<Option<Value>> {
     }
 }
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    atomic_json_with(path, value, true, true)
+}
+/// `pretty` formats for people; `durable` flushes to disk before the rename.
+/// The editor's recovery journal is rewritten after every pause in editing, so
+/// it skips both: a crash loses at most the latest journal entry, and the
+/// autosaved project package is the durable copy.
+fn atomic_json_with(path: &Path, value: &impl Serialize, pretty: bool, durable: bool) -> Result<()> {
     let parent = path.parent().ok_or("保存路径缺少父目录。")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let temporary = parent.join(format!(".dogsc-{}.tmp", uuid::Uuid::new_v4()));
@@ -174,9 +183,16 @@ pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
             .create_new(true)
             .write(true)
             .open(&temporary)?;
-        let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+        let bytes = if pretty {
+            serde_json::to_vec_pretty(value)
+        } else {
+            serde_json::to_vec(value)
+        }
+        .map_err(std::io::Error::other)?;
         file.write_all(&bytes)?;
-        file.sync_all()?;
+        if durable {
+            file.sync_all()?;
+        }
         drop(file);
         fs::rename(&temporary, path)
     })();
@@ -233,18 +249,72 @@ pub fn package_directory(path: &Path) -> Result<PathBuf> {
     Ok(parent.join(path.file_name().ok_or("工程路径无效。")?))
 }
 
+/// Size and modification time of a file; `None` when it does not exist.
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
+}
+
+/// Project ids of manifests this process has read or written, keyed by file and
+/// validated by the file's stamp. Autosave checks the manifest before every
+/// write; parsing a long recording's manifest (megabytes of pointer events)
+/// into a `Value` just to read its id cost more than the save itself.
+static MANIFEST_IDS: Mutex<Option<HashMap<PathBuf, ((SystemTime, u64), String)>>> =
+    Mutex::new(None);
+
+fn cached_manifest_id(file: &Path, stamp: (SystemTime, u64)) -> Option<String> {
+    let guard = MANIFEST_IDS.lock().ok()?;
+    let (cached_stamp, id) = guard.as_ref()?.get(file)?;
+    (*cached_stamp == stamp).then(|| id.clone())
+}
+fn remember_manifest_id(file: &Path, id: &str) {
+    let Some(stamp) = file_stamp(file) else { return };
+    if let Ok(mut guard) = MANIFEST_IDS.lock() {
+        guard
+            .get_or_insert_with(HashMap::new)
+            .insert(file.to_path_buf(), (stamp, id.to_owned()));
+    }
+}
+
+#[derive(Deserialize)]
+struct ManifestIdentity {
+    id: Option<String>,
+}
+
 pub fn check_project_identity(path: &Path, project: &Project) -> Result<()> {
     for name in ["windows-project.json", "project.json"] {
-        if let Some(value) = read_json(&path.join(name))? {
-            if let Some(id) = value.get("id").and_then(Value::as_str) {
-                if id != project.id {
-                    return Err("目标文件夹属于另一个工程；已阻止覆盖，请使用新的工程路径。".into());
+        let file = path.join(name);
+        let Some(stamp) = file_stamp(&file) else {
+            continue;
+        };
+        let id = match cached_manifest_id(&file, stamp) {
+            Some(id) => Some(id),
+            None => {
+                let bytes = fs::read(&file).map_err(|e| format!("无法读取 {}：{e}", file.display()))?;
+                let manifest: ManifestIdentity = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("无法读取 {}：{e}", file.display()))?;
+                match manifest.id {
+                    Some(id) => {
+                        remember_manifest_id(&file, &id);
+                        Some(id)
+                    }
+                    None => {
+                        if name == "project.json" {
+                            let value: Value = serde_json::from_slice(&bytes)
+                                .map_err(|e| format!("无法读取 {}：{e}", file.display()))?;
+                            if project.legacy_document.as_ref() != Some(&value) {
+                                return Err("目标文件夹包含另一个 macOS 工程；已阻止覆盖。".into());
+                            }
+                        }
+                        None
+                    }
                 }
-            } else if name == "project.json" && project.legacy_document.as_ref() != Some(&value) {
-                return Err("目标文件夹包含另一个 macOS 工程；已阻止覆盖。".into());
             }
-            return Ok(());
+        };
+        if id.is_some_and(|id| id != project.id) {
+            return Err("目标文件夹属于另一个工程；已阻止覆盖，请使用新的工程路径。".into());
         }
+        return Ok(());
     }
     Ok(())
 }
@@ -281,6 +351,12 @@ pub fn autosave(
         .extra
         .insert("workspaceProjectPath".into(), json!(path_string));
     let saved = dogsc_core::save_project_package(&saving, &path)?;
+    for name in ["windows-project.json", "project.json"] {
+        if path.join(name).exists() {
+            remember_manifest_id(&path.join(name), &project.id);
+            break;
+        }
+    }
     Ok((saved, path_string))
 }
 
@@ -301,23 +377,66 @@ impl EditorSession {
         Ok(())
     }
 }
+/// The two timestamps a journal write must respect, kept per file so that a
+/// save does not re-read and validate the previous snapshot (a whole project)
+/// only to compare them. The stamp detects files changed by anything else.
+#[derive(Clone, Copy)]
+struct SessionMarks {
+    saved_at: Option<u64>,
+    cleared_at: Option<u64>,
+    stamp: Option<(SystemTime, u64)>,
+}
+static SESSION_MARKS: Mutex<Option<HashMap<PathBuf, SessionMarks>>> = Mutex::new(None);
+
+fn session_marks(path: &Path) -> Result<SessionMarks> {
+    let stamp = file_stamp(path);
+    let mut guard = SESSION_MARKS.lock().map_err(|e| e.to_string())?;
+    let cache = guard.get_or_insert_with(HashMap::new);
+    if let Some(marks) = cache.get(path) {
+        if marks.stamp == stamp {
+            return Ok(*marks);
+        }
+    }
+    let marks = match read_json(path)? {
+        Some(value) => SessionMarks {
+            saved_at: value.get("savedAt").and_then(Value::as_u64),
+            cleared_at: value.get("clearedAt").and_then(Value::as_u64),
+            stamp,
+        },
+        None => SessionMarks {
+            saved_at: None,
+            cleared_at: None,
+            stamp,
+        },
+    };
+    cache.insert(path.to_path_buf(), marks);
+    Ok(marks)
+}
+fn remember_session_marks(path: &Path, saved_at: Option<u64>, cleared_at: Option<u64>) {
+    if let Ok(mut guard) = SESSION_MARKS.lock() {
+        guard.get_or_insert_with(HashMap::new).insert(
+            path.to_path_buf(),
+            SessionMarks {
+                saved_at,
+                cleared_at,
+                stamp: file_stamp(path),
+            },
+        );
+    }
+}
+
 pub fn save_session(path: &Path, session: &EditorSession) -> Result<()> {
     session.validate()?;
-    if let Some(cleared_at) = read_json(path)?
-        .as_ref()
-        .and_then(|v| v.get("clearedAt"))
-        .and_then(Value::as_u64)
-    {
-        if session.saved_at <= cleared_at {
-            return Ok(());
-        }
+    let marks = session_marks(path)?;
+    if marks.cleared_at.is_some_and(|cleared_at| session.saved_at <= cleared_at) {
+        return Ok(());
     }
-    if let Some(current) = load_session(path)? {
-        if current.saved_at > session.saved_at {
-            return Ok(());
-        }
+    if marks.saved_at.is_some_and(|saved_at| saved_at > session.saved_at) {
+        return Ok(());
     }
-    atomic_json(path, session)
+    atomic_json_with(path, session, false, false)?;
+    remember_session_marks(path, Some(session.saved_at), None);
+    Ok(())
 }
 pub fn load_session(path: &Path) -> Result<Option<EditorSession>> {
     let Some(value) = read_json(path)? else {
@@ -337,17 +456,13 @@ pub fn load_session(path: &Path) -> Result<Option<EditorSession>> {
 /// A tombstone prevents an already queued older save from resurrecting the
 /// editor after the user switches to an empty workspace.
 pub fn clear_session(path: &Path, cleared_at: u64) -> Result<()> {
-    if let Some(current) = read_json(path)? {
-        let latest = current
-            .get("savedAt")
-            .or_else(|| current.get("clearedAt"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        if latest > cleared_at {
-            return Ok(());
-        }
+    let marks = session_marks(path)?;
+    if marks.saved_at.or(marks.cleared_at).unwrap_or(0) > cleared_at {
+        return Ok(());
     }
-    atomic_json(path, &json!({"clearedAt":cleared_at}))
+    atomic_json(path, &json!({"clearedAt":cleared_at}))?;
+    remember_session_marks(path, None, Some(cleared_at));
+    Ok(())
 }
 pub fn check_media_readable(project: &Project) -> Result<()> {
     for path in std::iter::once(project.source_path.as_str())

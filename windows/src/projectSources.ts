@@ -7,6 +7,7 @@ import {
   type SourceAsset,
 } from "./model";
 import { reorderClipGroup } from "./clipReorderGeometry";
+import { cloneProject } from "./projectClone";
 import { t } from "./i18n";
 
 /** Copy a legacy source without embedding its timeline or workspace identity. */
@@ -100,6 +101,29 @@ export function sourcePoint(
   };
 }
 
+type MappedEvents = NonNullable<Project["pointerEvents"]>;
+// The mapped copy of a take's pointer recording only depends on the composition
+// size, the take size and the clip placement; recordings are shared by reference
+// across edits, so a small per-recording cache avoids remapping tens of
+// thousands of events on every edit or playhead move into another clip.
+const mappedPointerCache = new WeakMap<MappedEvents, Map<string, MappedEvents>>();
+function mappedPointerEvents(
+  project: Pick<Project, "width" | "height">,
+  source: Pick<SourceAsset, "width" | "height" | "pointerEvents">,
+  segment?: Pick<Segment, "placement">,
+): MappedEvents {
+  const raw = source.pointerEvents || [];
+  const key = JSON.stringify([project.width, project.height, source.width, source.height, segment?.placement ?? null]);
+  let entries = mappedPointerCache.get(raw);
+  const hit = entries?.get(key);
+  if (hit) return hit;
+  const mapped = raw.map((event) => ({ ...event, ...sourcePoint(project, source, event.x, event.y, segment) }));
+  if (!entries) { entries = new Map(); mappedPointerCache.set(raw, entries); }
+  if (entries.size >= 8) entries.delete(entries.keys().next().value!);
+  entries.set(key, mapped);
+  return mapped;
+}
+
 /** Asset-local clocks and media with the shared composition and style preserved.
  * Pointer events here are mapped for UI use. Scene evaluation must interpolate
  * raw asset events first, then call sourcePoint to preserve smoothing thresholds.
@@ -117,10 +141,7 @@ export function sourceProject(
     duration: source.duration,
     fps: source.fps,
     hasAudio: source.hasAudio ?? true,
-    pointerEvents: (source.pointerEvents || []).map((event) => ({
-      ...event,
-      ...sourcePoint(project, source, event.x, event.y, segment),
-    })),
+    pointerEvents: mappedPointerEvents(project, source, segment),
     camera: {
       ...defaults.camera,
       ...project.camera,
@@ -141,7 +162,7 @@ export function sourceProject(
 }
 
 export function promote(project: Project): Project {
-  const next = structuredClone(project);
+  const next = cloneProject(project);
   next.sources ||= [];
   if (next.libraryEmpty === true) return next;
   if (
@@ -250,7 +271,7 @@ export function moveAppendedSegments(
     throw new Error("Appended segments must have new identities");
   const at = beforeSegmentId === undefined ? existingCount : existingSegmentIds.indexOf(beforeSegmentId);
   if (at < 0) throw new Error("Insertion segment no longer exists; retry the drop");
-  const next = structuredClone(appended);
+  const next = cloneProject(appended);
   if (at === existingCount || existingCount === appended.segments.length) return next;
   const prefix = next.segments.slice(0, at);
   const suffix = next.segments.slice(at, existingCount);
@@ -298,7 +319,7 @@ export function removeTimelineSegment(
 ): Project {
   if (!project.segments.some((segment) => segment.id === segmentId))
     throw new Error(`Unknown timeline segment ${segmentId}`);
-  const next = structuredClone(project);
+  const next = cloneProject(project);
   retainTimelineSegments(next, (segment) => segment.id !== segmentId);
   return next;
 }
@@ -312,7 +333,7 @@ export function trimTimelineSegment(project: Project, segmentId: string, start: 
   const limit = resolveSource(project, segment).duration;
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > limit + 1e-9 || end <= start)
     throw new Error(t("裁剪范围必须在原始素材内，且至少保留一段有效内容"));
-  const next = structuredClone(project), intervals: TimelineInterval[] = [];
+  const next = cloneProject(project), intervals: TimelineInterval[] = [];
   let oldStart = 0, newStart = 0;
   for (const item of next.segments) {
     const oldDuration = item.sourceDuration / item.playbackRate;
@@ -354,7 +375,7 @@ interface TimelineInterval { oldStart: number; oldEnd: number; newStart: number 
  * Source-clock markers, source assets and placement metadata stay unchanged.
  */
 export function reorderTimelineSegments(project: Project, ids: readonly string[], toIndex: number): Project {
-  const next = structuredClone(project);
+  const next = cloneProject(project);
   const ordered = reorderClipGroup(next.segments, ids, toIndex);
   if (ordered.every((segment, index) => segment.id === next.segments[index].id)) return next;
   const oldStarts = new Map<string, number>();

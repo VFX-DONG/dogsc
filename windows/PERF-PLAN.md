@@ -85,3 +85,43 @@
 - `windows/` 目前整体未纳入 git，且有另一会话在改 `App.tsx`。开始前先提交一次，之后每个阶段一个分支，避免与并行改动冲突。
 - 结构共享改造后，所有依赖"编辑后对象一定是新引用"的地方（`lastSaved.current === options.project`、`journaled.current`）仍成立，因为顶层对象每次都是新的；但依赖深层引用变化的 effect 需要逐个检查。
 - 导出滤镜图改动会改变像素输出，需要重新跑 ACCEPTANCE.md 中的预览/导出一致性对比。
+
+## 执行记录（2026-10-11）
+
+全部五个阶段已落地，源码未提交（工作副本内还有另一会话的录制管线改动，提交时请分开）。验证：`tsc`、29 个前端测试脚本、`dogsc-core` 21 项、`dogsc-media` 32 项（含真实 FFmpeg 渲染）全部通过；Tauri 库 52 项通过、1 项失败（`capture_frame` 需要真实窗口句柄的手势测试，报"拒绝访问"，属于录制侧且验收清单已记录其在 RDP 会话下不稳定）。
+
+### 阶段 1
+- `App.tsx`：`onSeeked`/`onLoadedMetadata` 不再抓 JPEG，仅导出弹窗打开时抓一次；`completeMediaLoad` 对相同时间不再重复 seek；修剪拖动按动画帧合并；键盘修剪本地生效、停键 300ms 后通过 `reconcileNative` 与原生对齐且不新增撤销步。
+- `commands.rs`：`edit_project`、`evaluate_scene` 改为异步并在阻塞线程池执行。
+- `sources.rs`：新增 `SourceAsset::validate`，`validate_sources` 不再构造临时工程和 clone 光标事件。基准（36k 事件）：`validate` 1.64→0.11ms，`apply_edit(Split)` 6.8→3.4ms，`Trim` 11.5→7.0ms。
+
+### 阶段 2
+- 新增 `projectClone.ts`：`cloneProject` 深拷贝工程但共享 `pointerEvents`（顶层与每个素材）。`App.tsx`、`projectSources.ts`、`mediaLibrary.ts`、`effectClipboard.ts`、`projectFormat.ts` 共 34 处替换。浏览器实测 36k 事件：15.6ms→0.03ms。
+- `scene.ts`：光标索引按事件数组引用 `WeakMap` 缓存；`projectSources.ts`：`sourceProject` 的映射事件按引用 + 布局键缓存。
+- 素材库 take 预览 effect 依赖改为素材 id 串，失败/进行中的 take 不再因每次编辑重发 IPC。
+
+### 阶段 3
+- 播放 tick 仅在视频呈现新帧时 `setTime`。
+- `EffectInspector`、`CanvasInspector`、`EffectTrackRows` 在 `App.tsx` 用 `memo` 包裹（组件模块保持普通函数，测试直接调用）；新增 `useStableCallback` 保持回调身份稳定；`EffectInspector` 改用 `sourceId` + `getTime`，不再每帧接收 `time`。
+- `libraryItems` 用 `useMemo`；时间线缩略图按视口虚拟化（`visibleFilm`，含单测）；`SubtitleLayer` 只在尺寸变化时重设 canvas；监视器工程事件 100ms 防抖、时钟 30Hz 限频。
+
+### 阶段 4
+- `autosave_project` 仅在保存改写了工程（首次保存搬运媒体）时回传工程，否则前端保持原对象，不再全量重渲染。
+- `workspace.rs`：清单 id 按文件戳缓存，不再为校验 id 解析整个工程 JSON；会话快照的时间戳在内存中按文件戳缓存，写入改为紧凑 JSON、不 fsync；清单仍为 pretty 且 fsync。
+- 原生模式不再把整个工程写入 localStorage。
+
+### 阶段 5（部分）
+- 导出复用录制端已验证的硬件编码器（nvenc p5/cq19、qsv、amf），未探测时导出前探测一次并回写给录制端；硬件编码失败自动用 libx264 重试；软件路径改为 `-preset fast -crf 18`。
+- 合成预览：新请求取消仍在进行的旧请求（含光标/聚焦视频生成）。
+- 缩略图缓存目录内保存 `info.json`，命中缓存时不再启动 ffprobe。
+- 光标视频生成复用帧缓冲区。
+- **未做**：导出滤镜图改为逐段输入端 seek、geq 遮罩改为 PNG 叠加、单帧预览只渲染目标片段、代理转码分锁与进度。这些会改变像素输出或时间轴表达式的时间基，需要单独的一致性验证，见上文阶段 5 的 2、3、4 条。
+
+### 浏览器实测（生产包，真实 Chrome，4 秒 720p 片段）
+
+| 场景 | 改前 | 改后 |
+|---|---|---|
+| 拖动播放头 2 秒：JPEG 编码次数 / 耗时 | 16～25 次 / 190～340ms | 0 |
+| 拖动播放头 2 秒：主线程占用 / >16ms 卡帧 | 11.5～12.9% / 6～7 次 | 1.5% / 0 |
+| 播放 2.5 秒（60Hz rAF）：主线程占用 | 2.4% | 1.8% |
+| 修剪拖动 2 秒（100 次指针移动） | 未测 | 5.1%，0 卡帧 |

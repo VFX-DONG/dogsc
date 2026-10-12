@@ -39,18 +39,25 @@ export default function SubtitleLayer({ project, time, width, height, selectedId
     void loadSubtitleFonts(project).then(() => { if (active) setFontsReady(value => value + 1); });
     return () => { active = false; };
   }, [fontKey]);
+  const drawn = useRef(false);
   useLayoutEffect(() => {
     const element = canvas.current;
     if (!element || width <= 0 || height <= 0) return;
     const ratio = window.devicePixelRatio || 1;
-    element.width = Math.round(width * ratio);
-    element.height = Math.round(height * ratio);
+    const bitmapWidth = Math.round(width * ratio), bitmapHeight = Math.round(height * ratio);
+    // Assigning the size reallocates and clears the bitmap; this effect runs every frame.
+    if (element.width !== bitmapWidth || element.height !== bitmapHeight) {
+      element.width = bitmapWidth;
+      element.height = bitmapHeight;
+    }
+    if (!subtitles.length && !drawn.current) return;
     const ctx = element.getContext("2d");
     if (!ctx) return;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
     drawSubtitles(ctx, project, time, width, height, editing?.id);
-  }, [project, time, width, height, editing?.id, fontsReady]);
+    drawn.current = subtitles.length > 0;
+  }, [project, time, width, height, editing?.id, fontsReady, subtitles.length]);
   // The selected subtitle's box, for dragging and editing.
   let box: { left: number; top: number; width: number; height: number } | null = null;
   const style = selected ? subtitleStyle(project, selected) : null;

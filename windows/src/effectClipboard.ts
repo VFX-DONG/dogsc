@@ -2,6 +2,7 @@ import { totalDuration, uid, type Project } from "./model";
 import { EFFECT_KINDS, effectSelectionOrder, type EffectSelection } from "./effectSelection";
 import type { EffectKind } from "./TimelineEffectTracks";
 import { t } from "./i18n";
+import { cloneProject } from "./projectClone";
 
 type EffectItem = { id: string; start: number; duration: number; [key: string]: unknown };
 export interface EffectClipboard { items: { kind: EffectKind; effect: EffectItem }[] }
@@ -56,7 +57,7 @@ function validClipboard(clipboard: EffectClipboard) {
  */
 export function pasteEffectAttributes(project: Project, clipboard: EffectClipboard, selection: readonly EffectSelection[]) {
   validClipboard(clipboard);
-  const next = structuredClone(project), affected: EffectSelection[] = [];
+  const next = cloneProject(project), affected: EffectSelection[] = [];
   const selected = new Set(selection.map(key));
   for (const kind of EFFECT_KINDS) {
     const copies = clipboard.items.filter(item => item.kind === kind);
@@ -120,7 +121,7 @@ export function pasteEffects(project: Project, clipboard: EffectClipboard, propo
   if (clipboard.items.some(item => item.kind === "cameraMotions") &&
     !(project.sources?.length ? project.sources.some(source => !!source.camera.sourcePath) : project.camera?.sourcePath))
     throw Error(t("当前项目没有摄像头素材，无法粘贴摄像运动片段。"));
-  const next = structuredClone(project), selection: EffectSelection[] = [];
+  const next = cloneProject(project), selection: EffectSelection[] = [];
   let layer = Math.max(-1, ...(next.stickers || []).map(item => item.layer)) + 1;
   for (const {kind, effect} of placed(at)) {
     const copy = structuredClone(effect); copy.id = uid();

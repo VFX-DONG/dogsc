@@ -106,3 +106,10 @@ The full build run passes 35 core tests, two media unit tests, two real-media in
 | Project | macOS cursor import | implemented | Style, click style, opacity, scale and tilt mapped; size multiplier converted to the Windows sprite box. |
 
 Verification: 28 frontend test scripts, core 62 tests, media 19 tests including real FFmpeg renders, Tauri library 45 tests. `recorder_panel::tests::real_hwnd_stays_borderless_after_tao_style_rewrites_without_any_region` failed once in three runs in this RDP session; the file is unchanged in this release. Native installer, packaged window behaviour and physical hardware for these features still need manual acceptance.
+
+## Editing performance pass (2026-10-11)
+
+- Scope and measurements are recorded in [PERF-PLAN.md](PERF-PLAN.md) (执行记录). Seeking no longer encodes a JPEG per frame; project edits share pointer recordings by reference instead of cloning them; the editor's large panels are memoized against playback frames; thumbnail strips render only the visible cells; autosave does not return an unchanged project; export reuses the verified hardware encoder with a software retry.
+- Verified: `tsc`, 29 frontend test scripts (one new `visibleFilm` check), `dogsc-core` 21 tests, `dogsc-media` 32 tests with real FFmpeg renders, Tauri library 52 of 53 (the failing `real_hwnd_capture_is_thread_owned_and_all_nine_gestures_change_actual_bounds` reports access denied in this RDP session and belongs to the capture work in progress). Browser production build: scrubbing 2 s went from 16–25 JPEG encodes and 6–7 frames over 16 ms to 0 and 0.
+- Not yet accepted natively: export with a hardware encoder on real GPUs (nvenc/qsv/amf argument sets are untested beyond the probe), the keyboard-trim native reconciliation, and the session journal cache across app restarts.
+

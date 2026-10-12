@@ -2954,3 +2954,5 @@ textarea,
 .time-display { display: inline-block; min-width: 21ch; text-align: left; }
 .clip-insertion.file-drop-insertion { background: #5b8ee0; z-index: 16; }
 .clip-insertion.file-drop-insertion span { background: #5b8ee0; }
+/* Placeholder for thumbnail cells scrolled out of view (see visibleFilm). */
+.segment-film .film-gap { display: block; height: 61px; }

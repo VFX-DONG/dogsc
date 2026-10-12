@@ -85,3 +85,28 @@ pub(crate) fn encoder_args(command: &mut std::process::Command, encoder: &str) {
     }
     command.args(["-bf", "0", "-pix_fmt", "yuv420p"]);
 }
+
+/// Export trades the recorder's low-latency settings for quality. The software
+/// fallback keeps CRF 18; the hardware encoders use their equivalent constant
+/// quality modes.
+pub(crate) fn export_encoder_args(command: &mut std::process::Command, encoder: &str) {
+    command.args(["-c:v", encoder]);
+    match encoder {
+        "h264_nvenc" => {
+            command.args([
+                "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0", "-pix_fmt", "yuv420p",
+            ]);
+        }
+        "h264_qsv" => {
+            command.args(["-preset", "medium", "-global_quality", "19", "-pix_fmt", "nv12"]);
+        }
+        "h264_amf" => {
+            command.args([
+                "-quality", "quality", "-rc", "cqp", "-qp_i", "19", "-qp_p", "19", "-pix_fmt", "yuv420p",
+            ]);
+        }
+        _ => {
+            command.args(["-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"]);
+        }
+    }
+}

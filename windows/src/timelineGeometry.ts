@@ -109,3 +109,27 @@ export function filmSamples(segment: Segment, sourceDuration: number, widthPx: n
 export function segmentDensity(width: number) {
   return width < 24 ? "narrow tiny micro" : width < 72 ? "narrow tiny" : width < 140 ? "narrow" : "";
 }
+
+export type FilmCell =
+  | { kind: "sample"; key: string; sample: FilmSample }
+  | { kind: "gap"; key: string; width: number };
+
+/**
+ * Only the thumbnail cells near the timeline viewport are rendered; runs of
+ * off-screen cells collapse into one spacer so the strip keeps its width. A
+ * long clip at high zoom otherwise produced thousands of images per render.
+ */
+export function visibleFilm(samples: FilmSample[], clipLeft: number, viewportLeft: number, viewportWidth: number, margin = 256): FilmCell[] {
+  if (!(viewportWidth > 0)) return samples.map((sample, index) => ({ kind: "sample", key: String(index), sample }));
+  const from = viewportLeft - clipLeft - margin, to = viewportLeft - clipLeft + viewportWidth + margin;
+  const cells: FilmCell[] = [];
+  let x = 0, gap: { kind: "gap"; key: string; width: number } | null = null;
+  samples.forEach((sample, index) => {
+    const visible = x + sample.width > from && x < to;
+    if (visible) { gap = null; cells.push({ kind: "sample", key: String(index), sample }); }
+    else if (gap) gap.width += sample.width;
+    else { gap = { kind: "gap", key: `gap-${index}`, width: sample.width }; cells.push(gap); }
+    x += sample.width;
+  });
+  return cells;
+}

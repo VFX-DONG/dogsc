@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 const compiled = await build({entryPoints:["src/timelineGeometry.ts"],bundle:true,platform:"node",format:"esm",write:false});
-const {pixelsPerSecond,timelineExtent,rulerTicks,segmentInsertionIndex,filmSamples}=await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString("base64")}`);
+const {pixelsPerSecond,timelineExtent,rulerTicks,segmentInsertionIndex,filmSamples,visibleFilm}=await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString("base64")}`);
 let count=0;
 function check(name,fn){fn();count++;console.log(`PASS ${name}`);}
 const segment=(id,duration,rate=1,start=0)=>({id,sourceStart:start,sourceDuration:duration,playbackRate:rate});
@@ -76,5 +76,20 @@ check("invalid geometry is rejected before reaching CSS or a seek request",()=>{
   assert.throws(()=>timelineExtent(Infinity,200,64),RangeError);assert.throws(()=>rulerTicks(10,0),RangeError);
   assert.throws(()=>segmentInsertionIndex([segment("a",1)],"missing",0),RangeError);
   assert.throws(()=>filmSamples(segment("a",1),2,96,0),RangeError);
+});
+check("thumbnail strips only render cells near the viewport and keep their width",()=>{
+  const samples=filmSamples(segment("long",600),600,600*96);
+  assert.equal(samples.length,600);
+  const cells=visibleFilm(samples,0,96*300,960);
+  const images=cells.filter(cell=>cell.kind==="sample"),gaps=cells.filter(cell=>cell.kind==="gap");
+  assert.ok(images.length<30&&images.length>=10,`rendered ${images.length} images`);
+  assert.equal(gaps.length,2);
+  assert.equal(cells.reduce((sum,cell)=>sum+(cell.kind==="gap"?cell.width:cell.sample.width),0),600*96);
+  assert.ok(images.some(cell=>cell.sample.left===96*300));
+  assert.ok(cells.every((cell,i)=>cells.findIndex(other=>other.key===cell.key)===i));
+  // A clip that starts far right of the viewport collapses entirely into one spacer.
+  assert.deepEqual(visibleFilm(samples,96*2000,0,960).map(cell=>cell.kind),["gap"]);
+  // Without a measured viewport every cell is rendered, as before.
+  assert.equal(visibleFilm(samples,0,0,0).filter(cell=>cell.kind==="sample").length,600);
 });
 console.log(`${count} timeline geometry checks passed.`);

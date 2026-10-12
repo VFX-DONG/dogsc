@@ -4,6 +4,7 @@
 // this size (optionally scaled down for quick drafts).
 import type { Project } from "./model";
 import { promote } from "./projectSources";
+import { cloneProject } from "./projectClone";
 import { canvasExportDimensions } from "./canvasRatio";
 
 export interface ProjectFormat { width: number; height: number; fps: number }
@@ -62,7 +63,7 @@ export function applyProjectFormat(project: Project): Project {
   if (settled) return project;
   const legacy = project.libraryEmpty !== true && (!project.sources?.length
     || project.segments.some(segment => segment.sourceId == null) || project.markers.some(marker => marker.sourceId == null));
-  const next = legacy && (project.width !== format.width || project.height !== format.height) ? promote(project) : structuredClone(project);
+  const next = legacy && (project.width !== format.width || project.height !== format.height) ? promote(project) : cloneProject(project);
   next.width = format.width;
   next.height = format.height;
   next.fps = format.fps;

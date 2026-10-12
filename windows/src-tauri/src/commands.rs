@@ -23,6 +23,8 @@ pub struct AppState {
     pub ffprobe: PathBuf,
     pub recorder: Mutex<MediaEngine>,
     pub export_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// The composed export-preview request in flight; a newer request cancels it.
+    pub preview_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub markers: Mutex<Vec<Marker>>,
     pub marker_shortcut_available: AtomicBool,
     pub preferences_lock: Mutex<()>,
@@ -41,6 +43,7 @@ impl AppState {
             ffmpeg,
             ffprobe,
             export_cancel: Mutex::new(None),
+            preview_cancel: Mutex::new(None),
             markers: Mutex::new(vec![]),
             marker_shortcut_available: AtomicBool::new(false),
             preferences_lock: Mutex::new(()),
@@ -641,7 +644,11 @@ pub async fn autosave_project(
         let (saved, project_path) =
             workspace::autosave(&project, path.as_deref(), directory.as_deref())?;
         allow_project_media(&app, &saved)?;
-        Ok(json!({"projectPath":project_path,"project":saved}))
+        // Only the first save of a project rewrites media paths. Returning an
+        // identical project would make the editor replace its state, re-render
+        // everything and re-seek the preview after every autosave.
+        let changed = saved != project;
+        Ok(json!({"projectPath":project_path,"project":changed.then_some(saved)}))
     })
     .await
 }
@@ -1725,8 +1732,20 @@ pub async fn render_project_preview(
         return Err("预览时间或画面尺寸无效。".into());
     }
     let state = state.inner().clone();
+    // The export dialog requests a new frame after every edit; the previous
+    // render (which may still be building cursor and focus videos) is cancelled
+    // instead of being completed and discarded.
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut active) = state.preview_cancel.lock() {
+        if let Some(previous) = active.replace(cancel.clone()) {
+            previous.store(true, Ordering::Relaxed);
+        }
+    }
     blocking(move || {
         let _guard = state.preview_lock.lock().map_err(|e| e.to_string())?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("预览请求已被更新的请求取代。".into());
+        }
         let time = time.min((project.output_duration() - 1.0 / 30.0).max(0.0));
         let mut hash = DefaultHasher::new();
         serde_json::to_vec(&project)
@@ -1760,9 +1779,20 @@ pub async fn render_project_preview(
         fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
         let output = cache.join(format!("frame-v1-{:x}.png", hash.finish()));
         if !output.is_file() {
-            state
-                .engine()
-                .render_project_frame(&project, time, &output, width, height)?;
+            let rendered = state.engine().render_project_frame_cancellable(
+                &project,
+                time,
+                &output,
+                width,
+                height,
+                cancel.clone(),
+            );
+            if let Ok(mut active) = state.preview_cancel.lock() {
+                if active.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &cancel)) {
+                    *active = None;
+                }
+            }
+            rendered?;
         }
         let output = output.to_string_lossy().into_owned();
         allow_media(&app, &output)?;
@@ -1873,7 +1903,6 @@ pub async fn get_media_preview(
     let state = state.inner().clone();
     blocking(move || {
         let engine = state.engine();
-        let info = engine.probe(&path)?;
         let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
         let mut hash = DefaultHasher::new();
         path.hash(&mut hash);
@@ -1885,6 +1914,22 @@ pub async fn get_media_preview(
             .map_err(|e| e.to_string())?
             .join(format!("media-{:x}", hash.finish()));
         fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        // The probe result lives next to the cached thumbnails, so reopening a
+        // project does not start ffprobe for media whose previews already exist.
+        let info_path = cache.join("info.json");
+        let info: dogsc_media::MediaInfo = match fs::read(&info_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        {
+            Some(info) => info,
+            None => {
+                let info = engine.probe(&path)?;
+                if let Ok(bytes) = serde_json::to_vec(&info) {
+                    let _ = fs::write(&info_path, bytes);
+                }
+                info
+            }
+        };
         let mut thumbnails = vec![];
         for i in 0..12 {
             let output = cache.join(format!("thumb-{i}.jpg"));
@@ -1933,12 +1978,27 @@ pub async fn export_project(
         *active = Some(cancel.clone());
     }
     blocking(move || {
-        let result =
-            state
-                .engine()
-                .export_project(&project, &options, cancel.clone(), |progress| {
-                    let _ = app.emit("export-progress", progress);
-                });
+        // Reuse the encoder the recorder already verified; probe once otherwise
+        // and share the answer so recording does not probe again.
+        let mut engine = state.engine();
+        match state.recorder.try_lock().ok().and_then(|r| r.cached_encoder()) {
+            Some(encoder) => engine.use_encoder(encoder),
+            None => {
+                let _ = app.emit(
+                    "export-progress",
+                    json!({"progress":0.0,"done":false,"message":"正在检测硬件编码器"}),
+                );
+                let encoder = engine.probe_encoder();
+                if let Ok(mut recorder) = state.recorder.try_lock() {
+                    if recorder.cached_encoder().is_none() {
+                        recorder.use_encoder(encoder);
+                    }
+                }
+            }
+        }
+        let result = engine.export_project(&project, &options, cancel.clone(), |progress| {
+            let _ = app.emit("export-progress", progress);
+        });
         if let Ok(mut active) = state.export_cancel.lock() {
             *active = None;
         }
@@ -2011,14 +2071,19 @@ pub fn save_preferences(
     workspace::atomic_json(&target, &merged)
 }
 
+/// Editing clones and validates the whole project (including every source's pointer
+/// events); long recordings take tens of milliseconds, so this runs off the main thread.
 #[tauri::command]
-pub fn edit_project(project: Project, action: dogsc_core::EditAction) -> Result<Project> {
-    dogsc_core::apply_edit(&project, action)
+pub async fn edit_project(project: Project, action: dogsc_core::EditAction) -> Result<Project> {
+    blocking(move || dogsc_core::apply_edit(&project, action)).await
 }
 #[tauri::command]
-pub fn evaluate_scene(project: Project, time: f64) -> Result<Value> {
-    project.validate()?;
-    serde_json::to_value(project.scene_at(time)).map_err(|e| e.to_string())
+pub async fn evaluate_scene(project: Project, time: f64) -> Result<Value> {
+    blocking(move || {
+        project.validate()?;
+        serde_json::to_value(project.scene_at(time)).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]

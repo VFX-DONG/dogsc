@@ -121,6 +121,8 @@ export default function EffectInspector({
   project,
   edit,
   time,
+  sourceId,
+  getTime,
   onError,
   onOpenRecorder,
   selection,
@@ -130,17 +132,21 @@ export default function EffectInspector({
   project: Project | null;
   edit: (fn: (p: Project) => void) => void;
   editLive?: (fn: (p: Project) => void, commit: boolean) => void;
-  time: number;
+  /** Playhead time; the editor passes `sourceId` and `getTime` instead so this panel need not re-render per frame. */
+  time?: number;
+  sourceId?: string | null;
+  getTime?: () => number;
   onError: (e: unknown) => void;
   onOpenRecorder: () => void;
   selection?: string;
 }) {
+  const now = () => getTime?.() ?? time ?? 0;
   const [selected, setSelected] = useState("");
   useEffect(() => {
     if (selection) setSelected(selection);
   }, [selection]);
   const duration = totalDuration(project);
-  const target = project ? inspectorSourceTarget(project, time) : null;
+  const target = project ? (sourceId !== undefined ? { projectId: project.id, sourceId } : inspectorSourceTarget(project, time ?? 0)) : null;
   const activeProject = useMemo(
     () =>
       project ? sourceProject(project, { sourceId: target?.sourceId }) : null,
@@ -199,7 +205,7 @@ export default function EffectInspector({
     try {
       const path = await pickAsset(["png", "jpg", "jpeg", "webp"]);
       if (!path) return;
-      const s = makeSticker(path, time, duration, project?.stickers?.length || 0);
+      const s = makeSticker(path, now(), duration, project?.stickers?.length || 0);
       edit((p) => {
         p.stickers = [...(p.stickers || []), s];
       });
@@ -209,14 +215,14 @@ export default function EffectInspector({
     }
   }
   function addMotion() {
-    const m = makeScreenMotion(time, duration);
+    const m = makeScreenMotion(now(), duration);
     edit((p) => {
       p.screenMotions = [...(p.screenMotions || []), m];
     });
     setSelected(m.id);
   }
   function addRedaction() {
-    const r = makeRedaction(time, duration);
+    const r = makeRedaction(now(), duration);
     edit((p) => {
       p.redactions = [...(p.redactions || []), r];
     });
@@ -389,7 +395,7 @@ export default function EffectInspector({
               <button
                 className="button full"
                 onClick={() => {
-                  const m = makeCameraMotion(time, duration, camera);
+                  const m = makeCameraMotion(now(), duration, camera);
                   edit((p) => {
                     p.cameraMotions = [...(p.cameraMotions || []), m];
                   });

@@ -220,6 +220,9 @@ pub(crate) fn cursor_movie(
     let prepared = dogsc_core::PreparedScene::new(p)?;
     let mut sprites = crate::cursor::SpriteCache::new(&p.cursor.style, size, cursor_size);
     let click_style = p.cursor.click_style.as_str();
+    // One frame buffer for the whole run; it is cleared only after a frame drew something.
+    let mut frame = vec![0u8; size * size * 4];
+    let mut drawn = false;
     for n in 0..count {
         if cancel.load(Ordering::Relaxed) {
             let _ = encoder.kill();
@@ -227,10 +230,14 @@ pub(crate) fn cursor_movie(
             return Err("Export cancelled".into());
         }
         let time = n as f64 / fps as f64;
-        let mut frame = vec![0u8; size * size * 4];
+        if drawn {
+            frame.fill(0);
+            drawn = false;
+        }
         if let Some(scene) = prepared.sample(time) {
             let effect = &scene.effects;
             if let Some(pointer) = scene.pointer {
+                drawn = true;
                 let x = pointer.x * p.width as f64 - mid;
                 let y = pointer.y * p.height as f64 - mid;
                 writeln!(

@@ -685,10 +685,22 @@ export function sceneAt(project: Project, time: number): FrameScene | null {
 
 // Build once per immutable project edit, then sample without scanning/sorting a
 // long pointer recording. This mirrors Rust PreparedScene.
+type PointerIndex = { events: PointerEvent[]; clicks: PointerEvent[]; activity: number[] };
+// Pointer recordings are shared by reference across edits (see projectClone.ts),
+// so the sorted index of a take survives every edit that leaves the take alone.
+const pointerIndices = new WeakMap<PointerEvent[], PointerIndex>();
+
 export function createSceneEvaluator(
   project: Project,
 ): (time: number) => FrameScene | null {
-  const makeIndex = (raw: PointerEvent[]) => {
+  const makeIndex = (raw: PointerEvent[]): PointerIndex => {
+    const cached = pointerIndices.get(raw);
+    if (cached) return cached;
+    const index = buildIndex(raw);
+    pointerIndices.set(raw, index);
+    return index;
+  };
+  const buildIndex = (raw: PointerEvent[]): PointerIndex => {
     const events = [...raw].sort((a, b) => a.time - b.time),
       clicks = events.filter((e) => e.kind.endsWith("Click")),
       activity: number[] = [];
