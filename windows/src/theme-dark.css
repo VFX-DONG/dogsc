@@ -76,8 +76,6 @@
 [data-theme="dark"] .timeline-marquee { border-color: var(--accent-strong); background: #4772b326; }
 [data-theme="dark"] .timeline-hover-guide > i { background: #8a8a8a; }
 [data-theme="dark"] .timeline-hover-guide > span { background: #111; color: #ddd; }
-[data-theme="dark"] .timeline-resizer:hover::before,
-[data-theme="dark"] .timeline-resizer:focus-visible::before { background: var(--accent-strong); }
 [data-theme="dark"] .timeline-scroll::-webkit-scrollbar-thumb { background: #4a4a4a; }
 [data-theme="dark"] .timeline-scroll::-webkit-scrollbar-thumb:hover { background: #5e5e5e; }
 [data-theme="dark"] .timeline-scroll { scrollbar-color: #4a4a4a transparent; }

@@ -144,7 +144,16 @@ export function EffectTrackLabels({
   onReorder?: (kind: EffectKind, target: EffectKind) => void;
 }) {
   const drag = useRef<{ kind: EffectKind; y: number; moved: boolean; over: HTMLElement | null } | null>(null);
-  const targetAt = (x: number, y: number) => document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-track-kind]") || null;
+  // The dragged header follows the pointer and is painted above its neighbours,
+  // so the topmost element under the pointer is the header itself; look past it.
+  const targetAt = (x: number, y: number, dragged: EffectKind) => {
+    for (const element of document.elementsFromPoint(x, y)) {
+      const track = element.closest<HTMLElement>("[data-track-kind]");
+      if (track && track.dataset.trackKind !== dragged) return track;
+    }
+    return null;
+  };
+  const order = tracks.map(track => track.kind);
   return (
     <>
       {tracks.map(({ kind, label, icon: Icon, height, collapsed, items, disabled }) => (
@@ -168,15 +177,20 @@ export function EffectTrackLabels({
             event.currentTarget.classList.add("dragging");
             // The header follows the pointer while dragging.
             event.currentTarget.style.transform = `translateY(${event.clientY - g.y}px)`;
-            const over = targetAt(event.clientX, event.clientY);
-            if (over !== g.over) { g.over?.classList.remove("drop-target"); if (over && over.dataset.trackKind !== kind) over.classList.add("drop-target"); g.over = over; }
+            const over = targetAt(event.clientX, event.clientY, kind);
+            if (over !== g.over) {
+              g.over?.classList.remove("drop-target", "drop-after");
+              // Moving down lands after the target, moving up lands before it.
+              if (over) over.classList.add("drop-target", ...(order.indexOf(over.dataset.trackKind as EffectKind) > order.indexOf(kind) ? ["drop-after"] : []));
+              g.over = over;
+            }
           }}
           onPointerUp={event => {
             const g = drag.current;
             drag.current = null;
             event.currentTarget.classList.remove("dragging");
             event.currentTarget.style.transform = "";
-            g?.over?.classList.remove("drop-target");
+            g?.over?.classList.remove("drop-target", "drop-after");
             if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
             const target = g?.over?.dataset.trackKind as EffectKind | undefined;
             if (g?.moved && target && target !== kind) onReorder?.(kind, target);

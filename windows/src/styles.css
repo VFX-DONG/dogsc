@@ -2231,23 +2231,6 @@ body {
   touch-action: none;
   outline-offset: -2px;
 }
-.timeline-resizer::before {
-  content: "";
-  display: block;
-  position: absolute;
-  left: calc(50% - 22px);
-  top: 2px;
-  width: 44px;
-  height: 3px;
-  border-radius: 3px;
-  background: #aab6ae;
-  opacity: 0.65;
-}
-.timeline-resizer:hover::before,
-.timeline-resizer:focus-visible::before {
-  background: #759e88;
-  opacity: 1;
-}
 .timeline-toolbar {
   height: var(--timeline-toolbar-height);
   min-height: var(--timeline-toolbar-height);
@@ -2904,6 +2887,7 @@ textarea,
 .track-labels > .effect-label { cursor: grab; }
 .track-labels > .effect-label.dragging { cursor: grabbing; opacity: .6; }
 .track-labels > .effect-label.drop-target { box-shadow: inset 0 2px 0 var(--accent-strong, #2f6650); }
+.track-labels > .effect-label.drop-target.drop-after { box-shadow: inset 0 -2px 0 var(--accent-strong, #2f6650); }
 .track-labels > .effect-label.disabled > span, .track-labels > .effect-label.disabled > svg { opacity: .45; }
 .effect-track.disabled > button { opacity: .35; filter: grayscale(.8); }
 .track-labels .track-power { display: inline-grid; place-items: center; flex: 0 0 20px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }

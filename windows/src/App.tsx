@@ -1655,13 +1655,13 @@ function EditorApp() {
         if (sources.length) await transformLatest(() => projectRef.current, async baseline => {
           if (!baseline || generation !== editorGeneration.current) throw Error(t("工程已切换，删除已取消"));
           const persist = native && !!(projectPath || baseline.workspaceProjectPath || projectDirectory);
-          canonical = persist ? (await invoke<{project: Project}>("autosave_project", { project: baseline, path: projectPath || null })).project : baseline;
+          canonical = persist ? await saveForEdit(baseline) : baseline;
           let removed = canonical;
           for (const id of ids) {
             if (!projectSources(removed).some(source => source.id === id)) continue;
             removed = native ? await invoke<Project>("edit_project", { project: removed, action: { type: "removeSource", sourceId: id } }) : removeSource(removed, id);
           }
-          return persist ? (await invoke<{project: Project}>("autosave_project", { project: removed, path: projectPath || null })).project : removed;
+          return persist ? await saveForEdit(removed) : removed;
         }, (updated, baseline) => {
           if (generation !== editorGeneration.current) throw Error(t("工程已切换，删除已取消"));
           const savedBefore = canonical!;
@@ -1701,6 +1701,12 @@ function EditorApp() {
     }, 300) };
   }
   /** Replays an already applied edit through the native editor without adding an undo step. */
+  /** Save and return the canonical project. The native side returns the project only
+   *  when saving rewrote it (first save relocates media); otherwise the sent one stands. */
+  async function saveForEdit(project: Project): Promise<Project> {
+    const result = await invoke<{project: Project | null}>("autosave_project", { project, path: projectPath || null });
+    return result.project ?? project;
+  }
   async function reconcileNative(action: Record<string, unknown>) {
     if (!projectRef.current) return;
     const generation = editorGeneration.current;
