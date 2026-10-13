@@ -21,6 +21,9 @@ pub struct SourceAsset {
     pub camera: Camera,
     #[serde(default)]
     pub audio: AudioStyle,
+    /// Displays recorded together (screen group); empty for one screen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<ScreenTile>,
     #[serde(default, flatten)]
     pub extra: Extra,
 }
@@ -70,6 +73,9 @@ impl SourceAsset {
         }) {
             return Err("Invalid camera active range".into());
         }
+        if !self.screens.is_empty() {
+            validate_screens(&self.screens, self.width, self.height)?;
+        }
         Ok(())
     }
     pub fn from_project(project: &Project) -> Self {
@@ -96,6 +102,7 @@ impl SourceAsset {
             pointer_events: project.pointer_events.clone(),
             camera: project.camera.clone(),
             audio: project.audio.clone(),
+            screens: project.screens.clone(),
             extra,
         }
     }
@@ -199,6 +206,8 @@ impl Project {
                 }
             }
         }
+        // The screen group now lives on its source.
+        self.screens.clear();
         self.version = 2;
     }
     /// Append references and edit metadata only. No media is decoded or rewritten.

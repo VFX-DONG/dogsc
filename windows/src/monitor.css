@@ -2,7 +2,6 @@
 html.monitor-view, html.monitor-view body, html.monitor-view #root { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
 .monitor-app { position: fixed; inset: 0; display: grid; place-items: center; background: #000; cursor: grab; user-select: none; }
 .monitor-app.is-fullscreen { cursor: default; }
-.monitor-app .canvas-fit { pointer-events: none; }
 .monitor-waiting { color: #888; font-size: 12px; }
 .monitor-hint {
   position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 6px 12px; border-radius: 8px;
@@ -21,3 +20,6 @@ html.monitor-view, html.monitor-view body, html.monitor-view #root { margin: 0; 
 }
 .monitor-app:hover .monitor-close { opacity: 1; }
 .monitor-close:hover { background: #e5484d; }
+
+/* The GPU preview draws the picture under the page: keep the page clear. */
+html.gpu-monitor, html.gpu-monitor body, html.gpu-monitor #root, html.gpu-monitor .monitor-app { background: transparent; }

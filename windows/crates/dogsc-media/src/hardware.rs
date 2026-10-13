@@ -33,34 +33,56 @@ impl MediaEngine {
                 ])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()
             else {
+                self.encoder_notes.push(format!("{encoder}: FFmpeg did not start"));
                 continue;
             };
+            // Read the error output while waiting so a chatty failure cannot block.
+            let stderr = child.stderr.take().map(|mut pipe| {
+                thread::spawn(move || {
+                    let mut text = String::new();
+                    let _ = std::io::Read::read_to_string(&mut pipe, &mut text);
+                    text
+                })
+            });
             let deadline = Instant::now() + Duration::from_secs(8);
-            loop {
+            let outcome = loop {
                 match child.try_wait() {
-                    Ok(Some(status)) => {
-                        if status.success() {
-                            self.encoder = Some(encoder.into());
-                            return encoder.into();
-                        }
-                        break;
-                    }
+                    Ok(Some(status)) => break status.success().then_some(()).ok_or("failed"),
                     Ok(None) if Instant::now() < deadline => {
                         thread::sleep(Duration::from_millis(25))
                     }
                     _ => {
                         let _ = child.kill();
                         let _ = child.wait();
-                        break;
+                        break Err("timed out");
                     }
                 }
+            };
+            let output = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
+            if outcome.is_ok() {
+                self.encoder = Some(encoder.into());
+                return encoder.into();
             }
+            self.encoder_notes.push(probe_note(encoder, outcome.unwrap_err(), &output));
         }
         self.encoder = Some("libx264".into());
         "libx264".into()
+    }
+}
+/// One line on why `encoder` was rejected: the most telling FFmpeg message
+/// (e.g. "Driver does not support the required nvenc API version").
+fn probe_note(encoder: &str, outcome: &str, stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let telling = lines
+        .iter()
+        .find(|l| ["driver", "nvenc api", "no capable devices", "not supported", "cannot load"].iter().any(|k| l.to_lowercase().contains(k)))
+        .or(lines.first());
+    match telling {
+        Some(line) => format!("{encoder}: {outcome}: {line}"),
+        None => format!("{encoder}: {outcome}"),
     }
 }
 pub(crate) fn encoder_args(command: &mut std::process::Command, encoder: &str) {
@@ -86,27 +108,15 @@ pub(crate) fn encoder_args(command: &mut std::process::Command, encoder: &str) {
     command.args(["-bf", "0", "-pix_fmt", "yuv420p"]);
 }
 
-/// Export trades the recorder's low-latency settings for quality. The software
-/// fallback keeps CRF 18; the hardware encoders use their equivalent constant
-/// quality modes.
-pub(crate) fn export_encoder_args(command: &mut std::process::Command, encoder: &str) {
-    command.args(["-c:v", encoder]);
-    match encoder {
-        "h264_nvenc" => {
-            command.args([
-                "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0", "-pix_fmt", "yuv420p",
-            ]);
-        }
-        "h264_qsv" => {
-            command.args(["-preset", "medium", "-global_quality", "19", "-pix_fmt", "nv12"]);
-        }
-        "h264_amf" => {
-            command.args([
-                "-quality", "quality", "-rc", "cqp", "-qp_i", "19", "-qp_p", "19", "-pix_fmt", "yuv420p",
-            ]);
-        }
-        _ => {
-            command.args(["-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"]);
-        }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn probe_note_keeps_the_telling_line() {
+        let stderr = "[h264_nvenc @ 0x1] Loaded Nvenc version 13.0\n[h264_nvenc @ 0x1] Driver does not support the required nvenc API version. Required: 13.1 Found: 13.0\n[vost#0:0] Error while opening encoder";
+        assert_eq!(
+            super::probe_note("h264_nvenc", "failed", stderr),
+            "h264_nvenc: failed: [h264_nvenc @ 0x1] Driver does not support the required nvenc API version. Required: 13.1 Found: 13.0"
+        );
+        assert_eq!(super::probe_note("h264_qsv", "timed out", ""), "h264_qsv: timed out");
     }
 }

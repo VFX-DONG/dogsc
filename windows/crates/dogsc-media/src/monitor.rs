@@ -18,6 +18,9 @@ pub struct MonitorOptions {
     pub source_kind: String,
     pub region: Option<Region>,
     pub fps: u32,
+    /// Further whole displays shown (and recorded) next to the main one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<String>,
 }
 impl From<&RecordingOptions> for MonitorOptions {
     fn from(v: &RecordingOptions) -> Self {
@@ -26,7 +29,17 @@ impl From<&RecordingOptions> for MonitorOptions {
             source_kind: v.source_kind.clone(),
             region: v.region.clone(),
             fps: v.fps,
+            screens: v.screens.clone(),
         }
+    }
+}
+impl MonitorOptions {
+    /// Same main capture; the further displays may differ.
+    fn same_source(&self, other: &Self) -> bool {
+        self.source_id == other.source_id
+            && self.source_kind == other.source_kind
+            && self.region == other.region
+            && self.fps == other.fps
     }
 }
 #[derive(Clone, Debug, Serialize)]
@@ -43,6 +56,47 @@ pub struct MonitorStatus {
     pub error: Option<String>,
     pub frames: u64,
     pub preview_clients: usize,
+    /// Screen group: the main display and the further displays laid out as
+    /// they will be recorded (`url` above is the first tile).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<MonitorGroup>,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorGroup {
+    pub width: u32,
+    pub height: u32,
+    pub tiles: Vec<MonitorTile>,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorTile {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    /// Placement in the composed picture, in its pixels.
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub error: Option<String>,
+}
+/// A further display of the live monitor, with its own preview stream. A
+/// recording shares its capture.
+pub(crate) struct MonitorScreen {
+    pub id: String,
+    pub name: String,
+    pub desktop: (i32, i32, u32, u32),
+    pub capture: Arc<DisplayCapture>,
+    url: String,
+    stop: Arc<AtomicBool>,
+}
+impl Drop for MonitorScreen {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
 }
 pub(crate) struct Frame {
     pub pixels: Vec<u8>,
@@ -82,6 +136,9 @@ pub(crate) struct MonitorSession {
     clients: Arc<AtomicUsize>,
     #[cfg(windows)]
     capture: Option<wgc::Control>,
+    /// Name and desktop rectangle of the main display (screen groups only).
+    main: (String, (i32, i32, u32, u32)),
+    pub screens: Vec<MonitorScreen>,
 }
 impl Drop for MonitorSession {
     fn drop(&mut self) {
@@ -133,21 +190,192 @@ impl MonitorSession {
         }
         s.state = if s.error.is_some() { "error" } else { "live" }.into();
         s.preview_clients = self.clients.load(Ordering::Relaxed);
+        s.group = self.group(&s);
         s
     }
 }
+/// A capture of one additional display for a screen-group recording. It is
+/// separate from the shared monitor (which also feeds the live preview).
+pub(crate) struct DisplayCapture {
+    pub latest: Arc<Mutex<Latest>>,
+    pub width: u32,
+    pub height: u32,
+    #[cfg(windows)]
+    control: Option<wgc::Control>,
+}
+impl DisplayCapture {
+    /// Capture stopped or the display reported an error.
+    pub fn error(&self) -> Option<String> {
+        let error = self.latest.lock().ok().and_then(|l| l.error.clone());
+        #[cfg(windows)]
+        if error.is_none() && self.control.as_ref().is_some_and(|c| c.is_finished()) {
+            return Some("Display capture stopped".into());
+        }
+        error
+    }
+}
+impl Drop for DisplayCapture {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(control) = self.control.take() {
+            let _ = control.stop();
+        }
+    }
+}
+impl MonitorSession {
+    fn group(&self, main: &MonitorStatus) -> Option<MonitorGroup> {
+        if self.screens.is_empty() {
+            return None;
+        }
+        let captured: Vec<_> = std::iter::once(dogsc_core::CapturedScreen {
+            name: self.main.0.clone(),
+            source_path: String::new(),
+            desktop: self.main.1,
+            width: main.width & !1,
+            height: main.height & !1,
+        })
+        .chain(self.screens.iter().map(|s| dogsc_core::CapturedScreen {
+            name: s.name.clone(),
+            source_path: String::new(),
+            desktop: s.desktop,
+            width: s.capture.width & !1,
+            height: s.capture.height & !1,
+        }))
+        .collect();
+        let (tiles, width, height) = dogsc_core::layout_screens(&captured, 0.0);
+        let ids = std::iter::once((self.options.source_id.clone(), main.url.clone(), None))
+            .chain(self.screens.iter().map(|s| (s.id.clone(), s.url.clone(), s.capture.error())));
+        Some(MonitorGroup {
+            width,
+            height,
+            tiles: tiles
+                .into_iter()
+                .zip(ids)
+                .map(|(t, (id, url, error))| MonitorTile {
+                    id,
+                    name: t.name,
+                    url,
+                    width: t.width,
+                    height: t.height,
+                    x: t.x,
+                    y: t.y,
+                    w: t.w,
+                    h: t.h,
+                    error,
+                })
+                .collect(),
+        })
+    }
+}
 impl MediaEngine {
+    /// Captures and preview streams of the further displays in `options`,
+    /// reusing working ones from `old`.
+    fn monitor_screens(&mut self, options: &MonitorOptions, mut old: Vec<MonitorScreen>) -> Result<Vec<MonitorScreen>> {
+        let mut screens: Vec<MonitorScreen> = vec![];
+        if options.screens.is_empty() {
+            return Ok(screens);
+        }
+        if options.source_kind != "display" || options.region.is_some() {
+            return Err("Only whole displays can be recorded together".into());
+        }
+        if options.screens.len() > 3 {
+            return Err("Up to four displays can be recorded together".into());
+        }
+        let sources = self.list_sources()?;
+        for id in &options.screens {
+            if id == &options.source_id || screens.iter().any(|s| &s.id == id) {
+                return Err("Invalid display selection for a multi-screen recording".into());
+            }
+            if let Some(k) = old.iter().position(|s| &s.id == id && s.capture.error().is_none()) {
+                screens.push(old.remove(k));
+                continue;
+            }
+            let source = sources
+                .iter()
+                .find(|s| &s.id == id && s.kind == "display")
+                .ok_or("A selected display is no longer available")?;
+            let capture = Arc::new(self.start_display_capture(id, options.fps)?);
+            let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+            let token = dogsc_core::new_id();
+            let url = format!(
+                "http://127.0.0.1:{}/{token}/stream.mjpg",
+                listener.local_addr().map_err(|e| e.to_string())?.port()
+            );
+            let stop = Arc::new(AtomicBool::new(false));
+            serve(
+                listener,
+                format!("/{token}/stream.mjpg"),
+                capture.latest.clone(),
+                stop.clone(),
+                Arc::new(AtomicUsize::new(0)),
+            );
+            screens.push(MonitorScreen {
+                id: source.id.clone(),
+                name: source.name.clone(),
+                desktop: (source.x, source.y, source.width, source.height),
+                capture,
+                url,
+                stop,
+            });
+        }
+        Ok(screens)
+    }
+    /// Start capturing a whole display and wait for its first frame.
+    pub(crate) fn start_display_capture(&mut self, source_id: &str, fps: u32) -> Result<DisplayCapture> {
+        let source = self
+            .list_sources()?
+            .into_iter()
+            .find(|s| s.id == source_id && s.kind == "display")
+            .ok_or("A selected display is no longer available")?;
+        let options = MonitorOptions { source_id: source.id.clone(), source_kind: "display".into(), region: None, fps, screens: vec![] };
+        let latest = Arc::new(Mutex::new(Latest::default()));
+        #[cfg(not(windows))]
+        {
+            let _ = (options, latest);
+            return Err("Windows Graphics Capture requires Windows".into());
+        }
+        #[cfg(windows)]
+        {
+            let capture = wgc::start(&options, source.x, source.y, latest.clone())?;
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while latest.lock().unwrap().frame.is_none() {
+                if capture.is_finished() || Instant::now() > deadline {
+                    let error = latest.lock().unwrap().error.clone();
+                    let _ = capture.stop();
+                    return Err(error.unwrap_or_else(|| format!("{} produced no frame", source.name)));
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            let frame = latest.lock().unwrap().frame.clone().unwrap();
+            Ok(DisplayCapture { latest, width: frame.width, height: frame.height, control: Some(capture) })
+        }
+    }
     pub fn start_monitor(&mut self, options: MonitorOptions) -> Result<MonitorStatus> {
         self.release_monitor_after_recording = false;
+        let recording = self
+            .recording_status()
+            .is_some_and(|s| s.state == "recording");
         if let Some(m) = &self.monitor {
-            if m.options == options && m.status().error.is_none() {
+            if m.options.same_source(&options) && m.status().error.is_none() {
+                let settled = m.options.screens == options.screens
+                    && m.screens.iter().all(|s| s.capture.error().is_none());
+                if settled {
+                    return Ok(m.status());
+                }
+                if recording {
+                    return Err("Pause recording before changing the capture source".into());
+                }
+                // Only the further displays change: the main capture keeps running.
+                let old = std::mem::take(&mut self.monitor.as_mut().unwrap().screens);
+                let screens = self.monitor_screens(&options, old);
+                let m = self.monitor.as_mut().unwrap();
+                m.options.screens.clear();
+                m.screens = screens?;
+                m.options = options;
                 return Ok(m.status());
             }
         }
-        if self
-            .recording_status()
-            .is_some_and(|s| s.state == "recording")
-        {
+        if recording {
             return Err("Pause recording before changing the capture source".into());
         }
         if !(1..=120).contains(&options.fps) {
@@ -190,6 +418,18 @@ impl MediaEngine {
                 thread::sleep(Duration::from_millis(20));
             }
             let frame = latest.lock().unwrap().frame.clone().unwrap();
+            // Further displays at the same rate keep their captures.
+            let old = match self.monitor.as_mut() {
+                Some(m) if m.options.fps == options.fps => std::mem::take(&mut m.screens),
+                _ => vec![],
+            };
+            let screens = match self.monitor_screens(&options, old) {
+                Ok(screens) => screens,
+                Err(error) => {
+                    let _ = capture.stop();
+                    return Err(error);
+                }
+            };
             let encoder = self.recording_encoder();
             let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
             let token = dogsc_core::new_id();
@@ -218,6 +458,7 @@ impl MediaEngine {
                 error: None,
                 frames: 0,
                 preview_clients: 0,
+                group: None,
             };
             self.monitor = Some(MonitorSession {
                 options,
@@ -226,6 +467,8 @@ impl MediaEngine {
                 stop,
                 clients,
                 capture: Some(capture),
+                main: (source.name.clone(), (source.x, source.y, source.width, source.height)),
+                screens,
             });
             Ok(self.monitor.as_ref().unwrap().status())
         }

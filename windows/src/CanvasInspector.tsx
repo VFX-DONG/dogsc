@@ -1,3 +1,4 @@
+import FocusPicker from "./FocusPicker";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -17,6 +18,7 @@ import { Slider } from "./EffectInspector";
 import { applyClipPlacementMode } from "./timelineSelection";
 import WallpaperLibrary from "./WallpaperLibrary";
 import ProjectFormatControl from "./ProjectFormatControl";
+import ScreenGroupPanel from "./ScreenGroupPanel";
 import { ColorField } from "./ui/ColorField";
 import type {
   Project,
@@ -290,56 +292,9 @@ export default function CanvasInspector({
                     : t("未选择片段")}
                 </span>
               </div>
-              <div
-                className="focus-picker compact"
-                aria-label={t("所选片段位置")}
-                aria-disabled={!primary}
-                onPointerDown={(e) => {
-                  if (!primary || e.button !== 0) return;
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  const r = e.currentTarget.getBoundingClientRect();
-                  updatePlacement({
-                    positionX: Math.max(
-                      0,
-                      Math.min(1, (e.clientX - r.left) / r.width),
-                    ),
-                    positionY: Math.max(
-                      0,
-                      Math.min(1, (e.clientY - r.top) / r.height),
-                    ),
-                  });
-                }}
-                onPointerMove={(e) => {
-                  if (
-                    !e.buttons ||
-                    !primary ||
-                    !e.currentTarget.hasPointerCapture(e.pointerId)
-                  )
-                    return;
-                  const r = e.currentTarget.getBoundingClientRect();
-                  updatePlacement({
-                    positionX: Math.max(
-                      0,
-                      Math.min(1, (e.clientX - r.left) / r.width),
-                    ),
-                    positionY: Math.max(
-                      0,
-                      Math.min(1, (e.clientY - r.top) / r.height),
-                    ),
-                  });
-                }}
-                onPointerUp={(e) => {
-                  if (e.currentTarget.hasPointerCapture(e.pointerId))
-                    e.currentTarget.releasePointerCapture(e.pointerId);
-                }}
-              >
-                <span
-                  style={{
-                    left: `${placement.positionX * 100}%`,
-                    top: `${placement.positionY * 100}%`,
-                  }}
-                />
-              </div>
+              <FocusPicker className="compact" label={t("所选片段位置")} disabled={!primary}
+                value={{ x: placement.positionX, y: placement.positionY }}
+                onChange={point => updatePlacement({ positionX: point.x, positionY: point.y })} />
               <Slider
                 label={t("素材缩放")}
                 min={0.01}
@@ -356,6 +311,7 @@ export default function CanvasInspector({
                 ? `${placement.mode === "original" ? t("原始大小：素材像素 1:1，超出项目画布部分裁切。") : placement.mode === "fill" ? t("填充：按比例铺满项目画布，超出部分裁切。") : t("适应项目：按比例放入项目画布。")} ${selectedSegments.length > 1 ? t("数值显示主选片段，调整会应用到全部选中片段。") : t("仅影响所选片段。")}`
                 : t("请先在时间轴选择需要调整的片段。")}
             </p>
+            {project && primary && <ScreenGroupPanel project={project} segmentId={primary.id} edit={edit} />}
             <h3>{t("画面留白")}</h3>
             <Slider
               label={t("边距")}

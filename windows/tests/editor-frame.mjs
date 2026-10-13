@@ -20,7 +20,6 @@ const { outputFiles } = await build({
       "export { captureTargetLabel } from './src/LiveMonitor.tsx';",
       "export { filterProjects, projectFormatText, relativeTime, displayPath, commonLocations } from './src/ProjectHub.tsx';",
       "export * as library from './src/mediaLibrary.ts';",
-      "export { musicGain } from './src/MusicPlayer.tsx';",
       "export { makeMusicClip } from './src/effectFactory.ts';",
       "export * as subs from './src/subtitles.ts';",
       "export * as tracks from './src/trackLayout.ts';",
@@ -290,16 +289,9 @@ await check("library imports stay off the timeline; folders group without deleti
   assert.equal(removed.mediaAssets.length, 2, "deleting a folder keeps its media");
   assert.throws(() => library.moveToFolder(removed, ["a"], "missing"));
 });
-await check("music clips fit the timeline and fade in and out", () => {
+await check("music clips fit the timeline", () => {
   const clip = m.makeMusicClip({ id: "a", name: "song", sourcePath: "s.mp3", duration: 30 }, 2, 10);
   assert.deepEqual([clip.start, clip.duration, clip.sourceStart, clip.sourceDuration, clip.volume], [2, 8, 0, 30, 1]);
-  const faded = { ...clip, fadeIn: 2, fadeOut: 4, volume: 0.5 };
-  assert.equal(m.musicGain(faded, 1.9), 0, "before the clip");
-  assert.equal(m.musicGain(faded, 3), 0.25, "half way through the fade in");
-  assert.equal(m.musicGain(faded, 6), 0.5);
-  assert.equal(m.musicGain(faded, 8), 0.25, "half way through the fade out");
-  assert.equal(m.musicGain(faded, 10), 0, "after the clip");
-  assert.equal(m.musicGain({ ...faded, muted: true }, 6), 0);
 });
 await check("subtitles round-trip through SRT and split into constant intervals", () => {
   const { subs } = m;

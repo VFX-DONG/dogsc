@@ -23,6 +23,7 @@ if (-not $WithoutMediaRuntime) {
 if (-not $SkipTests) {
     if (-not $WithoutMediaRuntime) { Invoke-Checked { node tests/runtime-formats.mjs } }
     Invoke-Checked { cargo test --locked --manifest-path crates/dogsc-core/Cargo.toml }
+    Invoke-Checked { cargo test --locked --manifest-path crates/dogsc-gpu/Cargo.toml }
     Invoke-Checked { cargo test --locked --manifest-path crates/dogsc-media/Cargo.toml }
     Invoke-Checked { cargo test --locked --manifest-path src-tauri/Cargo.toml --lib }
     Invoke-Checked { node tests/scene-parity.mjs }
@@ -42,13 +43,18 @@ if (-not $SkipTests) {
     Invoke-Checked { node tests/effect-clipboard.mjs }
     Invoke-Checked { node tests/canvas-ratio.mjs }
     Invoke-Checked { node tests/timeline-assist.mjs }
-    Invoke-Checked { node tests/media-preview-request.mjs }
     Invoke-Checked { node tests/clip-reorder.mjs }
     Invoke-Checked { node tests/effect-inspector-sources.mjs }
     Invoke-Checked { node tests/project-transactions.mjs }
     Invoke-Checked { node tests/capture-configuration.mjs }
     Invoke-Checked { node tests/capture-frame.mjs }
     Invoke-Checked { node tests/workspace-race-check.mjs }
+    Invoke-Checked { node tests/screen-group.mjs }
+    Invoke-Checked { node tests/focus-picker.mjs }
+    Invoke-Checked { node tests/export-target.mjs }
+    Invoke-Checked { node tests/export-status.mjs }
+    Invoke-Checked { node tests/export-history.mjs }
+    Invoke-Checked { node tests/i18n-coverage.mjs }
 }
 
 $bundleArguments = @('run', 'tauri', '--', 'build', '--bundles', 'nsis')

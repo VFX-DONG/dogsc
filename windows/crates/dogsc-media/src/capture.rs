@@ -8,6 +8,211 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+/// One additional display of a screen-group recording: its own capture,
+/// encoder process and per-part files. The main display keeps the shared
+/// monitor capture, audio and pointer.
+pub(crate) struct ScreenTrack {
+    id: String,
+    name: String,
+    desktop: (i32, i32, u32, u32),
+    /// Encoded size, fixed at the first part.
+    size: (u32, u32),
+    /// Shared with the live monitor when it shows this display.
+    capture: Option<std::sync::Arc<crate::monitor::DisplayCapture>>,
+    parts: Vec<PathBuf>,
+    child: Option<Child>,
+    job: Option<crate::job::ProcessJob>,
+    input: Option<FrameInput>,
+    feeder: Option<FrameFeeder>,
+    log: PathBuf,
+}
+impl Drop for ScreenTrack {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+fn stop_screens(screens: &mut [ScreenTrack]) {
+    for track in screens {
+        if let Some(feeder) = &track.feeder {
+            feeder.stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+        if let Some(mut child) = track.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        track.feeder.take();
+        track.input.take();
+        track.job.take();
+    }
+}
+/// Close each display's frame input (EOF) and wait for its encoder to finish the part.
+fn finish_screens(screens: &mut [ScreenTrack]) -> Result<()> {
+    for track in screens.iter_mut() {
+        track.feeder.take();
+        track.input.take();
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut failure = None;
+    for track in screens.iter_mut() {
+        let Some(mut child) = track.child.take() else { continue };
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(30)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+        track.job.take();
+        if !status.is_some_and(|s| s.success()) && failure.is_none() {
+            failure = Some(format!(
+                "{} capture failed: {}",
+                track.name,
+                fs::read_to_string(&track.log).unwrap_or_default()
+            ));
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+impl MediaEngine {
+    /// Resolve the extra displays of a screen-group recording.
+    fn screen_tracks(&mut self, options: &RecordingOptions) -> Result<Vec<ScreenTrack>> {
+        if options.screens.is_empty() {
+            return Ok(vec![]);
+        }
+        if options.source_kind != "display" {
+            return Err("Only whole displays can be recorded together".into());
+        }
+        if options.screens.len() > 3 {
+            return Err("Up to four displays can be recorded together".into());
+        }
+        let sources = self.list_sources()?;
+        options
+            .screens
+            .iter()
+            .map(|id| {
+                let source = sources
+                    .iter()
+                    .find(|s| &s.id == id && s.kind == "display")
+                    .ok_or_else(|| format!("Display {id} is no longer available"))?;
+                Ok(ScreenTrack {
+                    id: source.id.clone(),
+                    name: source.name.clone(),
+                    desktop: (source.x, source.y, source.width, source.height),
+                    size: (0, 0),
+                    capture: None,
+                    parts: vec![],
+                    child: None,
+                    job: None,
+                    input: None,
+                    feeder: None,
+                    log: PathBuf::new(),
+                })
+            })
+            .collect()
+    }
+    /// Start each extra display's capture (if needed) and encoder for the next part.
+    /// Their feeders start after the main one, following its frame clock.
+    fn start_screen_parts(&mut self, s: &mut RecordingSession) -> Result<()> {
+        let part = s.parts.len();
+        for k in 0..s.screens.len() {
+            // The monitor (started for this part) already captures the display.
+            let id = s.screens[k].id.clone();
+            let shared = self
+                .monitor
+                .as_ref()
+                .and_then(|m| m.screens.iter().find(|v| v.id == id))
+                .map(|v| v.capture.clone())
+                .filter(|c| c.error().is_none());
+            let needs_capture = s.screens[k].capture.as_ref().is_none_or(|c| c.error().is_some());
+            if let Some(capture) = shared {
+                s.screens[k].capture = Some(capture);
+            } else if needs_capture {
+                s.screens[k].capture = None;
+                s.screens[k].capture = Some(std::sync::Arc::new(self.start_display_capture(&id, s.options.fps)?));
+            }
+            let track = &mut s.screens[k];
+            let capture = track.capture.as_ref().unwrap();
+            if track.size == (0, 0) {
+                track.size = (capture.width & !1, capture.height & !1);
+            }
+            let output = s.dir.join(format!("display{}-{part}.mp4", k + 2));
+            track.log = s.dir.join(format!("display{}-{part}.log", k + 2));
+            let log = File::create(&track.log).map_err(|e| e.to_string())?;
+            let (input, url) = FrameInput::open()?;
+            let mut cmd = command(&self.ffmpeg);
+            // Frame-count timestamps: frame N is slot N of the shared clock, so the
+            // displays stay aligned without wall-clock jitter.
+            cmd.args(["-hide_banner", "-loglevel", "warning", "-y", "-thread_queue_size", "8"])
+                .args(["-probesize", "32", "-analyzeduration", "0", "-fpsprobesize", "0"])
+                .args(["-f", "rawvideo", "-pixel_format", "bgra", "-video_size"])
+                .arg(format!("{}x{}", capture.width, capture.height))
+                .args(["-framerate", &s.options.fps.to_string(), "-i", &url])
+                .args(["-map", "0:v", "-vf", &recording_filter(s.options.fps, (capture.width, capture.height), track.size), "-an"]);
+            crate::hardware::encoder_args(&mut cmd, &self.recording_encoder());
+            cmd.args([
+                "-r", &s.options.fps.to_string(), "-g", &s.options.fps.to_string(),
+                "-movflags", "+frag_keyframe+empty_moov", "-frag_duration", "1000000", "-flush_packets", "1",
+            ])
+            .arg(&output);
+            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(log));
+            let child = cmd.spawn().map_err(|e| format!("Cannot start display capture: {e}"))?;
+            let job = crate::job::ProcessJob::attach(&child).ok();
+            let track = &mut s.screens[k];
+            track.child = Some(child);
+            track.job = job;
+            track.input = Some(input);
+            track.parts.push(output);
+        }
+        Ok(())
+    }
+    /// Pointer mapping for a screen group, and its composed layout (fixed at the first part).
+    fn group_pointer_tiles(
+        &self,
+        s: &mut RecordingSession,
+        main: &crate::CaptureSource,
+        main_size: (u32, u32),
+    ) -> Vec<crate::pointer::PointerTile> {
+        if s.screens.is_empty() {
+            return vec![];
+        }
+        if s.group.is_none() {
+            let mut captured = vec![dogsc_core::CapturedScreen {
+                name: main.name.clone(),
+                source_path: String::new(),
+                desktop: (main.x, main.y, main.width, main.height),
+                width: main_size.0 & !1,
+                height: main_size.1 & !1,
+            }];
+            captured.extend(s.screens.iter().map(|t| dogsc_core::CapturedScreen {
+                name: t.name.clone(),
+                source_path: String::new(),
+                desktop: t.desktop,
+                width: t.size.0,
+                height: t.size.1,
+            }));
+            s.group = Some(dogsc_core::layout_screens(&captured, 0.0));
+        }
+        let (tiles, width, height) = s.group.as_ref().unwrap();
+        let desktops: Vec<_> = std::iter::once((main.x, main.y, main.width, main.height))
+            .chain(s.screens.iter().map(|t| t.desktop))
+            .collect();
+        tiles
+            .iter()
+            .zip(desktops)
+            .map(|(t, desktop)| crate::pointer::PointerTile {
+                desktop,
+                target: (t.x / *width as f64, t.y / *height as f64, t.w / *width as f64, t.h / *height as f64),
+            })
+            .collect()
+    }
+}
 /// Kill device capture processes (startup failure or a stuck stop).
 fn stop_devices(devices: &mut Vec<(Child, Option<crate::job::ProcessJob>)>) {
     for (mut device, _) in devices.drain(..) {
@@ -80,6 +285,9 @@ pub struct RecordingOptions {
     pub camera: Option<String>,
     #[serde(default)]
     pub region: Option<Region>,
+    /// Additional displays recorded together with `source_id` (screen group).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<String>,
 }
 fn default_fps() -> u32 {
     30
@@ -117,6 +325,10 @@ pub(crate) struct RecordingSession {
     pending_mix: Vec<(usize, f64)>,
     /// Per-part capture/encode measurements, written as a report at stop.
     diagnostics: Vec<serde_json::Value>,
+    /// Additional displays of a screen-group recording.
+    screens: Vec<ScreenTrack>,
+    /// Composed layout of a screen group (tiles, width, height), fixed at the first part.
+    group: Option<(Vec<dogsc_core::ScreenTile>, u32, u32)>,
     feeder: Option<FrameFeeder>,
     pointer: Option<crate::pointer::PointerRecorder>,
     events: Vec<dogsc_core::PointerEvent>,
@@ -147,6 +359,7 @@ impl MediaEngine {
             return Err("Recording output already exists. Choose a new filename.".into());
         }
         prepare_parent(Path::new(&options.output_path))?;
+        let screens = self.screen_tracks(&options)?;
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -174,12 +387,15 @@ impl MediaEngine {
             audio_started: Instant::now(),
             pending_mix: vec![],
             diagnostics: vec![],
+            screens: vec![],
+            group: None,
             feeder: None,
             pointer: None,
             events: vec![],
             #[cfg(windows)]
             loopback: None,
         };
+        session.screens = screens;
         fs::write(
             session.dir.join("options.json"),
             serde_json::to_vec_pretty(&session.options).map_err(|e| e.to_string())?,
@@ -213,6 +429,9 @@ impl MediaEngine {
         let session = self.recording.as_ref().ok_or("No recording active")?;
         if session.child.is_some() {
             return Err("Pause before changing sources or devices".into());
+        }
+        if session.options.screens != options.screens {
+            return Err("The displays of a multi-screen recording cannot change while it records".into());
         }
         if session.options.fps != options.fps || session.options.output_path != options.output_path
         {
@@ -288,6 +507,7 @@ impl MediaEngine {
             "part": s.parts.len(),
             "seconds": (seconds * 100.0).round() / 100.0,
             "encoder": encoder,
+            "encoderRejected": self.encoder_notes,
             "sourceSize": [s.source_size.0, s.source_size.1],
             "outputSize": [s.output_size.0, s.output_size.1],
             "previewClients": preview_clients,
@@ -342,6 +562,7 @@ impl MediaEngine {
             let _ = child.wait();
         }
         stop_devices(&mut s.devices);
+        stop_screens(&mut s.screens);
         s.feeder.take();
         s.job.take();
         s.pointer.take();
@@ -413,6 +634,17 @@ impl MediaEngine {
                 s.options.fps,
             )?;
             let mut info = self.probe(&screen_stage)?;
+            let mut display_paths = Vec::new();
+            for (k, track) in s.screens.iter().enumerate() {
+                let destination = PathBuf::from(format!("{}.display{}.mp4", target.display(), k + 2));
+                if destination.exists() {
+                    return Err(format!("Recording destination already exists: {}", destination.display()));
+                }
+                let path = staging(&destination);
+                staged.push((path.clone(), destination.clone()));
+                concat_tracks(&self.ffmpeg, &s.dir, &track.parts, &path, &format!("display{}", k + 2), &s.durations, s.options.fps)?;
+                display_paths.push(destination);
+            }
             if camera_active {
                 let path = staging(&camera);
                 staged.push((path.clone(), camera.clone()));
@@ -465,6 +697,16 @@ impl MediaEngine {
             info.camera_path = camera_active.then(|| camera.to_string_lossy().into_owned());
             info.microphone_path =
                 microphone_active.then(|| microphone.to_string_lossy().into_owned());
+            if let Some((tiles, width, height)) = &s.group {
+                let mut tiles = tiles.clone();
+                for (tile, path) in tiles.iter_mut().skip(1).zip(&display_paths) {
+                    tile.source_path = path.to_string_lossy().into_owned();
+                }
+                tiles[0].source_path.clear();
+                info.screens = tiles;
+                info.width = *width;
+                info.height = *height;
+            }
             Ok(info)
         })();
         if result.is_err() {
@@ -641,9 +883,19 @@ impl MediaEngine {
                 }
             }
         }
+        let clock = std::sync::Arc::new(std::sync::OnceLock::new());
+        if let Err(error) = self.start_screen_parts(s) {
+            stop_devices(&mut s.devices);
+            #[cfg(windows)]
+            {
+                s.loopback.take();
+            }
+            return Err(error);
+        }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
+                stop_screens(&mut s.screens);
                 stop_devices(&mut s.devices);
                 #[cfg(windows)]
                 {
@@ -657,6 +909,7 @@ impl MediaEngine {
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                stop_screens(&mut s.screens);
                 stop_devices(&mut s.devices);
                 return Err(format!("Cannot isolate capture process: {e}"));
             }
@@ -671,7 +924,20 @@ impl MediaEngine {
                 .clone(),
             s.options.fps,
             (monitor.width, monitor.height),
+            if s.screens.is_empty() { FeedClock::Own } else { FeedClock::Lead(clock.clone()) },
         ));
+        for track in &mut s.screens {
+            if let (Some(input), Some(capture)) = (track.input.take(), track.capture.as_ref()) {
+                track.feeder = Some(FrameFeeder::start(
+                    input,
+                    capture.latest.clone(),
+                    s.options.fps,
+                    (capture.width, capture.height),
+                    FeedClock::Follow(clock.clone()),
+                ));
+            }
+        }
+        let pointer_tiles = self.group_pointer_tiles(s, source, (monitor.width, monitor.height));
         let bounds = s
             .options
             .region
@@ -688,10 +954,12 @@ impl MediaEngine {
                 .id
                 .strip_prefix("window:")
                 .and_then(|s| s.parse().ok()),
+            pointer_tiles,
         ));
         thread::sleep(Duration::from_millis(120));
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             s.pointer.take();
+            stop_screens(&mut s.screens);
             #[cfg(windows)]
             {
                 s.loopback.take();
@@ -725,6 +993,11 @@ impl MediaEngine {
                 .stop
                 .store(true, std::sync::atomic::Ordering::Release);
         }
+        for track in &s.screens {
+            if let Some(feeder) = &track.feeder {
+                feeder.stop.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
         self.collect_part_diagnostics(s);
         // EOF drains the video queue before stopping. Sending q immediately drops queued 4K frames.
         s.feeder.take();
@@ -756,6 +1029,7 @@ impl MediaEngine {
         s.feeder.take();
         s.job.take();
         wait_devices(&mut s.devices, Duration::from_secs(5));
+        finish_screens(&mut s.screens)?;
         #[cfg(windows)]
         if let Some(loopback) = s.loopback.take() {
             loopback.stop()?;
@@ -1113,12 +1387,22 @@ impl FrameInput {
         }
     }
 }
+/// Frame clock of a feeder. Screens recorded together share one origin so the
+/// Nth frame of every display shows the same instant: the main display's
+/// feeder leads (sets the origin once ffmpeg connects), the others follow.
+#[derive(Clone)]
+enum FeedClock {
+    Own,
+    Lead(std::sync::Arc<std::sync::OnceLock<Instant>>),
+    Follow(std::sync::Arc<std::sync::OnceLock<Instant>>),
+}
 impl FrameFeeder {
     fn start(
         input: FrameInput,
         latest: std::sync::Arc<std::sync::Mutex<crate::monitor::Latest>>,
         fps: u32,
         size: (u32, u32),
+        clock: FeedClock,
     ) -> Self {
         use std::sync::{
             atomic::{AtomicBool, Ordering},
@@ -1162,7 +1446,19 @@ impl FrameFeeder {
                     Box::new(pipe)
                 }
             };
-            let start = Instant::now();
+            let start = match &clock {
+                FeedClock::Own => Instant::now(),
+                FeedClock::Lead(origin) => *origin.get_or_init(Instant::now),
+                FeedClock::Follow(origin) => loop {
+                    if let Some(start) = origin.get() {
+                        break *start;
+                    }
+                    if halted.load(Ordering::Acquire) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                },
+            };
             let period = 1.0 / f64::from(fps);
             // Capture keeps the first frame of each slot of this grid; output
             // frame N waits for slot N's frame (or repeats the last picture
@@ -1323,7 +1619,7 @@ mod shared_capture_tests {
             count: 1,
             ..Default::default()
         }));
-        let feeder = FrameFeeder::start(input, latest, 30, (3840, 2160));
+        let feeder = FrameFeeder::start(input, latest, 30, (3840, 2160), FeedClock::Own);
         let status = child.wait().unwrap();
         let stats = *feeder.stats.lock().unwrap();
         drop(feeder);
@@ -1372,7 +1668,7 @@ mod shared_capture_tests {
         let latest = Arc::new(Mutex::new(crate::monitor::Latest::default()));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let feeder = FrameFeeder::start(FrameInput::Tcp(listener), latest.clone(), 30, (8, 8));
+        let feeder = FrameFeeder::start(FrameInput::Tcp(listener), latest.clone(), 30, (8, 8), FeedClock::Own);
         let running = Arc::new(AtomicBool::new(true));
         let display = {
             let (latest, running) = (latest.clone(), running.clone());
@@ -1447,7 +1743,7 @@ mod shared_capture_tests {
             error: None,
             ..Default::default()
         }));
-        let feeder = FrameFeeder::start(FrameInput::Tcp(listener), latest.clone(), 60, (2048, 1024));
+        let feeder = FrameFeeder::start(FrameInput::Tcp(listener), latest.clone(), 60, (2048, 1024), FeedClock::Own);
         let mut receiver = TcpStream::connect(address).unwrap();
         receiver
             .set_read_timeout(Some(Duration::from_secs(5)))

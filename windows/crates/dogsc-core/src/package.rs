@@ -225,10 +225,13 @@ fn effect_paths_mut(project: &mut Project) -> Vec<&mut String> {
         &mut project.audio.microphone_path,
     ];
     paths.extend(project.stickers.iter_mut().map(|s| &mut s.source_path));
+    // Screen-group tiles: the first tile is the source's own media (empty path).
+    paths.extend(project.screens.iter_mut().skip(1).map(|t| &mut t.source_path));
     for source in &mut project.sources {
         paths.push(&mut source.source_path);
         paths.push(&mut source.camera.source_path);
         paths.push(&mut source.audio.microphone_path);
+        paths.extend(source.screens.iter_mut().skip(1).map(|t| &mut t.source_path));
     }
     paths
 }

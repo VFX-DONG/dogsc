@@ -145,7 +145,7 @@ fn outer_border_preserves_pixels_shadow_tracks_outer_edge_and_click_rings_are_ci
                 width: w,
                 height: h,
                 fps: 30,
-                audio_only: false,
+                audio_only: false, quality: Default::default(),
             },
             Arc::new(AtomicBool::new(false)),
             |_| {},

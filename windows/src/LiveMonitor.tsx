@@ -5,9 +5,12 @@ import type { CaptureSettings } from "./useCaptureConfiguration";
 import type { CaptureSource } from "./model";
 import { t } from "./i18n";
 
+interface MonitorTile { id: string; name: string; url: string; width: number; height: number; x: number; y: number; w: number; h: number; error?: string | null }
 interface MonitorInfo {
   url: string; width: number; height: number; backend: string;
   encoder: string; fps: number; sharedCapture: boolean; error?: string;
+  /** Displays recorded together, laid out as the recording will be. */
+  group?: { width: number; height: number; tiles: MonitorTile[] };
 }
 // Serialize start/stop across unmounts: a delayed stop must never kill a newer monitor.
 let monitorQueue: Promise<unknown> = Promise.resolve();
@@ -34,7 +37,8 @@ export default function LiveMonitor({ config, native, visible, sourceName, onSel
   const [loaded, setLoaded] = useState(false);
   const [retry, setRetry] = useState(0);
   const latest = useRef(0);
-  const options = JSON.stringify({ sourceId: config.sourceId, sourceKind: config.sourceKind, fps: config.fps, region: config.region });
+  const screens = config.sourceKind === "display" ? (config.screens || []).filter(id => id !== config.sourceId) : [];
+  const options = JSON.stringify({ sourceId: config.sourceId, sourceKind: config.sourceKind, fps: config.fps, region: config.region, ...(screens.length ? { screens } : {}) });
   useEffect(() => {
     if (!native || !visible || !config.sourceId) return;
     const generation = ++latest.current;
@@ -72,15 +76,28 @@ export default function LiveMonitor({ config, native, visible, sourceName, onSel
           </select>
         </label>
       ) : <span>{sourceName || t("尚未选择来源")}</span>}
+      {screens.length > 0 && <span className="live-screen-names">{t("同时录制 {name}", { name: screens.map(id => sources.find(source => source.id === id)?.name || id).join("、") })}</span>}
     </header>
     <div className="live-monitor-stage">
-      {info && !error && <img src={info.url} alt={t("实时采集画面")} onLoad={() => setLoaded(true)} onError={() => setError(t("实时画面连接已中断，请检查采集目标后重试。"))} />}
+      {info && !error && !info.group && <img src={info.url} alt={t("实时采集画面")} onLoad={() => setLoaded(true)} onError={() => setError(t("实时画面连接已中断，请检查采集目标后重试。"))} />}
+      {info && !error && info.group && (
+        <div className="live-monitor-group" style={{ aspectRatio: `${info.group.width} / ${info.group.height}`, ["--group-ratio" as string]: info.group.width / info.group.height }}>
+          {info.group.tiles.map((tile, index) => {
+            const style = { left: `${tile.x / info.group!.width * 100}%`, top: `${tile.y / info.group!.height * 100}%`, width: `${tile.w / info.group!.width * 100}%`, height: `${tile.h / info.group!.height * 100}%` };
+            return tile.error
+              ? <div key={tile.id} className="live-monitor-tile is-error" style={style}>{tile.name}: {tile.error}</div>
+              : <img key={tile.id} className="live-monitor-tile" style={style} src={tile.url} alt={tile.name}
+                  onLoad={index === 0 ? () => setLoaded(true) : undefined}
+                  onError={index === 0 ? () => setError(t("实时画面连接已中断，请检查采集目标后重试。")) : undefined} />;
+          })}
+        </div>
+      )}
       {(!info || error) && <div className="live-monitor-placeholder">
         <Monitor size={34} />
         <p>{error || (!native ? t("实时监看需要 Windows 桌面应用") : config.sourceId ? t("正在连接采集画面…") : t("选择显示器、窗口或区域，即可实时监看"))}</p>
         {error ? <button className="button" onClick={() => setRetry(value => value + 1)}><RefreshCw size={15} />{t("重新连接")}</button> : !config.sourceId && <button className="button" onClick={onSelect}>{t("选择录制来源")}</button>}
       </div>}
     </div>
-    <footer>{info ? `${info.width} × ${info.height} · ${info.fps} FPS · ${loaded ? t("正在监看") : t("等待首帧")}` : t("监看不会开始录制")}<span>{t("时间轴操作将切回素材预览")}</span></footer>
+    <footer>{info ? `${info.group ? `${info.group.width} × ${info.group.height}` : `${info.width} × ${info.height}`} · ${info.fps} FPS · ${loaded ? t("正在监看") : t("等待首帧")}` : t("监看不会开始录制")}<span>{t("时间轴操作将切回素材预览")}</span></footer>
   </section>;
 }

@@ -1,10 +1,11 @@
 {
-  "profile": "gyan-essentials",
-  "version": "9.0.2",
-  "directory": "ffmpeg-9.0.2-essentials_build",
-  "archive": "ffmpeg-9.0.2-essentials_build.7z",
-  "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.7z",
-  "sha256": "4705843ccaaf54257c16ad90f3e952ece33c17df964ecf7bfdbb0f49c7171077",
-  "upstream": "https://www.gyan.dev/ffmpeg/builds/",
-  "source": "https://github.com/FFmpeg/FFmpeg/commit/946fcce07b"
+  "profile": "btbn-gpl-shared",
+  "version": "8.1.3",
+  "directory": "ffmpeg-n8.1.3-18-g46d899d7a0-win64-gpl-shared-8.1",
+  "archive": "ffmpeg-n8.1.3-18-g46d899d7a0-win64-gpl-shared-8.1.zip",
+  "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-12-13-12/ffmpeg-n8.1.3-18-g46d899d7a0-win64-gpl-shared-8.1.zip",
+  "sha256": "7bad9c116b45fb7441c636d2dc8c15d40cd2933772c6920d60569bb184c8c524",
+  "upstream": "https://github.com/BtbN/FFmpeg-Builds",
+  "source": "https://github.com/FFmpeg/FFmpeg/commit/46d899d7a0",
+  "reason": "BtbN's 8.1 builds use the NVENC 13.0 API (NVIDIA driver 570+) and support frame-size changes inside a filter graph (fast zoom). Gyan builds and FFmpeg 9 need driver 610+; FFmpeg 7.1 cannot change frame sizes mid-graph."
 }

@@ -29,6 +29,7 @@ fn main() -> Result<(), String> {
             width: 640,
             height: 360,
         }),
+        screens: vec![],
     })?;
     if recover {
         thread::sleep(Duration::from_secs(3));

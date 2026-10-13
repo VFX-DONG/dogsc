@@ -615,13 +615,8 @@ impl Project {
         }
         Ok(())
     }
-    pub fn effects_at(&self, time: f64, source_time: f64, zoom_scale: f64) -> EffectsScene {
-        let source = self
-            .resolve_source(
-                self.segment_at(time)
-                    .and_then(|(s, _)| s.source_id.as_deref()),
-            )
-            .unwrap_or_else(|_| self.resolve_source(None).unwrap());
+    /// The screen's 3D motion and intro animation at output `time`.
+    pub fn screen_at(&self, time: f64) -> ScreenScene {
         let mut screen = ScreenScene {
             x: 0.5,
             y: 0.5,
@@ -670,6 +665,16 @@ impl Project {
             }
         }
         screen.corners = project_corners(&screen, self.cropped_aspect());
+        screen
+    }
+    pub fn effects_at(&self, time: f64, source_time: f64, zoom_scale: f64) -> EffectsScene {
+        let source = self
+            .resolve_source(
+                self.segment_at(time)
+                    .and_then(|(s, _)| s.source_id.as_deref()),
+            )
+            .unwrap_or_else(|_| self.resolve_source(None).unwrap());
+        let screen = self.screen_at(time);
         let c = &self.camera;
         let track = source.camera;
         let camera_time =

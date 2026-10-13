@@ -8,6 +8,7 @@ mod legacy;
 mod package;
 mod placement;
 mod prepared;
+mod screens;
 mod sources;
 mod timeline;
 pub use canvas::*;
@@ -18,6 +19,7 @@ pub use legacy::*;
 pub use package::*;
 pub use placement::*;
 pub use prepared::*;
+pub use screens::*;
 pub use sources::*;
 pub use timeline::*;
 #[cfg(test)]
@@ -207,6 +209,9 @@ pub struct Project {
     pub segments: Vec<Segment>,
     #[serde(default)]
     pub sources: Vec<SourceAsset>,
+    /// Displays recorded together with this media (screen group); empty for one screen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<ScreenTile>,
     #[serde(default)]
     pub canvas: Canvas,
     #[serde(default)]
@@ -262,6 +267,7 @@ impl Project {
                 vec![]
             },
             sources: vec![],
+            screens: vec![],
             canvas: Canvas::default(),
             zooms: vec![],
             markers: vec![],
@@ -284,6 +290,14 @@ impl Project {
     pub fn validate(&self) -> CoreResult<()> {
         self.validate_effects()?;
         self.validate_canvas()?;
+        // Top-level screens describe the top-level media; once that media is a
+        // library source the project plane is the output format instead.
+        let legacy_media = self.sources.is_empty()
+            || self.segments.iter().any(|s| s.source_id.is_none())
+            || self.markers.iter().any(|m| m.source_id.is_none());
+        if !self.screens.is_empty() && !self.library_empty() && legacy_media {
+            validate_screens(&self.screens, self.width, self.height)?;
+        }
         if !matches!(self.version, 1 | 2) {
             return Err(format!(
                 "Unsupported Windows project version {}",

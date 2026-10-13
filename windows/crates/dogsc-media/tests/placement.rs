@@ -59,7 +59,7 @@ fn export(engine: &MediaEngine, p: &Project, path: &Path) {
                 width: 320,
                 height: 180,
                 fps: 12,
-                audio_only: false,
+                audio_only: false, quality: Default::default(),
             },
             Arc::new(AtomicBool::new(false)),
             |_| {},

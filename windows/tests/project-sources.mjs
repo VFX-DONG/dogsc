@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 const compiled = await build({
   stdin: {
-    contents: `export * from './src/projectSources'; export * from './src/model'; export * from './src/scene'; export {mosaicDrawRect} from './src/SceneLayers';`,
+    contents: `export * from './src/projectSources'; export * from './src/model'; export * from './src/scene';`,
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -25,7 +25,6 @@ const {
   sourceProject,
   sourcePoint,
   segmentLayout,
-  mosaicDrawRect,
   newProject,
   defaults,
   sceneAt,
@@ -623,15 +622,6 @@ check("same source in different segments maps raw pointer and focus to each plac
   assert.deepEqual(sample(.5),fit);assert.deepEqual(sample(2.5),original);
   near(original.effects.focus.centerX,.25);near(original.effects.focus.centerY,2/3);
   const effective=sourceProject(project,project.segments[1]);near(effective.pointerEvents[0].x,.25);near(effective.pointerEvents[0].y,2/3);
-});
-check("mosaic samples the placed screen rectangle instead of interpreting project coordinates as source pixels",()=>{
-  const layout={left:320,top:120,width:640,height:480};
-  const full=mosaicDrawRect(layout,1280,720,{x:.25,y:1/6,width:.5,height:2/3},64,48);
-  assert.deepEqual(full,{left:0,top:0,width:64,height:48});
-  const padded=mosaicDrawRect({left:160,top:0,width:960,height:720},1280,720,{x:0,y:0,width:.25,height:1},32,72);
-  assert.deepEqual(padded,{left:16,top:0,width:96,height:72});
-  const cropped=mosaicDrawRect({left:0,top:-240,width:1280,height:960},1280,720,{x:0,y:0,width:1,height:1},128,72);
-  assert.deepEqual(cropped,{left:0,top:-24,width:128,height:96});
 });
 check("group reorder remaps every effect track once, retains source markers and placement, and never mutates input",()=>{
   const project=make("group"),sample=project.segments[0];

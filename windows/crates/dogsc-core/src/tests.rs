@@ -621,6 +621,50 @@ fn camera_and_sticker_assets_are_portable() {
     assert!(std::path::Path::new(&loaded.project.stickers[0].source_path).is_file());
     assert!(loaded.warnings.is_empty());
 }
+#[test]
+fn screen_group_media_is_portable() {
+    let temp = Temp::new();
+    let left = temp.0.join("left.mp4");
+    let right = temp.0.join("right.mp4");
+    std::fs::write(&left, b"left").unwrap();
+    std::fs::write(&right, b"right").unwrap();
+    let (tiles, width, height) = layout_screens(
+        &[
+            CapturedScreen { name: "DISPLAY1".into(), source_path: String::new(), desktop: (0, 0, 3840, 2160), width: 3840, height: 2160 },
+            CapturedScreen { name: "DISPLAY2".into(), source_path: right.to_string_lossy().into_owned(), desktop: (3840, 0, 1920, 1080), width: 1920, height: 1080 },
+        ],
+        0.0,
+    );
+    let mut p = Project::new("group", left.to_string_lossy(), 5.0, width, height, 30.0);
+    p.screens = tiles;
+    p.validate().unwrap();
+    let destination = temp.0.join("Group.dogscproject");
+    save_project_package(&p, &destination).unwrap();
+    std::fs::remove_file(&right).unwrap();
+    let loaded = load_project_package(&destination, |_| panic!()).unwrap();
+    let screens = &loaded.project.screens;
+    assert_eq!(screens.len(), 2);
+    assert!(screens[0].source_path.is_empty(), "the first tile stays the source's own media");
+    assert!(std::path::Path::new(&screens[1].source_path).is_file(), "{}", screens[1].source_path);
+    assert_eq!((loaded.project.width, loaded.project.height), (7680, 2160));
+    // Promoting keeps the group on the source asset.
+    let mut promoted = loaded.project.clone();
+    promoted.promote_sources();
+    assert_eq!(promoted.sources[0].screens.len(), 2);
+    assert!(promoted.screens.is_empty(), "the group moved to its source");
+    promoted.validate().unwrap();
+    // The project plane then follows the output format, not the group size.
+    (promoted.width, promoted.height) = (2560, 1440);
+    promoted.validate().unwrap();
+    // Projects saved by 0.1.39 kept a stale top-level group after promotion.
+    let mut stale = promoted.clone();
+    stale.screens = loaded.project.screens.clone();
+    stale.validate().unwrap();
+    // ...and removing its media from the library works.
+    let id = stale.sources[0].id.clone();
+    let removed = crate::apply_edit(&stale, crate::EditAction::RemoveSource { source_id: id }).unwrap();
+    assert!(removed.sources.is_empty());
+}
 impl Temp {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!("dogsc-core-test-{}", new_id()));

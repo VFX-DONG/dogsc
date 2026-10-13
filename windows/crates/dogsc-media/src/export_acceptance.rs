@@ -67,7 +67,7 @@ fn export_with_every_available_encoder() {
         let mut fallback = false;
         for (name, project) in [("plain", &plain), ("edited", &edited)] {
             let output = dir.join(format!("{name}-{encoder}.mp4"));
-            let options = ExportOptions { output_path: output.to_string_lossy().into_owned(), width: 3840, height: 2160, fps: 30, audio_only: false };
+            let options = ExportOptions { output_path: output.to_string_lossy().into_owned(), width: 3840, height: 2160, fps: 30, audio_only: false , quality: Default::default()};
             let messages = Mutex::new(Vec::new());
             let started = Instant::now();
             let result = engine.export_project(project, &options, Arc::new(AtomicBool::new(false)), |p| messages.lock().unwrap().push(p.message));

@@ -1,6 +1,6 @@
 [package]
 name = "dogsc-windows"
-version = "0.1.37"
+version = "0.1.45"
 description = "DogSC Windows desktop port"
 edition = "2021"
 license = "MIT"
@@ -21,6 +21,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 dogsc-core = { path = "../crates/dogsc-core" }
+dogsc-gpu = { path = "../crates/dogsc-gpu" }
 dogsc-media = { path = "../crates/dogsc-media" }
 
 [profile.release]

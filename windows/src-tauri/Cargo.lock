@@ -825,12 +825,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dogsc-gpu"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "dogsc-media"
 version = "0.1.0"
 dependencies = [
  "dogsc-core",
+ "dogsc-gpu",
  "hound",
  "jpeg-encoder",
+ "png 0.18.1",
  "serde",
  "serde_json",
  "windows 0.61.3",
@@ -839,9 +849,10 @@ dependencies = [
 
 [[package]]
 name = "dogsc-windows"
-version = "0.1.37"
+version = "0.1.45"
 dependencies = [
  "dogsc-core",
+ "dogsc-gpu",
  "dogsc-media",
  "serde",
  "serde_json",

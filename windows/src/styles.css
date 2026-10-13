@@ -395,21 +395,6 @@ html:has(.recorder-window), body:has(.recorder-window), #root:has(.recorder-wind
   justify-content: center;
   aspect-ratio: inherit;
 }
-.video-clip {
-  max-height: 100%;
-  max-width: 100%;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.video-clip video {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  width: 100%;
-  object-fit: contain;
-}
 .preview-caption {
   height: 23px;
   min-height: 23px;
@@ -1164,6 +1149,126 @@ html:has(.recorder-window), body:has(.recorder-window), #root:has(.recorder-wind
   font-size: 10px;
   gap: 3px;
 }
+.export-choices.quality > button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  white-space: normal;
+  text-align: left;
+}
+.export-choices.quality > button > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.export-choices.quality small {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.export-suffix {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.export-suffix > span {
+  margin-right: 4px;
+}
+.export-suffix > button {
+  border: 1px solid var(--border);
+  background: var(--soft);
+  color: var(--muted);
+  border-radius: 20px;
+  padding: 3px 10px;
+  font-size: 11px;
+}
+.export-suffix > button.selected {
+  background: var(--raised);
+  color: var(--text);
+  border-color: #72a087;
+}
+.export-success > button {
+  font-size: 11px;
+  gap: 4px;
+}
+.export-history {
+  border-top: 1px solid var(--border);
+  padding: 16px 30px 6px;
+}
+.export-history h3 {
+  font-size: 12px;
+  margin: 0 0 10px;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.export-history h3 small {
+  font-weight: 400;
+  font-size: 10px;
+  color: var(--muted);
+}
+.export-history ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 168px;
+  overflow-y: auto;
+}
+.export-history li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.export-history li > button:first-child {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+}
+.export-history li > button:first-child:hover:not(:disabled) {
+  background: var(--soft);
+}
+.export-history .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.export-history .facts {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.export-history li.gone .name {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.export-history .forget {
+  background: none;
+  border: 0;
+  color: var(--muted);
+  padding: 5px;
+  border-radius: 7px;
+  opacity: 0.6;
+}
+.export-history .forget:hover {
+  opacity: 1;
+  background: var(--soft);
+}
 .export-still {
   width: 100%;
   border-radius: 15px;
@@ -1538,68 +1643,6 @@ body {
   position: relative;
   padding: 0;
 }
-.video-clip {
-  flex-shrink: 0;
-  position: relative;
-  max-width: none;
-  max-height: none;
-  transform-origin: 0 0;
-}
-.screen-content {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-}
-.screen-content > video {
-  width: 100%;
-  height: 100%;
-  max-height: none;
-  max-width: none;
-}
-.camera-overlay {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  aspect-ratio: 1;
-  overflow: hidden;
-  z-index: 9;
-  box-shadow: 0 3px 13px #0002;
-}
-.camera-overlay video {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.sticker-overlay {
-  position: absolute;
-  height: auto;
-  pointer-events: none;
-}
-.redaction-overlay {
-  position: absolute;
-  pointer-events: none;
-  z-index: 2;
-}
-.pointer-overlay {
-  position: absolute;
-  pointer-events: none;
-  z-index: 4;
-  aspect-ratio: 3/4;
-}
-.pointer-overlay svg {
-  width: 100%;
-  height: 100%;
-  position: relative;
-  z-index: 1;
-}
-.pointer-overlay i {
-  position: absolute;
-  border: 2px solid;
-  border-radius: 50%;
-  transform: translate(-50%, -50%);
-  top: 0;
-  left: 0;
-}
 .toggle-row {
   display: flex;
   align-items: center;
@@ -1790,23 +1833,6 @@ body {
 .preset-menu button:hover {
   background: var(--soft);
 }
-.video-clip {
-  position: absolute;
-}
-.source-frame {
-  position: absolute;
-  overflow: hidden;
-}
-.source-frame > video {
-  position: absolute;
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  background: transparent;
-  max-width: none;
-  max-height: none;
-}
 .focus-picker.compact {
   width: 130px;
   height: 84px;
@@ -1877,81 +1903,6 @@ body {
 .mini-frame.devicePhone:before,
 .mini-frame.deviceTablet:before {
   display: none;
-}
-.window-frame {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 0.4em;
-  padding: 0 0.7em;
-  background: #f5f5f7;
-  color: #a5a5a5;
-  z-index: 5;
-  pointer-events: none;
-}
-.window-frame > i {
-  width: 0.4em;
-  height: 0.4em;
-  background: #ff6258;
-  border-radius: 50%;
-  display: block;
-}
-.window-frame > i:nth-child(2) {
-  background: #ffbe30;
-}
-.window-frame > i:nth-child(3) {
-  background: #29c841;
-}
-.window-frame > span {
-  position: absolute;
-  left: 25%;
-  right: 25%;
-  overflow: hidden;
-  text-align: center;
-  font-size: 0.75em;
-  white-space: nowrap;
-}
-.window-frame.windowDark,
-.window-frame.browserDark {
-  background: #2b2b2b;
-  color: #888;
-}
-.window-frame.browserLight > span,
-.window-frame.browserDark > span {
-  background: #00000008;
-  border-radius: 3px;
-}
-.window-frame.devicePhone,
-.window-frame.deviceTablet {
-  inset: 0;
-  background: none;
-  border: 0.8em solid #202020;
-  border-top-width: 1.6em;
-  border-radius: inherit;
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-.window-frame.deviceTablet {
-  border-width: 0.55em;
-  border-top-width: 1.6em;
-}
-.window-frame.devicePhone > *,
-.window-frame.deviceTablet > * {
-  display: none;
-}
-.window-frame.devicePhone:after {
-  content: "";
-  position: absolute;
-  width: 24%;
-  height: 0.35em;
-  top: -1em;
-  left: 38%;
-  background: #050505;
-  border-radius: 1em;
 }
 .recovery-list {
   margin-top: 15px;
@@ -2024,12 +1975,6 @@ body {
 }
 [data-theme="dark"] .memo-window .dialog {
   background: rgba(35, 42, 38, var(--memo-opacity));
-}
-.focus-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  pointer-events: none;
 }
 .memo-window .dialog > header > .icon-button {
   display: none;
@@ -2131,18 +2076,6 @@ body {
   left: auto;
   right: 0;
   background: #00000012;
-}
-.camera-proxy-status {
-  position: absolute;
-  inset: 0;
-  background: #273a32b3;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  font-size: 9px;
-  padding: 10px;
-  text-align: center;
 }
 .composite-status {
   display: flex;
@@ -2768,7 +2701,6 @@ textarea,
 .cursor-style-grid button.selected { border-color: var(--accent-ink); background: var(--accent); color: var(--accent-ink); }
 .segmented.cursor-tilt, .segmented.click-style { display: flex; margin: 4px 0 12px; }
 .segmented.cursor-tilt button, .segmented.click-style button { flex: 1; min-width: 0; padding-left: 4px; padding-right: 4px; }
-.pointer-overlay > svg:not(.click-feedback) { z-index: 1; }
 .live-source-switch { min-width: 0; }
 .live-source-switch select { max-width: 340px; height: 28px; padding: 0 28px 0 10px; border-radius: 7px; border: 1px solid var(--border); background-color: var(--surface); color: var(--text); font-size: 12px; text-overflow: ellipsis; }
 .live-source-switch select:disabled { opacity: .6; }
@@ -2778,16 +2710,20 @@ textarea,
 .range-control .range-modified { width: 5px; height: 5px; border-radius: 50%; background: var(--accent-strong, #2f6650); }
 .range-control .range-value { display: inline-flex; align-items: center; gap: 4px; }
 .range-control .range-value small { font-size: 10px; color: var(--muted); }
-.range-control .range-number {
+.range-control .range-number,
+.focus-picker-values .range-number {
   width: 52px; height: 22px; padding: 0 6px; text-align: right;
   background: var(--soft); border: 1px solid var(--border); border-radius: 4px;
   font: inherit; font-size: 10px; font-variant-numeric: tabular-nums; color: var(--text);
 }
+.focus-picker-values .range-number:focus,
 .range-control .range-number:focus { outline: none; border-color: var(--accent-strong, #2f6650); background: var(--surface); }
-.range-control .range-reset {
+.range-control .range-reset,
+.focus-picker-values .range-reset {
   display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0;
   border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer;
 }
+.focus-picker-values .range-reset:hover,
 .range-control .range-reset:hover { background: var(--soft); color: var(--text); }
 .range-control > input[type="range"] { width: 100%; }
 
@@ -2811,7 +2747,6 @@ textarea,
 .track-labels .track-mode-toggle { margin-left: auto; }
 .track-labels .track-mode-toggle.active { color: var(--accent-strong, #2f6650); background: var(--soft); }
 .track-labels > div > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.preview-stage.is-monitor, .preview-stage.is-monitor * { scrollbar-width: none; }
 
 /* Dark theme: native controls (select popups, scrollbars, date/color pickers) follow it. */
 [data-theme="dark"] { color-scheme: dark; }
@@ -2940,3 +2875,52 @@ textarea,
 .clip-insertion.file-drop-insertion span { background: #5b8ee0; }
 /* Placeholder for thumbnail cells scrolled out of view (see visibleFilm). */
 .segment-film .film-gap { display: block; height: 61px; }
+/* Screen group: every display in its place, fitted into the stage. */
+.live-monitor-stage { container-type: size; }
+.live-monitor-group { position: relative; width: min(100cqw, calc(100cqh * var(--group-ratio))); max-height: 100%; background: #000; }
+.live-monitor-stage .live-monitor-group > .live-monitor-tile { position: absolute; object-fit: fill; width: auto; height: auto; }
+.live-monitor-tile.is-error { display: flex; align-items: center; justify-content: center; padding: 8px; text-align: center; color: var(--muted); font-size: 11px; background: var(--soft); }
+.live-monitor header > .live-screen-names { color: var(--muted); }
+/* Position pads: thirds guides, snap lines, exact values and reset. */
+.focus-picker-control { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: 15px 0 20px; }
+.focus-picker-control > .focus-picker { margin: 0; touch-action: none; }
+.focus-picker-control > .focus-picker[aria-disabled="true"] { cursor: default; opacity: .6; }
+.focus-picker-control > .focus-picker {
+  background-image:
+    linear-gradient(90deg, transparent calc(33.333% - .5px), color-mix(in srgb, var(--border) 60%, transparent) 33.333%, transparent calc(33.333% + .5px), transparent calc(66.667% - .5px), color-mix(in srgb, var(--border) 60%, transparent) 66.667%, transparent calc(66.667% + .5px)),
+    linear-gradient(transparent calc(33.333% - .5px), color-mix(in srgb, var(--border) 60%, transparent) 33.333%, transparent calc(33.333% + .5px), transparent calc(66.667% - .5px), color-mix(in srgb, var(--border) 60%, transparent) 66.667%, transparent calc(66.667% + .5px)),
+    linear-gradient(90deg, transparent 49.7%, var(--border) 50%, transparent 50.3%),
+    linear-gradient(transparent 49.5%, var(--border) 50%, transparent 50.5%);
+}
+.focus-guide { position: absolute; pointer-events: none; background: var(--accent); }
+.focus-guide.vertical { top: 0; bottom: 0; width: 1px; transform: translateX(-.5px); }
+.focus-guide.horizontal { left: 0; right: 0; height: 1px; transform: translateY(-.5px); }
+.focus-picker-values { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
+.focus-picker-field { display: inline-flex; align-items: center; gap: 4px; }
+.focus-picker-field small { font-size: 10px; color: var(--muted); }
+.focus-picker-values .range-number:disabled { opacity: .6; }
+.focus-screen-targets { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.focus-screen-targets .button { padding: 5px 10px; font-size: 11px; }
+.focus-screen-targets .button.selected { background: var(--accent); color: var(--accent-ink); }
+/* Export name: editable, versioned when taken. */
+.export-filename { cursor: text; }
+.export-filename:focus-within { border-color: var(--accent-strong, #2f6650); }
+.export-filename > input { flex: 1; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; }
+.export-version-note { margin: 6px 4px 0; font-size: 11px; color: var(--muted); }
+.export-folder-reset { margin: -2px 0 6px; padding: 2px 4px; }
+
+/* GPU preview: the native renderer draws under the page, which shows it
+   through a hole over the canvas: useGpuPreview moves the backgrounds around
+   the canvas into .gpu-underlay copies with that hole. */
+.gpu-underlay { position: fixed; inset: 0; z-index: -1; pointer-events: none; }
+/* Over the canvas box when there is no GPU picture: a plain browser, or a renderer error. */
+.preview-notice { position: absolute; left: 50%; top: 50%; z-index: 35; transform: translate(-50%, -50%); max-width: 80%; padding: 8px 14px; border-radius: 8px; background: #000000b3; color: #eee; font-size: 12px; line-height: 1.5; text-align: center; pointer-events: none; }
+.preview-notice.is-error { background: #8b2a2ae0; color: #fff; }
+
+/* Without an NVIDIA graphics card DogSC cannot work: this covers everything. */
+.gpu-required { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; background: var(--canvas, #f3f6f6); }
+.gpu-required-card { max-width: 520px; padding: 28px 32px; border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); border: 1px solid var(--border); }
+.gpu-required-card h2 { margin: 0 0 12px; font-size: 18px; }
+.gpu-required-card p { margin: 0 0 10px; line-height: 1.6; }
+.gpu-required-hint { color: var(--muted); font-size: 12px; }
+.gpu-required-card .button { margin-top: 10px; }

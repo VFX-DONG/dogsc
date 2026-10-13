@@ -91,6 +91,7 @@ fn main() -> Result<(), String> {
             source_kind: "display".into(),
             region: None,
             fps,
+            screens: vec![],
         })?;
         println!("MONITOR {}", serde_json::to_string(&monitor).unwrap());
         let address = monitor.url.strip_prefix("http://").unwrap();
@@ -146,6 +147,7 @@ fn main() -> Result<(), String> {
             microphone: None,
             camera: None,
             region: None,
+            screens: vec![],
         })?;
         thread::sleep(Duration::from_secs(3));
         let elapsed = begin.elapsed().as_secs_f64();

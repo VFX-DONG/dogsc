@@ -40,14 +40,19 @@ import { addLibraryVideo, addMediaAssets, createFolder, deleteFolder, dropZoneAt
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import ProjectHub, { type ProjectSummary } from "./ProjectHub";
 import { PlaybackStats } from "./PlaybackStats";
-import ViewerChrome, { clampMonitorRect, defaultMonitorRect, type MonitorRect } from "./ViewerChrome";
-import MonitorWindow from "./MonitorWindow";
+import { mediaPreviewArgs, screenTiles, screenZoom } from "./screenGroup";
+import FocusPicker from "./FocusPicker";
+import { exportStatus } from "./exportStatus";
+import { OUTPUT_FOLDER, exportFolderLabel, fileNameOf, parentFolder, loadExportMemory, projectFolder, saveExportMemory, exportFileName, loadExportPreferences, saveExportPreferences, SUFFIX_PARTS, type ExportQuality, type ExportSuffix } from "./exportTarget";
+import { addExportRecord, formatSize, loadExportHistory, removeExportRecord, type ExportRecord } from "./exportHistory";
+import ViewerChrome from "./ViewerChrome";
+import { useGpuPreview } from "./useGpuPreview";
 import MonitorApp from "./MonitorApp";
-import MusicPlayer from "./MusicPlayer";
 import SubtitleLayer from "./SubtitleLayer";
 import RulerMarkers, { MARKER_COLORS } from "./RulerMarkers";
 import SubtitleInspector from "./SubtitleInspector";
-import { loadSubtitleFonts, makeSubtitle, parseSrt, subtitleIntervals, toSrt, drawSubtitles, type Subtitle } from "./subtitles";
+import { makeSubtitle, parseSrt, toSrt, type Subtitle } from "./subtitles";
+import { hasSubtitles, renderSubtitleTrack } from "./subtitleTrack";
 import MaterialLibrary, { type LibraryItem, type MediaProperties } from "./MaterialLibrary";
 import { resolveLibraryDeletionIds } from "./libraryIdentity";
 import useClipReorder from "./useClipReorder";
@@ -56,7 +61,6 @@ import useTimelineMarquee from "./useTimelineMarquee";
 import { MarkerListPanel, TrackVisibilityPanel, ZoomPhaseBar, TimelineHoverGuide } from "./TimelineAssist";
 import { recordingMarkerRows, type HiddenTimelineTracks } from "./timelineAssistModel";
 import { useTimelineHoverPreview } from "./useTimelineHoverPreview";
-import { createMediaPreviewRecovery, isCurrentPreviewRequest, type MediaPreviewRequest } from "./mediaPreviewRequest";
 import useLibraryDrop from "./useLibraryDrop";
 import ClipContextMenu from "./ClipContextMenu";
 import { selectTimelineClips, applyClipPlacementMode } from "./timelineSelection";
@@ -73,10 +77,9 @@ const MemoCanvasInspector = memo(CanvasInspector);
 const MemoEffectTrackRows = memo(EffectTrackRows);
 import { transformLatest } from "./projectTransactions";
 import { cloneProject } from "./projectClone";
-import { projectSources, resolveSource, sourceProject, appendSources, moveAppendedSegments, removeSource, removeTimelineSegment, trimTimelineSegment, segmentLayout, reorderTimelineSegments } from "./projectSources";
-import { createSceneEvaluator, canvasLayout } from "./scene";
+import { projectSources, resolveSource, appendSources, moveAppendedSegments, removeSource, removeTimelineSegment, trimTimelineSegment, segmentLayout, reorderTimelineSegments } from "./projectSources";
+import { createSceneEvaluator, cropOf, sceneAt } from "./scene";
 import { applyProjectFormat, exportDimensions as formatExportDimensions, projectFormat, setProjectFormat, EXPORT_SCALES } from "./projectFormat";
-import { cursorTiltDegrees, TILT_PROFILE } from "./cursorStyles";
 import CanvasInspector from "./CanvasInspector";
 import { resolveCanvasRatio } from "./canvasRatio";
 import { segmentDensity } from "./timelineGeometry";
@@ -92,12 +95,6 @@ import {
   type EffectKind,
   type TrackEffect,
 } from "./TimelineEffectTracks";
-import {
-  CanvasLayers,
-  SourceEffects,
-  FocusOverlay,
-  screenTransform,
-} from "./SceneLayers";
 import {
   AudioLines,
   Film,
@@ -262,6 +259,17 @@ function EditorApp() {
   useLanguage();
   const native = isNative(),
     standalone = new URLSearchParams(location.search).get("view");
+  // The main window previews with the native GPU renderer, which also plays the
+  // sound and keeps the clock; a plain browser has no picture at all.
+  const gpuEnabled = native && !standalone;
+  // DogSC previews, plays and exports on an NVIDIA graphics card only.
+  const [gpuMissing, setGpuMissing] = useState<string | null>(null);
+  useEffect(() => {
+    if (!gpuEnabled) return;
+    void invoke<{ nvidia: boolean; adapter: string }>("gpu_status").then(status => {
+      if (!status.nvidia) setGpuMissing(status.adapter || t("未知"));
+    }).catch(error => setGpuMissing(String(error)));
+  }, []);
   const [project, setProject] = useState<Project | null>(null),
     [projectPath, setProjectPath] = useState(""),
     [dirty, setDirty] = useState(false);
@@ -278,7 +286,6 @@ function EditorApp() {
   const projectChoiceIntent = useRef<"open" | "record" | "save">("open");
   const [timelineHeight, setTimelineHeight] = useState(() => Number(localStorage.getItem("dogsc-timeline-height")) || 0);
   const timelineDrag = useRef<{ y: number; height: number } | null>(null);
-  const restoredTime = useRef<number | null>(null);
   const [history, setHistory] = useState<Project[]>([]),
     [future, setFuture] = useState<Project[]>([]);
   const [panel, setPanel] = useState<Panel>("canvas"),
@@ -293,9 +300,7 @@ function EditorApp() {
     [theme, setTheme] = useState(
       localStorage.getItem("dogsc-theme") || "light",
     );
-  const [videoRunning, setVideoRunning] = useState(false);
-  const [url, setUrl] = useState(""),
-    [time, setTime] = useState(0),
+  const [time, setTime] = useState(0),
     [playing, setPlaying] = useState(false),
     [selected, setPrimarySelected] = useState(""),
     [selectedZoom, setSelectedZoom] = useState("");
@@ -318,15 +323,10 @@ function EditorApp() {
   }
   const [mediaPreviews, setMediaPreviews] = useState<Record<string, { thumbnails: string[]; waveform: number[] }>>({});
   const previewRequested = useRef(new Set<string>());
+  // Browser builds only: imported videos as object URLs, for library thumbnails.
   const mediaUrls = useRef(new Map<string, string>());
+  const [browserMedia, setBrowserMedia] = useState(0);
   const [showStats, setShowStats] = useState(false);
-  const activeMediaUrl = useRef("");
-  const mediaRequest = useRef(0);
-  const pendingMedia = useRef<{ source: number; rate: number; play: boolean } | null>(null);
-  const activeMediaRequest = useRef<MediaPreviewRequest<Project> | null>(null);
-  const recoveringPreview = useRef<{request: MediaPreviewRequest<Project>; promise: Promise<boolean>} | null>(null);
-  const recoverMediaPreview = useRef(createMediaPreviewRecovery(async path =>
-    convertFileSrc(await invoke<string>("prepare_video_preview", {path}))));
   const appendQueue = useRef<Promise<void>>(Promise.resolve());
   const editorGeneration = useRef(0);
   const dragCommit = useRef<Promise<void> | null>(null);
@@ -426,43 +426,14 @@ function EditorApp() {
     dirtyRef.current = dirty;
   }, [dirty]);
   const previewStageRef = useRef<HTMLDivElement>(null);
-  // Floating monitor (Ctrl+U) and fullscreen viewer (Ctrl+F).
-  const [monitorRect, setMonitorRect] = useState<MonitorRect | null>(null);
+  // Monitor window (Ctrl+U) and fullscreen viewer (Ctrl+F).
   const [monitorOpen, setMonitorOpen] = useState(false);
-  const mirrorVideoRef = useRef<HTMLVideoElement>(null);
-  // The monitor's muted copy follows the viewer's video: same frame, same play state.
-  useEffect(() => {
-    if (!monitorRect) return;
-    let frame = 0;
-    const follow = () => {
-      const main = videoRef.current, copy = mirrorVideoRef.current;
-      if (main && copy && copy.readyState > 0) {
-        if (main.paused) {
-          if (!copy.paused) copy.pause();
-          if (Math.abs(copy.currentTime - main.currentTime) > 0.01) copy.currentTime = main.currentTime;
-        } else {
-          if (Math.abs(copy.currentTime - main.currentTime) > 0.15) copy.currentTime = main.currentTime;
-          if (copy.playbackRate !== main.playbackRate) copy.playbackRate = main.playbackRate;
-          if (copy.paused) void copy.play().catch(() => {});
-        }
-      }
-      frame = requestAnimationFrame(follow);
-    };
-    frame = requestAnimationFrame(follow);
-    return () => cancelAnimationFrame(frame);
-  }, [monitorRect !== null]);
   const [viewerFullscreen, setViewerFullscreen] = useState(false);
   useEffect(() => {
     const sync = () => setViewerFullscreen(!!document.fullscreenElement && document.fullscreenElement === previewStageRef.current);
     document.addEventListener("fullscreenchange", sync);
     return () => document.removeEventListener("fullscreenchange", sync);
   }, []);
-  useEffect(() => {
-    if (!monitorRect) return;
-    const keep = () => setMonitorRect(rect => rect && clampMonitorRect(rect, { width: window.innerWidth, height: window.innerHeight }));
-    window.addEventListener("resize", keep);
-    return () => window.removeEventListener("resize", keep);
-  }, [monitorRect !== null]);
   function toggleViewerFullscreen() {
     const stage = previewStageRef.current;
     if (!stage) return;
@@ -470,20 +441,16 @@ function EditorApp() {
     else void stage.requestFullscreen().catch(error => report(error));
   }
   function toggleMonitor() {
-    if (native && !standalone) {
-      // Desktop: an independent window that can live on any screen.
-      const width = 640, height = Math.round(640 / previewRatio.current);
-      void invoke<boolean>("toggle_monitor_window", { width, height }).then(open => {
-        setMonitorOpen(open);
-        if (open) setToast(t("监视器已打开：可拖到任意屏幕，双击全屏，Ctrl+U 关闭"));
-      }).catch(report);
-      return;
-    }
-    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    setMonitorRect(rect => rect ? null : defaultMonitorRect({ width: window.innerWidth, height: window.innerHeight }, previewRatio.current));
+    // An independent window, drawn by the GPU preview, that can live on any screen.
+    if (!gpuEnabled) return;
+    const width = 640, height = Math.round(640 / previewRatio.current);
+    void invoke<boolean>("toggle_monitor_window", { width, height }).then(open => {
+      setMonitorOpen(open);
+      if (open) setToast(t("监视器已打开：可拖到任意屏幕，双击全屏，Ctrl+U 关闭"));
+    }).catch(report);
   }
   const previewRatio = useRef(16 / 9);
-  // The independent monitor window mirrors the project and the playback clock.
+  // The independent monitor window (drawn by the GPU preview) follows the project.
   const togglePlayRef = useRef<() => void>(() => {});
   useEffect(() => {
     if (!native || standalone) return;
@@ -491,7 +458,6 @@ function EditorApp() {
       listen("monitor-ready", () => {
         setMonitorOpen(true);
         void emitTo("monitor", "monitor-project", projectRef.current);
-        void emitTo("monitor", "monitor-clock", { time: timeRef.current, playing: playingRef.current, url: activeMediaUrl.current || undefined });
       }),
       listen("monitor-toggle-play", () => togglePlayRef.current()),
       listen("monitor-closed", () => setMonitorOpen(false)),
@@ -513,28 +479,54 @@ function EditorApp() {
     [recording, setRecording] = useState(false),
     [recordStart, setRecordStart] = useState(0),
     [recordTime, setRecordTime] = useState(0);
+  // Quality and file-name facts are remembered for every project.
+  const [exportPreferences, setExportPreferences] = useState(loadExportPreferences);
+  const exportQuality = exportPreferences.quality, exportSuffix = exportPreferences.suffix;
+  const changeExportPreferences = (change: { quality?: ExportQuality; suffix?: ExportSuffix }) => setExportPreferences(current => {
+    const next = { ...current, ...change };
+    saveExportPreferences(next);
+    return next;
+  });
+  const [exportHistory, setExportHistory] = useState<ExportRecord[]>([]);
+  // Size and time of each listed file; null once it is gone.
+  const [exportFiles, setExportFiles] = useState<Record<string, [number, number] | null>>({});
   const [exportScale, setExportScale] = useState(1),
     [audioOnly, setAudioOnly] = useState(false),
     [exportPath, setExportPath] = useState(""),
+    /** File name (no extension) and custom folder of the next export; remembered per project. */
+    [exportName, setExportName] = useState(""),
+    [exportFolder, setExportFolder] = useState(""),
+    /** Where the next export will be written, versioned by the native side. */
+    [exportTarget, setExportTarget] = useState(""),
+    [exportTargetKey, setExportTargetKey] = useState(0),
     [exporting, setExporting] = useState(false),
     [exportProgress, setExportProgress] = useState(0),
     [exportMessage, setExportMessage] = useState(""),
     [exportDone, setExportDone] = useState(false);
-  const [compositePreview, setCompositePreview] = useState(""),
-    [compositeLoading, setCompositeLoading] = useState(false),
-    [compositeError, setCompositeError] = useState("");
-  const videoRef = useRef<HTMLVideoElement>(null),
-    [previewFrame, setPreviewFrame] = useState(""),
-    fileRef = useRef<HTMLInputElement>(null),
+  /** The project's stored cover, shown in the export dialog. */
+  const [exportCover, setExportCover] = useState("");
+  const fileRef = useRef<HTMLInputElement>(null),
     projectFileRef = useRef<HTMLInputElement>(null),
     timelineRef = useRef<HTMLDivElement>(null),
     projectRef = useRef(project),
     timeRef = useRef(time),
-    playingRef = useRef(false),
-    segmentIndex = useRef(0);
+    playingRef = useRef(false);
   const duration = totalDuration(project),
     currentSegment = project?.segments.find((s) => s.id === selected),
     zoom = project?.zooms.find((z) => z.id === selectedZoom);
+  /** Displays of the screen group under the selected zoom, each with the zoom that shows it alone. */
+  const zoomScreens = useMemo(() => {
+    if (!project || !zoom) return [];
+    try {
+      const segmentId = sceneAt(project, zoom.start + zoom.duration / 2)?.segmentId;
+      const segment = project.segments.find(item => item.id === segmentId);
+      if (!segment) return [];
+      const source = resolveSource(project, segment), layout = segmentLayout(project, segment);
+      return screenTiles(source)
+        .map((tile, index) => ({ tile, index, target: screenZoom(project, cropOf(project), source, layout, tile) }))
+        .sort((a, b) => a.tile.x - b.tile.x || a.tile.y - b.tile.y);
+    } catch { return []; }
+  }, [project, zoom]);
   const report = (e: unknown) => {
     const message = translateMessage(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
     if (standalone === "recorder") setRecorderError(message);
@@ -576,14 +568,7 @@ function EditorApp() {
   const hoverPreview = useTimelineHoverPreview({
     enabled: hoverPreviewEnabled, playing, blocked: showLive || !!modal || !!busy || !!dragCommit.current,
     generation: project, duration, pixelsPerSecond: pps, viewportRef: timelineRef,
-    onPreview: previewHoverFrame,
-    onEnd: restore => {
-      if (activeMediaRequest.current?.signal) {
-        activeMediaRequest.current = null; pendingMedia.current = null; mediaRequest.current++;
-      }
-      if (restore && !playingRef.current && projectRef.current) syncVideo(timeRef.current, false);
-    },
-    onError: error => { hoverPreview.cancel(); if (!(error instanceof DOMException && error.name === "AbortError")) report(error); },
+    // No transport work: the GPU preview draws the hovered time (previewTime) itself.
   });
   const previewTime = hoverPreview.hoverTime ?? time;
   const scrub = useTimelineScrub(timelineRef, extent, pause, target => { if (duration > 0) seek(target); });
@@ -610,7 +595,6 @@ function EditorApp() {
       applyProject(session.project, session.projectPath || "", mediaUrl);
       setDirty(true);
       dirtyRef.current = true;
-      restoredTime.current = session.time;
       setTime(session.time);
       timeRef.current = session.time;
     },
@@ -675,7 +659,7 @@ function EditorApp() {
       if (mainPath) applyProject(await invoke<Project>("open_project", { path: mainPath }), mainPath);
       else {
         editorGeneration.current++;
-        pause(); setProject(null); projectRef.current = null; setProjectPath(""); setUrl(""); activeMediaUrl.current = "";
+        pause(); setProject(null); projectRef.current = null; setProjectPath("");
         setDirty(false); dirtyRef.current = false; setHistory([]); setFuture([]); setTime(0); timeRef.current = 0;
         setPreviewMode("timeline");
         await persistence.clear();
@@ -788,9 +772,9 @@ function EditorApp() {
       error?: string;
     }>("export-progress", (e) => {
       setExportProgress(Math.max(0, Math.min(1, e.payload.progress || 0)));
-      setExportMessage(e.payload.message || t("正在处理视频…"));
+      setExportMessage(e.payload.message ? exportStatus(e.payload.message) : t("正在处理视频…"));
       if (e.payload.error) {
-        report(e.payload.error);
+        report(exportStatus(e.payload.error));
         setExporting(false);
       }
       if (e.payload.done && !e.payload.error) {
@@ -1140,55 +1124,12 @@ function EditorApp() {
     if (project && !playingRef.current) {
       const target = Math.min(timeRef.current, totalDuration(project));
       if (target !== timeRef.current) { timeRef.current = target; setTime(target); }
-      syncVideo(target, false);
     }
   }, [project]);
   function pause() {
-    videoRef.current?.pause();
-    setVideoRunning(false);
+    if (gpuEnabled) void invoke("gpu_preview_pause").catch(() => {});
     setPlaying(false);
     playingRef.current = false;
-    if (pendingMedia.current) pendingMedia.current.play = false;
-  }
-  function sourceUrl(p: Project, segment: Project["segments"][number]) {
-    const source = resolveSource(p, segment);
-    return mediaUrls.current.get(source.sourcePath) || (native ? convertFileSrc(source.sourcePath) : "");
-  }
-  function syncVideo(target: number, autoplay = playingRef.current, signal?: AbortSignal) {
-    const p = projectRef.current;
-    if (!p) return;
-    const loc = locate(p, target);
-    if (!loc) { videoRef.current?.pause(); setUrl(""); activeMediaUrl.current = ""; pendingMedia.current = null; activeMediaRequest.current = null; setPreviewMode("live"); return; }
-    segmentIndex.current = loc.index;
-    const nextUrl = sourceUrl(p, loc.segment);
-    const source = resolveSource(p, loc.segment);
-    mediaRequest.current++;
-    const request: MediaPreviewRequest<Project> = { requestId: mediaRequest.current, project: p, target,
-      sourceId: loc.segment.sourceId ?? null, sourcePath: source.sourcePath, url: nextUrl,
-      source: loc.source, rate: loc.segment.playbackRate, play: autoplay, signal };
-    activeMediaRequest.current = request;
-    pendingMedia.current = request;
-    setVideoRunning(false);
-    if (activeMediaUrl.current !== nextUrl) {
-      videoRef.current?.pause();
-      activeMediaUrl.current = nextUrl;
-      setPreviewFrame("");
-      setUrl(nextUrl);
-    } else if (videoRef.current && videoRef.current.currentSrc === nextUrl && videoRef.current.readyState >= 1) completeMediaLoad();
-  }
-  function completeMediaLoad() {
-    const v = videoRef.current, pending = pendingMedia.current;
-    if (!v || !pending || v.currentSrc !== activeMediaUrl.current) return;
-    pendingMedia.current = null;
-    v.playbackRate = pending.rate;
-    // Every project change re-syncs the video; seeking to the frame it already shows
-    // would still fire seeking/seeked and redecode, so only seek when the time differs.
-    if (Math.abs(v.currentTime - pending.source) > 0.001) v.currentTime = pending.source;
-    const request = mediaRequest.current;
-    if (pending.play && playingRef.current) void v.play().catch(error => {
-      if (request !== mediaRequest.current || !playingRef.current) return;
-      pause(); report(error);
-    });
   }
   function seek(t: number) {
     hoverPreview.cancel({restore:false});
@@ -1198,49 +1139,7 @@ function EditorApp() {
     const target = Math.max(0, Math.min(totalDuration(p), t));
     setTime(target);
     timeRef.current = target;
-    syncVideo(target);
-  }
-  function previewHoverFrame(target: number, signal: AbortSignal): Promise<void> {
-    const p = projectRef.current, video = videoRef.current;
-    const loc = p && locate(p, Math.min(target, Math.max(0, totalDuration(p) - .00001)));
-    if (!p || !video || !loc || signal.aborted) return Promise.resolve();
-    return new Promise((resolve, reject) => {
-      let timeout: ReturnType<typeof setTimeout>;
-      let settled = false;
-      const cleanup = () => {
-        settled = true;
-        clearTimeout(timeout);
-        video.removeEventListener("seeked", check); video.removeEventListener("loadeddata", check);
-        video.removeEventListener("error", failed); signal.removeEventListener("abort", aborted);
-      };
-      const check = () => {
-        if (!settled && video.currentSrc === sourceUrl(p, loc.segment) && video.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - loc.source) < .06) {
-          cleanup(); resolve();
-        }
-      };
-      const fail = () => { if (!settled) { cleanup(); reject(new Error(t("该素材暂时无法悬停预览。"))); } };
-      const failed = () => {
-        if (settled || activeMediaRequest.current?.signal !== signal || video.currentSrc !== activeMediaRequest.current.url) return;
-        clearTimeout(timeout);
-        void previewError().then(recovered => {
-          if (settled || signal.aborted) return;
-          if (!recovered) { fail(); return; }
-          timeout = setTimeout(fail, 5000);
-          check();
-        });
-      };
-      const aborted = () => {
-        if (activeMediaRequest.current?.signal === signal) {
-          activeMediaRequest.current = null; pendingMedia.current = null; mediaRequest.current++;
-        }
-        cleanup(); reject(new DOMException("Preview cancelled", "AbortError"));
-      };
-      timeout = setTimeout(fail, 5000);
-      video.addEventListener("seeked", check); video.addEventListener("loadeddata", check);
-      video.addEventListener("error", failed); signal.addEventListener("abort", aborted, {once:true});
-      syncVideo(Math.min(target, Math.max(0, totalDuration(p) - .00001)), false, signal);
-      check();
-    });
+    if (gpuEnabled && playingRef.current) void invoke("gpu_preview_play", { from: target }).catch(report);
   }
   togglePlayRef.current = () => void togglePlay();
   useEffect(() => {
@@ -1250,61 +1149,25 @@ function EditorApp() {
     const timer = setTimeout(() => void emitTo("monitor", "monitor-project", project), 100);
     return () => clearTimeout(timer);
   }, [monitorOpen, project]);
-  const monitorClockAt = useRef(0);
-  useEffect(() => {
-    if (!monitorOpen) return;
-    // At most ~30 clock messages per second; the latest value always goes out.
-    const payload = { time, playing, url: url || undefined };
-    const send = () => { monitorClockAt.current = performance.now(); void emitTo("monitor", "monitor-clock", payload); };
-    const wait = 33 - (performance.now() - monitorClockAt.current);
-    if (wait <= 0 || !playing) { send(); return; }
-    const timer = setTimeout(send, wait);
-    return () => clearTimeout(timer);
-  }, [monitorOpen, time, playing, url]);
   async function togglePlay() {
     setPreviewMode("timeline");
-    if (!projectRef.current || !videoRef.current) return;
+    if (!projectRef.current || !gpuEnabled) return;
     if (playingRef.current) { pause(); return; }
     playingRef.current = true;
     setPlaying(true);
     seek(timeRef.current >= totalDuration(projectRef.current) - 0.03 ? 0 : timeRef.current);
   }
-  function onVideoTime() {
-    const p = projectRef.current, v = videoRef.current;
-    if (!p || !v || !playingRef.current || pendingMedia.current) return;
-    const idx = segmentIndex.current, s = p.segments[idx];
-    if (!s) return;
-    const offset = p.segments.slice(0, idx).reduce((sum, x) => sum + x.sourceDuration / x.playbackRate, 0);
-    if (v.ended || v.currentTime >= s.sourceStart + s.sourceDuration - 0.025) {
-      if (p.segments[idx + 1]) seek(offset + s.sourceDuration / s.playbackRate);
-      else { setTime(totalDuration(p)); timeRef.current = totalDuration(p); pause(); }
-    } else {
-      const next = Math.min(totalDuration(p), offset + Math.max(0, v.currentTime - s.sourceStart) / s.playbackRate);
-      timeRef.current = next;
-      setTime(next);
-    }
-  }
+  // While the GPU preview plays, its clock moves the playhead.
   useEffect(() => {
-    const v = videoRef.current;
-    if (v) {
-      v.volume = volume;
-      v.muted = muted;
-    }
-  }, [volume, muted]);
-  useEffect(() => {
-    if (!playing) return;
-    let frame = 0, lastSeen = -1;
-    const tick = () => {
-      // The display refreshes at 60-144 Hz while the video presents 30-60 frames;
-      // only a newly presented frame needs a state update (and a render).
-      const v = videoRef.current;
-      const seen = v ? v.currentTime : -1;
-      if (!v || v.ended || seen !== lastSeen) { lastSeen = seen; onVideoTime(); }
-      frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [playing]);
+    if (!gpuEnabled) return;
+    const off = listen<{ time: number; playing: boolean }>("gpu-preview-time", event => {
+      if (!playingRef.current) return;
+      timeRef.current = event.payload.time;
+      setTime(event.payload.time);
+      if (!event.payload.playing) { playingRef.current = false; setPlaying(false); }
+    });
+    return () => { void off.then(f => f()); };
+  }, []);
   function applyProject(p: Project, path = "", mediaUrl?: string) {
     editorGeneration.current++;
     setPreviewMode("timeline");
@@ -1312,25 +1175,20 @@ function EditorApp() {
     setProject(p);
     projectRef.current = p;
     setProjectPath(path || (typeof p.workspaceProjectPath === "string" ? p.workspaceProjectPath : ""));
-    restoredTime.current = null;
     setDirty(false);
     dirtyRef.current = false;
     setHistory([]);
     setFuture([]);
     setTime(0);
     timeRef.current = 0;
-    segmentIndex.current = 0;
     setSelected(p.segments[0]?.id || "");
     setSelectedZoom("");
     if (mediaUrl) mediaUrls.current.set(p.sourcePath, mediaUrl);
-    activeMediaUrl.current = "@reset";
-    setPreviewFrame("");
-    syncVideo(0, false);
     if (!native) void Promise.all(projectSources(p).map(async source => {
       if (mediaUrls.current.has(source.sourcePath)) return;
       const blob = await loadPreviewMedia(source.id);
       if (blob) mediaUrls.current.set(source.sourcePath, URL.createObjectURL(blob));
-    })).then(() => { if (projectRef.current?.id === p.id) syncVideo(timeRef.current, false); }).catch(report);
+    })).then(() => setBrowserMedia(value => value + 1)).catch(report);
   }
   function appendRecording(take: Project, beforeSegmentId?: string): Promise<void> {
     const generation = editorGeneration.current;
@@ -1371,24 +1229,26 @@ function EditorApp() {
   const sources = useMemo(() => project ? projectSources(project) : [], [project]);
   useEffect(() => {
     for (const source of sources) {
-      if (previewRequested.current.has(source.sourcePath)) continue;
+      // A screen group's thumbnails depend on its layout, so a new layout fetches new ones.
+      const requestKey = source.sourcePath + (source.screens?.length ? JSON.stringify(source.screens.map(tile => [tile.x, tile.y, tile.w, tile.h])) : "");
+      if (previewRequested.current.has(requestKey)) continue;
       const mediaUrl = mediaUrls.current.get(source.sourcePath);
       if (!native && !mediaUrl) continue;
-      previewRequested.current.add(source.sourcePath);
-      if (native) void invoke<{ thumbnails: string[]; waveform: number[] }>("get_media_preview", { path: source.sourcePath })
+      previewRequested.current.add(requestKey);
+      if (native) void invoke<{ thumbnails: string[]; waveform: number[] }>("get_media_preview", mediaPreviewArgs(source))
         .then(data => setMediaPreviews(cache => ({ ...cache, [source.sourcePath]: {
           thumbnails: data.thumbnails.map(path => path.startsWith("data:") ? path : convertFileSrc(path)), waveform: data.waveform,
-        }}))).catch(() => previewRequested.current.delete(source.sourcePath));
+        }}))).catch(() => previewRequested.current.delete(requestKey));
       else void generateThumbnails(mediaUrl!, thumbnails => setMediaPreviews(cache => ({ ...cache, [source.sourcePath]: { thumbnails, waveform: [] } })));
     }
-  }, [sources, native, url]);
+  }, [sources, native, browserMedia]);
   async function appendSourceAsset(id: string, beforeSegmentId?: string) {
     const p = projectRef.current;
     if (!p) return;
     const asset = projectSources(p).find(source => source.id === id);
     if (!asset) return;
     const take = newProject(asset.name, asset.sourcePath, asset.duration, asset.width, asset.height);
-    Object.assign(take, { id: asset.id, sources: [asset], fps: asset.fps, camera: asset.camera, audio: asset.audio, pointerEvents: asset.pointerEvents });
+    Object.assign(take, { id: asset.id, sources: [asset], fps: asset.fps, camera: asset.camera, audio: asset.audio, pointerEvents: asset.pointerEvents, screens: asset.screens });
     take.segments[0].sourceId = asset.id;
     await appendRecording(take, beforeSegmentId);
   }
@@ -1423,7 +1283,7 @@ function EditorApp() {
           const loaded = await invoke<Project>("open_project", { path: take.projectPath });
           if (cancelled) { takePreviewAttempted.current.delete(take.projectPath); break; }
           setTakePreviews(cache => ({ ...cache, [take.projectPath]: { project: loaded } }));
-          const preview = await invoke<{thumbnails: string[]}>("get_media_preview", { path: loaded.sourcePath });
+          const preview = await invoke<{thumbnails: string[]}>("get_media_preview", mediaPreviewArgs(loaded));
           if (cancelled) break;
           const first = preview.thumbnails[0];
           setTakePreviews(cache => ({ ...cache, [take.projectPath]: { project: loaded, thumbnail: first ? (first.startsWith("data:") ? first : convertFileSrc(first)) : undefined } }));
@@ -1777,6 +1637,16 @@ function EditorApp() {
     };
     v.onerror = () => report(t("浏览器无法解码这个视频，请使用桌面应用。"));
   }
+  // Development builds only: let test scripts open a project folder by path.
+  if (location.hostname === "localhost") {
+    (window as unknown as { __dogscDev?: object }).__dogscDev = {
+      open: async (path: string) => applyProject(await invoke<Project>("open_project", { path }), path),
+      play: () => togglePlayRef.current(),
+      seek: (value: number) => { pause(); seek(value); },
+      time: () => timeRef.current,
+      playing: () => playingRef.current,
+    };
+  }
   async function openProject() {
     if (!(await mayDiscard())) return;
     try {
@@ -1941,25 +1811,10 @@ function EditorApp() {
       setToast(t("字幕已导出"));
     } catch (error) { report(error); }
   }
-  /** Render the subtitle image sequence at export size and attach it to the project for this export. */
+  /** Make the subtitle track at export size and attach it to the project for this export. */
   async function withSubtitleTrack(p: Project, width: number, height: number): Promise<Project> {
-    const items = (p.subtitles as Subtitle[] | undefined) || [];
-    if (!items.some(item => item.text.trim())) return p;
-    await loadSubtitleFonts(p);
-    const canvas = document.createElement("canvas");
-    canvas.width = width; canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return p;
-    const blank = canvas.toDataURL("image/png");
-    const frames: { duration: number; image: string | null }[] = [];
-    for (const interval of subtitleIntervals(items, totalDuration(p))) {
-      if (!interval.ids.length) { frames.push({ duration: interval.end - interval.start, image: null }); continue; }
-      ctx.clearRect(0, 0, width, height);
-      drawSubtitles(ctx, p, (interval.start + interval.end) / 2, width, height);
-      frames.push({ duration: interval.end - interval.start, image: canvas.toDataURL("image/png") });
-    }
-    const list = await invoke<string>("prepare_subtitle_track", { frames, blank });
-    return { ...p, exportSubtitleTrack: list };
+    const list = await renderSubtitleTrack(p, width, height);
+    return list ? { ...p, exportSubtitleTrack: list } : p;
   }
   /** Track "+" buttons: a default item at the playhead, selected for editing. */
   async function addTrackItem(kind: EffectKind) {
@@ -2246,23 +2101,6 @@ function EditorApp() {
       setBusy("");
     }
   }
-  function previewError(): Promise<boolean> {
-    const request = activeMediaRequest.current;
-    if (!request || !isCurrentPreviewRequest(request, activeMediaRequest.current, projectRef.current)
-      || videoRef.current?.currentSrc !== request.url) return Promise.resolve(false);
-    if (recoveringPreview.current?.request === request) return recoveringPreview.current.promise;
-    if (!native) {
-      if (!request.signal) report(t("视频预览无法加载。请确认素材文件存在且可以解码。"));
-      return Promise.resolve(false);
-    }
-    const promise = recoverMediaPreview.current(request, () => activeMediaRequest.current, () => projectRef.current,
-      proxyUrl => {
-        mediaUrls.current.set(request.sourcePath, proxyUrl);
-        syncVideo(request.target, request.play && playingRef.current, request.signal);
-      }, error => { if (!request.signal) report(t("无法生成预览：{error}", { error: translateMessage(String(error)) })); });
-    recoveringPreview.current = {request, promise};
-    return promise;
-  }
   const ratio = project ? resolveCanvasRatio(project.canvas, project.width, project.height) : 16 / 9;
   previewRatio.current = ratio;
   const format = project ? projectFormat(project) : null;
@@ -2275,74 +2113,46 @@ function EditorApp() {
   );
   const sceneTime = Math.min(previewTime, Math.max(0, duration - 0.00001));
   const scene = evaluate?.(sceneTime) || null;
-  // Tilt-while-moving uses the same three samples as the export rasterizer.
-  const cursorTilt = project?.cursor?.tilt || 0;
-  const cursorRotation = cursorTilt && evaluate && scene?.pointer
-    ? cursorTiltDegrees(scene.pointer, evaluate(Math.max(0, sceneTime - TILT_PROFILE.window))?.pointer, evaluate(Math.max(0, sceneTime - 2 * TILT_PROFILE.window))?.pointer, cursorTilt)
-    : 0;
-  const activeProject = useMemo(() => outputProject && locate(outputProject, previewTime) ? sourceProject(outputProject, locate(outputProject, previewTime)!.segment) : outputProject, [outputProject, scene?.sourceId, scene?.segmentId]);
-  const activeSegment = project?.segments.find(segment => segment.id === scene?.segmentId);
-  const mediaLayout = project && activeSegment ? segmentLayout(project, activeSegment) : null;
-  const scale = scene?.scale || 1;
+  // The GPU draws the subtitles from an image track like the export's, made
+  // at the output ratio, 1080 pixels tall, a moment after subtitles change.
+  // The previous track stays on while the next one is made.
+  const subtitleWidth = Math.round(1080 * ratio / 2) * 2;
+  const subtitleKey = useMemo(() => gpuEnabled && outputProject
+    ? JSON.stringify([outputProject.id, outputProject.subtitles || [], outputProject.subtitleStyle ?? null, totalDuration(outputProject), subtitleWidth])
+    : "", [gpuEnabled, outputProject, subtitleWidth]);
+  const [previewSubtitles, setPreviewSubtitles] = useState<{ projectId: string; list: string } | null>(null);
+  const subtitleProject = useRef(outputProject);
+  subtitleProject.current = outputProject;
+  useEffect(() => {
+    const p = subtitleProject.current;
+    if (!subtitleKey || !p) return;
+    if (!hasSubtitles(p)) { setPreviewSubtitles(null); return; }
+    let active = true;
+    const timer = setTimeout(() => {
+      void renderSubtitleTrack(p, subtitleWidth, 1080, () => active)
+        .then(list => { if (active) setPreviewSubtitles(list ? { projectId: p.id, list } : null); })
+        .catch(error => { if (active) console.error("Subtitle track:", error); });
+    }, 150);
+    return () => { active = false; clearTimeout(timer); };
+  }, [subtitleKey]);
+  const subtitleTrack = previewSubtitles && outputProject?.id === previewSubtitles.projectId && hasSubtitles(outputProject) ? previewSubtitles.list : null;
+  const gpuProject = useMemo(() => outputProject && subtitleTrack ? { ...outputProject, exportSubtitleTrack: subtitleTrack } : outputProject,
+    [outputProject, subtitleTrack]);
+  // The picture comes from the native GPU renderer (the export's), drawn under
+  // the page; the page only keeps the canvas box and the subtitle handles.
+  const [gpuCanvas, setGpuCanvas] = useState<HTMLDivElement | null>(null);
+  const gpuPreview = useGpuPreview({
+    enabled: gpuEnabled,
+    canvas: showLive ? null : gpuCanvas,
+    project: gpuProject,
+    time: previewTime,
+    gain: muted ? 0 : volume,
+  });
   const canvasWidth = Math.min(previewSize.width, previewSize.height * ratio),
-    canvasHeight = canvasWidth / ratio,
-    previewScale = canvasHeight / 1080;
-  const crop = project?.canvas.crop || { x: 0, y: 0, width: 1, height: 1 };
+    canvasHeight = canvasWidth / ratio;
   const canvasBackground = project?.canvas.background.startsWith("image:")
     ? `url("${convertFileSrc(project.canvas.background.slice(6))}") center / cover`
     : project?.canvas.background;
-  // Same rule as export: blur relative to a 1080-pixel short edge, applied to an
-  // enlarged layer so the edges keep image content.
-  const backgroundBlurPx = project?.canvas.background.startsWith("image:")
-    ? Math.max(0, Math.min(96, project.canvas.backgroundBlur || 0)) * Math.min(canvasWidth, canvasHeight) / 1080
-    : 0;
-  const contentFactor = project
-    ? Math.min(
-        (canvasWidth - 2 * project.canvas.padding * previewScale) /
-          (project.width * crop.width),
-        (canvasHeight - 2 * project.canvas.padding * previewScale) /
-          (project.height * crop.height),
-      ) * (project.canvas.scale || 1)
-    : 1;
-  const layout = project
-    ? canvasLayout(project, canvasWidth, canvasHeight)
-    : null;
-  const contentWidth = layout?.width || 0,
-    contentHeight = layout?.height || 0;
-  const videoStyle = {
-    borderRadius: `${(project?.canvas.cornerRadius || 0) * previewScale}px`,
-    boxShadow: [`0 0 0 ${(project?.canvas.borderWidth || 0) * previewScale}px ${project?.canvas.borderColor || "#fff"}`,
-      ...(project?.canvas.shadow ? [`0 ${8 * previewScale}px ${(project.canvas.shadow * 2 / 3) * previewScale}px ${(project.canvas.borderWidth || 0) * previewScale}px #00000059`] : [])].join(", "),
-    transform: "",
-    transformOrigin: "0 0",
-  };
-  if (scene)
-    videoStyle.transform = screenTransform(
-      scene.effects.screen.corners,
-      contentWidth,
-      contentHeight,
-    );
-  const zoomStyle = {
-    transform: `translate(${(0.5 - scale * (scene?.focusX ?? 0.5)) * 100}%, ${(0.5 - scale * (scene?.focusY ?? 0.5)) * 100}%) scale(${scale})`,
-    transformOrigin: "0 0",
-  };
-  useEffect(() => {
-    if (videoRef.current) {
-      videoRef.current.volume = Math.min(1, scene?.effects.systemGain ?? 1);
-      videoRef.current.muted = muted;
-    }
-  }, [scene?.effects.systemGain, muted]);
-  const capturePreview = () => {
-    const v = videoRef.current;
-    if (!v || v.readyState < 2) return;
-    try {
-      const canvas = document.createElement("canvas");
-      canvas.width = 640;
-      canvas.height = (640 * v.videoHeight) / v.videoWidth;
-      canvas.getContext("2d")?.drawImage(v, 0, 0, canvas.width, canvas.height);
-      setPreviewFrame(canvas.toDataURL("image/jpeg", 0.8));
-    } catch {}
-  };
   async function beginExport() {
     if (!project) return;
     try {
@@ -2350,18 +2160,12 @@ function EditorApp() {
         report(t("请在 Windows 桌面应用中导出视频"));
         return;
       }
-      const path =
-        exportPath ||
-        (await save({
-          defaultPath: `${project.name}-${exportFps}fps.${audioOnly ? "m4a" : "mp4"}`,
-          filters: [
-            {
-              name: audioOnly ? t("M4A 音频") : t("MP4 视频"),
-              extensions: [audioOnly ? "m4a" : "mp4"],
-            },
-          ],
-        }));
-      if (!path) return;
+      // Resolved now, so an export finished meanwhile still gets the next version.
+      const path = await invoke<string>("export_target", {
+        directory: exportFolder, projectDirectory: exportProjectFolder,
+        name: exportBaseName(new Date()), extension: audioOnly ? "m4a" : "mp4",
+      });
+      rememberExport({});
       setExportPath(path);
       setExportProgress(0);
       setExportMessage(t("正在准备编码器…"));
@@ -2372,16 +2176,25 @@ function EditorApp() {
       const exported = audioOnly ? rendered : await withSubtitleTrack(rendered, width, height);
       await invoke("export_project", {
         project: exported,
-        options: { outputPath: path, width, height, fps: exportFps, audioOnly },
+        options: { outputPath: path, width, height, fps: exportFps, audioOnly, quality: exportQuality },
       });
+      addExportRecord({ path, at: Date.now(), project: project.name, audioOnly, width, height, fps: exportFps, quality: exportQuality, duration });
       setExportProgress(1);
       setExporting(false);
       setExportDone(true);
       setExportMessage(t("导出完成"));
+      setExportTargetKey(key => key + 1);
+      // The finished video's frame at the playhead becomes the project cover.
+      if (!audioOnly && exportPackage) {
+        void invoke<string>("save_project_cover", { package: exportPackage, video: path, time: timeRef.current })
+          .then(cover => setExportCover(`${convertFileSrc(cover)}?v=${Date.now()}`))
+          .catch(() => {});
+      }
     } catch (e) {
+      const message = exportStatus(e instanceof Error ? e.message : String(e));
       setExporting(false);
-      report(e);
-      setExportMessage(String(e));
+      report(message);
+      setExportMessage(message);
     }
   }
   async function cancelExport() {
@@ -2762,36 +2575,54 @@ function EditorApp() {
     pause();
     seek(item.start + Math.min(item.transition || 0, item.duration / 2));
   }
+  /** The file name (no extension) with the chosen facts. */
+  const exportBaseName = (date: Date) => exportFileName(exportName || project?.name || "", exportSuffix, {
+    width: exportDimensions.width, height: exportDimensions.height, fps: exportFps,
+    qualityLabel: exportQuality === "compact" ? t("小体积") : t("高画质"), audioOnly, date,
+  });
+  // Changes once a minute when the date is part of the name.
+  const exportBaseNow = modal === "export" && project ? exportBaseName(new Date()) : "";
+  useEffect(() => {
+    if (modal !== "export") return;
+    const records = loadExportHistory();
+    setExportHistory(records);
+    if (!native || !records.length) return;
+    let active = true;
+    invoke<([number, number] | null)[]>("export_files_info", { paths: records.map(r => r.path) })
+      .then(infos => { if (active) setExportFiles(Object.fromEntries(records.map((r, i) => [r.path, infos[i] ?? null]))); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [modal, exportTargetKey]);
+  const exportProjectFolder = projectFolder(projectDirectory, projectPath);
+  useEffect(() => {
+    if (modal !== "export" || !project) return;
+    const memory = loadExportMemory(project.id);
+    setExportName(memory.name || project.name);
+    setExportFolder(memory.folder || "");
+    setExportDone(false);
+  }, [modal, project?.id]);
   useEffect(() => {
     if (modal !== "export" || !project || !native) return;
     let active = true;
-    setCompositePreview("");
-    setCompositeError("");
-    setCompositeLoading(true);
-    const width = Math.max(2, Math.round(Math.min(640, 360 * ratio) / 2) * 2),
-      height = Math.max(2, Math.round(width / ratio / 2) * 2);
-    invoke<string>("render_project_preview", {
-      project: withoutDisabledTracks(project),
-      time: Math.min(
-        timeRef.current,
-        Math.max(0, totalDuration(project) - 0.001),
-      ),
-      width,
-      height,
-    })
-      .then((path) => {
-        if (active) setCompositePreview(convertFileSrc(path));
-      })
-      .catch((e) => {
-        if (active) setCompositeError(String(e));
-      })
-      .finally(() => {
-        if (active) setCompositeLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [modal, project]);
+    const timer = setTimeout(() => {
+      invoke<string>("export_target", { directory: exportFolder, projectDirectory: exportProjectFolder, name: exportBaseNow, extension: audioOnly ? "m4a" : "mp4" })
+        .then(path => { if (active) setExportTarget(path); })
+        .catch(() => { if (active) setExportTarget(""); });
+    }, 200);
+    return () => { active = false; clearTimeout(timer); };
+  }, [modal, native, exportBaseNow, exportFolder, exportProjectFolder, audioOnly, exportTargetKey, project?.name]);
+  const rememberExport = (memory: { name?: string; folder?: string }) => {
+    if (project) saveExportMemory(project.id, project.name, { name: exportName, folder: exportFolder, ...memory });
+  };
+  const exportPackage = projectPath || (typeof project?.workspaceProjectPath === "string" ? project.workspaceProjectPath : "");
+  useEffect(() => {
+    if (modal !== "export" || !native || !exportPackage) { setExportCover(""); return; }
+    let active = true;
+    invoke<string | null>("project_cover_image", { package: exportPackage })
+      .then(path => { if (active) setExportCover(path ? `${convertFileSrc(path)}?v=${Date.now()}` : ""); })
+      .catch(() => { if (active) setExportCover(""); });
+    return () => { active = false; };
+  }, [modal, native, exportPackage]);
   const ticks = useMemo(
     () => rulerTicks(extent, pps),
     [extent, pps],
@@ -2808,7 +2639,6 @@ function EditorApp() {
   const openExport = () => {
     if (!project) return;
     pause();
-    capturePreview();
     setExportDone(false);
     setModal("export");
   };
@@ -2883,7 +2713,7 @@ function EditorApp() {
       { id: "live", label: t("实时监看"), checked: showLive, onSelect: () => { pause(); setPreviewMode("live"); } },
       { id: "timeline-preview", label: t("时间轴预览"), checked: !showLive, disabled: duration <= 0, onSelect: () => setPreviewMode("timeline") },
       { id: "fullscreen", label: t("全屏预览"), shortcut: "Ctrl+F", checked: viewerFullscreen, onSelect: toggleViewerFullscreen },
-      { id: "monitor", label: t("监视器模式"), shortcut: "Ctrl+U", checked: !!monitorRect || monitorOpen, onSelect: toggleMonitor },
+      { id: "monitor", label: t("监视器模式"), shortcut: "Ctrl+U", checked: monitorOpen, disabled: !gpuEnabled, onSelect: toggleMonitor },
       { type: "separator", id: "view-2" },
       { type: "submenu", id: "theme", label: t("外观"), items: ([["system", t("跟随系统")], ["light", t("浅色")], ["dark", t("深色")]] as const).map(([value, label]) => ({ id: value, label: t(label), checked: theme === value, onSelect: () => setTheme(value) })) },
       { type: "submenu", id: "language", label: t("语言"), items: ([["system", t("跟随系统")], ["zh", t("简体中文")], ["en", "English"]] as const).map(([value, label]) => ({ id: value, label, checked: languagePref === value, onSelect: () => changeLanguage(value) })) },
@@ -2925,119 +2755,21 @@ function EditorApp() {
     ...(updateState.result?.status === "available" ? [{ id: "update", tone: "warning" as const, content: <button type="button" className="status-link" onClick={() => openSettings("about")}>{t("新版本 {version}", { version: updateState.result.release.version })}</button> }] : []),
     { id: "version", tone: "muted", content: `${APP_EDITION} ${APP_VERSION}` },
   ];
-  const mainVideoHandlers = {
-    onLoadedMetadata: () => {
-      if (restoredTime.current != null) { seek(restoredTime.current); restoredTime.current = null; }
-      else completeMediaLoad();
-    },
-    onEnded: onVideoTime,
-    onPlaying: () => setVideoRunning(playingRef.current && !pendingMedia.current),
-    onWaiting: () => setVideoRunning(false),
-    onSeeking: () => setVideoRunning(false),
-    onSeeked: () => { setVideoRunning(playingRef.current && !pendingMedia.current && !videoRef.current?.paused); },
-    onError: previewError,
-  };
-  // The composite is rendered by the viewer and, as a muted copy, by the floating monitor.
-  const renderComposite = (mirror: boolean) => !project || !url ? null : (
-                <div
-                  className="canvas-fit"
-                  style={{
-                    aspectRatio: ratio,
-                    width: canvasWidth,
-                    height: canvasHeight,
-                  }}
-                >
-                  <div
-                    className="video-canvas"
-                    style={{ background: backgroundBlurPx > 0 ? undefined : canvasBackground }}
-                  >
-                  {backgroundBlurPx > 0 && <div className="canvas-background-media" aria-hidden="true"
-                    style={{ inset: -Math.ceil(backgroundBlurPx * 3), background: canvasBackground, filter: `blur(${backgroundBlurPx.toFixed(2)}px)` }} />}
-                    <div
-                      className="video-clip"
-                      style={{
-                        ...videoStyle,
-                        width: contentWidth,
-                        height: contentHeight,
-                        left: layout?.left,
-                        top: layout?.top,
-                        opacity: scene?.effects.screen.opacity ?? 1,
-                        border: 0,
-                      }}
-                    >
-                      <div className="screen-content" style={zoomStyle}>
-                        <div
-                          className="source-frame"
-                          style={{
-                            width: contentWidth / crop.width,
-                            height: contentHeight / crop.height,
-                            left: (-crop.x * contentWidth) / crop.width,
-                            top: (-crop.y * contentHeight) / crop.height,
-                          }}
-                        >
-                          <video
-                            ref={mirror ? mirrorVideoRef : videoRef}
-                            src={url}
-                            muted={mirror || undefined}
-                            style={mediaLayout ? {left:`${mediaLayout.left / project.width * 100}%`,top:`${mediaLayout.top / project.height * 100}%`,width:`${mediaLayout.width / project.width * 100}%`,height:`${mediaLayout.height / project.height * 100}%`} : undefined}
-                            preload="auto"
-                            playsInline
-                            {...(mirror ? {} : mainVideoHandlers)}
-                          />
-                          <SourceEffects
-                            project={activeProject || project}
-                            scene={scene}
-                            sourceVideo={mirror ? mirrorVideoRef : videoRef}
-                            sourceScale={contentFactor}
-                            cursorRotation={cursorRotation}
-                          />
-                        </div>
-                        <FocusOverlay
-                          scene={scene}
-                          width={contentWidth}
-                          height={contentHeight}
-                        />
-                      </div>
-                      {project.canvas.frameStyle &&
-                        project.canvas.frameStyle !== "none" && (
-                          <div
-                            className={`window-frame ${project.canvas.frameStyle}`}
-                            style={{
-                              fontSize: 14 * previewScale,
-                              height: project.canvas.frameStyle.startsWith(
-                                "device",
-                              )
-                                ? undefined
-                                : 24 * previewScale,
-                            }}
-                          >
-                            <i />
-                            <i />
-                            <i />
-                            <span>{project.name}</span>
-                          </div>
-                        )}
-                    </div>
-                    <CanvasLayers
-                      project={activeProject || project}
-                      scene={scene}
-                      playing={playing && videoRunning}
-                      onError={report}
-                      silent={mirror}
-                    />
-                    <SubtitleLayer project={outputProject || project} time={time} width={canvasWidth} height={canvasHeight}
-                      interactive={!mirror && !playing} selectedId={selectedEffectId} editingId={mirror ? null : editingSubtitle}
-                      onSelect={id => { setSelectionDomain("effects"); setSelectedEffects([{ kind: "subtitles", id }]); setSelectedEffectId(id); setPanel("subtitle"); }}
-                      onEdit={setEditingSubtitle} onChange={changeSubtitle} />
-                  </div>
-                </div>
-  );
-
   return (
     <div
       className={`app ${standalone ? "standalone" : ""} ${standalone === "memo" ? "memo-window" : ""} ${standalone === "recorder" ? "recorder-window" : ""}`}
       style={{ "--memo-opacity": memoOpacity, "--timeline-height": timelineHeight ? `${timelineHeight}px` : undefined } as React.CSSProperties}
     >
+      {gpuMissing !== null && (
+        <div className="gpu-required" role="alertdialog" aria-modal="true">
+          <div className="gpu-required-card">
+            <h2>{t("DogSC 需要 NVIDIA 显卡")}</h2>
+            <p>{t("没有检测到 NVIDIA 显卡（当前显卡：{adapter}）。DogSC 的预览、播放与导出都在 NVIDIA 显卡上完成（硬件解码、合成与 NVENC 编码），没有 NVIDIA 显卡无法使用。", { adapter: gpuMissing })}</p>
+            <p className="gpu-required-hint">{t("如果这台电脑装有 NVIDIA 显卡，请安装或更新 NVIDIA 驱动后重新打开 DogSC；笔记本请在 Windows 图形设置中让 DogSC 使用高性能显卡。")}</p>
+            <button type="button" className="button primary" onClick={() => void getCurrentWindow().destroy()}>{t("退出 DogSC")}</button>
+          </div>
+        </div>
+      )}
       <input
         ref={fileRef}
         type="file"
@@ -3197,18 +2929,30 @@ function EditorApp() {
             </div>
             <div className={`preview-stage ${libraryDrop.previewActive ? "library-drop-active" : ""} ${viewerFullscreen ? "is-fullscreen" : ""}`} ref={previewStageRef} {...libraryDrop.previewHandlers}
               onDoubleClick={event => { if (viewerFullscreen && event.target === event.currentTarget) toggleViewerFullscreen(); }}>
-              <ViewerChrome monitor={null} fullscreen={viewerFullscreen} playing={playing} time={time} duration={duration}
+              <ViewerChrome monitorOpen={monitorOpen} fullscreen={viewerFullscreen} playing={playing} time={time} duration={duration}
                 onTogglePlay={() => void togglePlay()} onSeek={value => { pause(); seek(value); }}
-                onToggleFullscreen={toggleViewerFullscreen} onToggleMonitor={toggleMonitor} onMonitorChange={setMonitorRect} />
-              {showStats && <PlaybackStats video={videoRef} playing={playing} expectedFps={project?.fps || 30} onClose={() => setShowStats(false)} />}
+                onToggleFullscreen={toggleViewerFullscreen} onToggleMonitor={toggleMonitor} />
+              {showStats && <PlaybackStats stats={gpuPreview.stats} playing={playing} expectedFps={project?.fps || 30} onClose={() => setShowStats(false)} />}
               {libraryDrop.previewActive && <div className="preview-drop-hint">{t("松开加入时间轴 · 自动适应项目")}</div>}
               <LiveMonitor native={native} config={capture.config} visible={!standalone && showLive && pageVisible}
                 sourceName={captureTargetLabel(capture.config, capture.sources)}
                 sources={capture.sources} locked={recording}
                 onSourceChange={id => { void capture.update({ ...capture.config, sourceId: id, sourceKind: "display", region: undefined }).catch(report); }}
                 onSelect={() => { void openRecorder(); }} />
-              {project && url ? (
-                renderComposite(false)
+              {project ? (
+                // The GPU frames show through this box; the page only adds the subtitle handles.
+                <div className="canvas-fit" style={{ aspectRatio: ratio, width: canvasWidth, height: canvasHeight }}>
+                  <div className={`video-canvas ${gpuPreview.active ? "gpu-active" : ""}`} ref={setGpuCanvas}
+                    style={{ background: gpuPreview.active ? undefined : canvasBackground }}>
+                    {!gpuEnabled
+                      ? <div className="preview-notice">{t("预览需要 DogSC 桌面版与 NVIDIA 显卡")}</div>
+                      : gpuPreview.error && <div className="preview-notice is-error" role="alert">{t("GPU 预览出错：{error}", { error: translateMessage(gpuPreview.error) })}</div>}
+                    <SubtitleLayer project={outputProject || project} time={time} width={canvasWidth} height={canvasHeight}
+                      drawText={!gpuEnabled} interactive={!playing} selectedId={selectedEffectId} editingId={editingSubtitle}
+                      onSelect={id => { setSelectionDomain("effects"); setSelectedEffects([{ kind: "subtitles", id }]); setSelectedEffectId(id); setPanel("subtitle"); }}
+                      onEdit={setEditingSubtitle} onChange={changeSubtitle} />
+                  </div>
+                </div>
               ) : (
                 <div className="empty-preview">
                   <div className="empty-landscape">
@@ -3217,12 +2961,8 @@ function EditorApp() {
                       <Monitor size={37} />
                     </div>
                   </div>
-                  <h1>{project ? t("素材未连接") : t("每一次演示，都值得更精彩")}</h1>
-                  <p>
-                    {project
-                      ? t("请在桌面应用中打开此项目，以读取原始视频素材。")
-                      : t("录下灵感，用细腻的运镜讲好每个细节。")}
-                  </p>
+                  <h1>{t("每一次演示，都值得更精彩")}</h1>
+                  <p>{t("录下灵感，用细腻的运镜讲好每个细节。")}</p>
                   <div>
                     <button className="button record-button" onClick={openRecorder}>
                       <span className="record-dot" aria-hidden />
@@ -3312,51 +3052,36 @@ function EditorApp() {
                     <div className="property-label">
                       {t("缩放焦点")}<span>{t("拖动以定位")}</span>
                     </div>
-                    <div
-                      className="focus-picker"
-                      onPointerDown={(e) => {
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                        const r = e.currentTarget.getBoundingClientRect();
-                        zoomEdit(
-                          "x",
-                          Math.max(
-                            0,
-                            Math.min(1, (e.clientX - r.left) / r.width),
-                          ),
-                        );
-                        zoomEdit(
-                          "y",
-                          Math.max(
-                            0,
-                            Math.min(1, (e.clientY - r.top) / r.height),
-                          ),
-                        );
-                      }}
-                      onPointerMove={(e) => {
-                        if (!e.buttons) return;
-                        const r = e.currentTarget.getBoundingClientRect();
+                    <FocusPicker label={t("缩放焦点")} value={{ x: zoom.x, y: zoom.y }}
+                      onChange={point => {
                         edit((p) => {
                           const z = p.zooms.find((x) => x.id === selectedZoom);
-                          if (z) {
-                            z.x = Math.max(
-                              0,
-                              Math.min(1, (e.clientX - r.left) / r.width),
-                            );
-                            z.y = Math.max(
-                              0,
-                              Math.min(1, (e.clientY - r.top) / r.height),
-                            );
-                          }
+                          if (z) Object.assign(z, point);
                         });
-                      }}
-                    >
-                      <span
-                        style={{
-                          left: `${zoom.x * 100}%`,
-                          top: `${zoom.y * 100}%`,
-                        }}
-                      />
-                    </div>
+                        previewZoomTarget();
+                      }}>
+                      {zoomScreens.length > 1 && (
+                        <div className="focus-screen-targets" role="group" aria-label={t("对准屏幕")}>
+                          {zoomScreens.map(({ tile, index, target }, position) => {
+                            const active = Math.abs(zoom.x - target.x) < 1e-3 && Math.abs(zoom.y - target.y) < 1e-3 && Math.abs(zoom.scale - target.scale) < 1e-3;
+                            const name = zoomScreens.length === 2 ? t(position === 0 ? "左屏" : "右屏") : tile.name || t("屏幕 {n}", { n: index + 1 });
+                            return (
+                              <button key={index} type="button" className={`button ${active ? "selected" : ""}`} aria-pressed={active}
+                                title={t("把焦点放到 {name} 中心，放大到刚好铺满", { name })}
+                                onClick={() => {
+                                  edit((p) => {
+                                    const z = p.zooms.find((x) => x.id === selectedZoom);
+                                    if (z) Object.assign(z, target);
+                                  });
+                                  previewZoomTarget();
+                                }}>
+                                {t("对准{name}", { name })}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </FocusPicker>
                     <Range
                       label={t("目标放大倍数")}
                       min={1}
@@ -3589,7 +3314,7 @@ function EditorApp() {
                 icon={playing ? Pause : Play}
                 label={playing ? t("暂停 Space") : t("播放 Space")}
                 className="play-button"
-                disabled={!url}
+                disabled={duration <= 0 || !gpuEnabled}
                 onClick={togglePlay}
               />
               <IconButton
@@ -3966,15 +3691,6 @@ function EditorApp() {
           const index = project.segments.findIndex(s => s.id === selected);
           if (index >= 0) seek(project.segments.slice(0,index).reduce((sum,s)=>sum+s.sourceDuration/s.playbackRate,0));
         }} />}
-      {!standalone && native && !!project?.music?.length && (
-        <MusicPlayer clips={outputProject?.music || []} time={time} playing={playing && videoRunning} resolve={convertFileSrc} />
-      )}
-      {monitorRect && !standalone && !hubOpen && (
-        <MonitorWindow rect={monitorRect} contentWidth={canvasWidth} contentHeight={canvasHeight}
-          onRectChange={setMonitorRect} onTogglePlay={() => void togglePlay()}>
-          {renderComposite(true) || <div className="monitor-empty">{t("暂无可播放的画面")}</div>}
-        </MonitorWindow>
-      )}
       {hubOpen && !standalone && <ProjectHub native={native} projects={hubProjects} loading={hubLoading}
         currentId={workspace.state.current?.id} defaultDirectory={workspace.state.defaultDirectory}
         onClose={project || workspace.state.current ? () => setHubOpen(false) : undefined}
@@ -4026,51 +3742,61 @@ function EditorApp() {
           <div className="export-body">
             <div className="export-options">
               <label className="export-label">{t("文件名")}</label>
-              <div className="export-filename">
-                <span>
-                  {project.name}-{exportFps}fps
-                </span>
+              <label className="export-filename">
+                <input value={exportName} disabled={exporting} spellCheck={false}
+                  aria-label={t("文件名")} placeholder={project.name}
+                  onChange={event => setExportName(event.target.value)}
+                  onBlur={() => rememberExport({})}
+                  onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} />
                 <span>.{audioOnly ? "m4a" : "mp4"}</span>
+              </label>
+              <div className="export-suffix" role="group" aria-label={t("文件名后缀")}>
+                <span>{t("文件名后缀")}</span>
+                {SUFFIX_PARTS.map(part => (
+                  <button key={part} type="button" aria-pressed={!!exportSuffix[part]} className={exportSuffix[part] ? "selected" : ""}
+                    disabled={exporting || (audioOnly && part !== "date")}
+                    onClick={() => changeExportPreferences({ suffix: { ...exportSuffix, [part]: !exportSuffix[part] } })}>
+                    {{ resolution: t("分辨率"), fps: t("帧率"), quality: t("画质"), date: t("日期时间") }[part]}
+                  </button>
+                ))}
               </div>
+              {exportTarget && fileNameOf(exportTarget) !== `${exportBaseNow.trim()}.${audioOnly ? "m4a" : "mp4"}` ? (
+                <p className="export-version-note">{t("同名文件已存在，将保存为 {name}", { name: fileNameOf(exportTarget) })}</p>
+              ) : exportTarget && fileNameOf(exportTarget) !== `${(exportName || project.name).trim()}.${audioOnly ? "m4a" : "mp4"}` && (
+                <p className="export-version-note">{t("将保存为 {name}", { name: fileNameOf(exportTarget) })}</p>
+              )}
               <button
                 className="export-destination"
+                title={t("选择保存文件夹")}
                 onClick={async () => {
                   if (!native) return;
-                  const p = await save({
-                    defaultPath: `${project.name}.${audioOnly ? "m4a" : "mp4"}`,
-                    filters: [
-                      {
-                        name: audioOnly ? t("音频") : t("视频"),
-                        extensions: [audioOnly ? "m4a" : "mp4"],
-                      },
-                    ],
-                  });
-                  if (p) setExportPath(p);
+                  const folder = await open({ directory: true, defaultPath: exportTarget ? parentFolder(exportTarget) : undefined });
+                  if (typeof folder === "string" && folder) { setExportFolder(folder); rememberExport({ folder }); }
                 }}
                 disabled={exporting}
               >
                 <Folder size={17} />
-                <span>{exportPath || t("选择保存位置")}</span>
+                <span>{exportTarget ? parentFolder(exportTarget) : exportFolderLabel(exportFolder, exportProjectFolder)}</span>
                 <ChevronDown size={15} />
               </button>
+              {exportFolder && (
+                <button className="text-button export-folder-reset" disabled={exporting}
+                  onClick={() => { setExportFolder(""); rememberExport({ folder: "" }); }}>
+                  {t("改回项目的“{folder}”文件夹", { folder: OUTPUT_FOLDER })}
+                </button>
+              )}
               <h3>{t("导出内容")}</h3>
               <div className="export-choices">
                 <button
                   className={!audioOnly ? "selected" : ""}
-                  onClick={() => {
-                    setAudioOnly(false);
-                    setExportPath("");
-                  }}
+                  onClick={() => setAudioOnly(false)}
                   disabled={exporting}
                 >
                   {t("视频成片")} {!audioOnly && <Check size={15} />}
                 </button>
                 <button
                   className={audioOnly ? "selected" : ""}
-                  onClick={() => {
-                    setAudioOnly(true);
-                    setExportPath("");
-                  }}
+                  onClick={() => setAudioOnly(true)}
                   disabled={exporting}
                 >
                   {t("仅音频")} {audioOnly && <Check size={15} />}
@@ -4090,45 +3816,32 @@ function EditorApp() {
                   </button>
                 ))}
               </div>
+              <h3>{t("画质")}</h3>
+              <div className="export-choices quality">
+                {([["balanced", t("画面均衡"), t("高码率，适合存档与再剪辑")], ["compact", t("体积优先"), t("约一半大小，适合分享")]] as const).map(([quality, label, hint]) => (
+                  <button key={quality} className={exportQuality === quality ? "selected" : ""} disabled={audioOnly || exporting}
+                    onClick={() => changeExportPreferences({ quality })}>
+                    <span>{label} {exportQuality === quality && <Check size={13} />}</span>
+                    <small>{hint}</small>
+                  </button>
+                ))}
+              </div>
               <p className="fine-print">{t("分辨率与帧率跟随项目格式，可在右侧画面栏修改。")}</p>
             </div>
             <div className="export-preview">
               <label className="export-label">
-                {native ? t("当前画面") : t("素材画面 · 浏览器预览")}
+                {native ? t("项目封面") : t("素材画面 · 浏览器预览")}
               </label>
               <div
                 className="export-still"
                 style={{ aspectRatio: ratio, background: "var(--soft)" }}
               >
-                {native ? (
-                  compositeLoading ? (
-                    <div className="composite-status">
-                      <LoaderCircle size={22} className="spin" />
-                      <span>{t("正在合成当前画面…")}</span>
-                    </div>
-                  ) : compositeError ? (
-                    <div className="composite-status">
-                      <CircleHelp size={20} />
-                      <span>{t("预览合成失败")}</span>
-                      <small>{compositeError}</small>
-                    </div>
-                  ) : (
-                    compositePreview && (
-                      <img
-                        src={compositePreview}
-                        alt={t("使用实际导出渲染器合成的当前画面")}
-                        style={{ borderRadius: 0, boxShadow: "none" }}
-                      />
-                    )
-                  )
+                {exportCover ? (
+                  <img src={exportCover} alt={t("项目封面")} style={{ borderRadius: 0, boxShadow: "none" }} />
                 ) : (
-                  previewFrame && (
-                    <img
-                      src={previewFrame}
-                      alt={t("原始素材静帧")}
-                      style={{ borderRadius: 0, boxShadow: "none" }}
-                    />
-                  )
+                  <div className="composite-status">
+                    <span>{t("导出后，成片中播放头所在的画面会存为项目封面。")}</span>
+                  </div>
                 )}
               </div>
               <dl>
@@ -4166,10 +3879,43 @@ function EditorApp() {
                 <div className="export-success">
                   <Check size={19} />
                   {t("导出完成")}<p>{exportPath}</p>
+                  <button className="text-button" onClick={() => void invoke("open_export_file", { path: exportPath }).catch(report)}><Play size={13} /> {t("播放")}</button>
+                  <button className="text-button" onClick={() => void invoke("reveal_path", { path: exportPath }).catch(report)}><FolderOpen size={13} /> {t("在文件夹中显示")}</button>
                 </div>
               )}
             </div>
           </div>
+          {exportHistory.length > 0 && (
+            <section className="export-history">
+              <h3>{t("导出记录")} <small>{t("单击用默认播放器播放 · 右键在文件夹中显示")}</small></h3>
+              <ul>
+                {exportHistory.map(record => {
+                  const file = exportFiles[record.path];
+                  const gone = file === null;
+                  const facts = [
+                    file ? formatSize(file[0]) : "",
+                    record.audioOnly ? t("仅音频") : record.width ? `${record.width}×${record.height}` : "",
+                    record.audioOnly ? "" : record.quality === "compact" ? t("体积优先") : t("画面均衡"),
+                    new Date(record.at).toLocaleString(),
+                  ].filter(Boolean).join(" · ");
+                  return (
+                    <li key={record.path} className={gone ? "gone" : ""}>
+                      <button type="button" disabled={gone || !native}
+                        title={gone ? t("文件已移动或删除") : record.path}
+                        onClick={() => void invoke("open_export_file", { path: record.path }).catch(report)}
+                        onContextMenu={event => { event.preventDefault(); if (!gone) void invoke("reveal_path", { path: record.path }).catch(report); }}>
+                        {record.audioOnly ? <Volume2 size={15} /> : <FileVideo size={15} />}
+                        <span className="name">{fileNameOf(record.path)}</span>
+                        <span className="facts">{gone ? t("文件已移动或删除") : facts}</span>
+                      </button>
+                      <button type="button" className="forget" aria-label={t("从记录中移除")} title={t("从记录中移除")}
+                        onClick={() => setExportHistory(removeExportRecord(record.path))}><X size={13} /></button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
           <footer>
             <span className="fine-print">
               {exporting

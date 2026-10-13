@@ -180,6 +180,8 @@ export function promote(project: Project): Project {
       if (marker.sourceId == null) marker.sourceId = source.id;
     });
   }
+  // The screen group now lives on its source; the project plane becomes the output format.
+  delete next.screens;
   next.version = 2;
   return next;
 }

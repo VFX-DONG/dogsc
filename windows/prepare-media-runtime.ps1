@@ -20,7 +20,15 @@ if (Test-Path -LiteralPath $manifestPath) {
         if (-not (Test-Path -LiteralPath $file) -or -not $manifest.$name) { $valid = $false; break }
         if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $manifest.$name) { $valid = $false; break }
     }
-    if ($valid -and (Test-Path -LiteralPath (Join-Path $runtime 'FFmpeg-LICENSE.txt'))) {
+    # Shared builds run only with their exact libraries next to the executables.
+    if ($manifest.libraries) {
+        foreach ($library in $manifest.libraries.PSObject.Properties) {
+            $file = Join-Path $runtime $library.Name
+            if (-not (Test-Path -LiteralPath $file) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $library.Value) { $valid = $false; break }
+        }
+    }
+    $headers = Join-Path $CacheDirectory 'include/libavcodec/avcodec.h'
+    if ($valid -and (Test-Path -LiteralPath (Join-Path $runtime 'FFmpeg-LICENSE.txt')) -and (Test-Path -LiteralPath $headers)) {
         & (Join-Path $PSScriptRoot 'test-media-runtime.ps1') -RuntimeDirectory $runtime
         Write-BundleConfig
         Write-Host "Using verified $($config.profile) $($config.version)."
@@ -52,7 +60,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Media runtime extraction failed.' }
 $distribution = Join-Path $stage $config.directory
 $bin = Join-Path $distribution 'bin'
 & (Join-Path $PSScriptRoot 'test-media-runtime.ps1') -RuntimeDirectory $bin
-if (-not (Test-Path -LiteralPath (Join-Path $distribution 'LICENSE'))) { throw 'Media runtime license is missing.' }
+# Gyan ships LICENSE, BtbN ships LICENSE.txt.
+$license = @('LICENSE', 'LICENSE.txt') | ForEach-Object { Join-Path $distribution $_ } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $license) { throw 'Media runtime license is missing.' }
 
 # Keep the previous local runtime for diagnosis/rollback; do not recursively delete it.
 if (Test-Path -LiteralPath $runtime) {
@@ -67,8 +77,21 @@ if (Test-Path -LiteralPath $runtime) {
 }
 New-Item -ItemType Directory -Path $runtime -Force | Out-Null
 foreach ($name in @('ffmpeg.exe', 'ffprobe.exe')) { Copy-Item -LiteralPath (Join-Path $bin $name) -Destination $runtime }
-Copy-Item -LiteralPath (Join-Path $distribution 'LICENSE') -Destination (Join-Path $runtime 'FFmpeg-LICENSE.txt')
-Copy-Item -LiteralPath (Join-Path $distribution 'README.txt') -Destination $runtime
+$libraries = [ordered]@{}
+foreach ($library in Get-ChildItem -LiteralPath $bin -Filter '*.dll') {
+    Copy-Item -LiteralPath $library.FullName -Destination $runtime
+    $libraries[$library.Name] = (Get-FileHash -LiteralPath (Join-Path $runtime $library.Name) -Algorithm SHA256).Hash
+}
+& (Join-Path $PSScriptRoot 'test-media-runtime.ps1') -RuntimeDirectory $runtime
+Copy-Item -LiteralPath $license -Destination (Join-Path $runtime 'FFmpeg-LICENSE.txt')
+# The GPU exporter (crates/dogsc-gpu) compiles against the headers of this exact build.
+$headers = Join-Path $distribution 'include'
+if (Test-Path -LiteralPath $headers) {
+    $include = Join-Path $CacheDirectory 'include'
+    if (Test-Path -LiteralPath $include) { Remove-Item -LiteralPath $include -Recurse -Force }
+    Copy-Item -LiteralPath $headers -Destination $include -Recurse
+}
+if (Test-Path -LiteralPath (Join-Path $distribution 'README.txt')) { Copy-Item -LiteralPath (Join-Path $distribution 'README.txt') -Destination $runtime }
 $version = (& (Join-Path $runtime 'ffmpeg.exe') -version | Select-Object -First 1)
 $manifest = [ordered]@{
     profile = $config.profile
@@ -77,9 +100,10 @@ $manifest = [ordered]@{
     archiveSha256 = $config.sha256
     ffmpeg = (Get-FileHash -LiteralPath (Join-Path $runtime 'ffmpeg.exe') -Algorithm SHA256).Hash
     ffprobe = (Get-FileHash -LiteralPath (Join-Path $runtime 'ffprobe.exe') -Algorithm SHA256).Hash
+    libraries = $libraries
     upstream = $config.upstream
     source = $config.source
-    note = 'Pinned upstream Essentials build, not a custom DogSC FFmpeg compilation. Local acceptance build; public distribution requires corresponding source and third-party notices for this exact build.'
+    note = 'Pinned upstream build (see media-runtime.json), not a custom DogSC FFmpeg compilation. Public distribution requires corresponding source and third-party notices for this exact build.'
 }
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath -Encoding utf8
 Write-BundleConfig

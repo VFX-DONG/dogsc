@@ -34,22 +34,11 @@ fn exports_music_track_and_subtitle_sequence() {
     ffmpeg(&engine, &["-f", "lavfi", "-i", "color=c=black:size=320x180:rate=30", "-t", "3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-an"], &source);
     let song = dir.join("song.m4a");
     ffmpeg(&engine, &["-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000", "-t", "5", "-c:a", "aac"], &song);
-    // Subtitle frames: transparent, then a white block for 1s..2s, then transparent.
-    let blank = dir.join("blank.png");
-    ffmpeg(&engine, &["-f", "lavfi", "-i", "color=c=black@0.0:size=320x180,format=rgba", "-frames:v", "1"], &blank);
+    // Subtitles: a white block over the whole picture from 1 s to 2 s.
     let white = dir.join("white.png");
-    ffmpeg(&engine, &["-f", "lavfi", "-i", "color=c=white:size=320x180,format=rgba", "-frames:v", "1"], &white);
-    let list = dir.join("subtitles.ffconcat");
-    let path = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
-    std::fs::write(
-        &list,
-        format!(
-            "ffconcat version 1.0\nfile '{b}'\nduration 1\nfile '{w}'\nduration 1\nfile '{b}'\nduration 1\nfile '{b}'\n",
-            b = path(&blank),
-            w = path(&white)
-        ),
-    )
-    .unwrap();
+    ffmpeg(&engine, &["-f", "lavfi", "-i", "color=c=white:size=32x18,format=rgba", "-frames:v", "1"], &white);
+    let list = dir.join("subtitles.json");
+    std::fs::write(&list, serde_json::json!({ "entries": [{ "start": 1.0, "end": 2.0, "image": white.to_string_lossy(), "rect": [0.0, 0.0, 1.0, 1.0] }] }).to_string()).unwrap();
     let info = engine.probe(&source).unwrap();
     assert!(!info.has_audio);
     let mut project = Project::new("music", source.to_string_lossy(), info.duration, info.width, info.height, info.fps);
@@ -60,7 +49,7 @@ fn exports_music_track_and_subtitle_sequence() {
     );
     project.extra.insert("exportSubtitleTrack".into(), serde_json::json!(list.to_string_lossy()));
     let output = dir.join("out.mp4");
-    let options = ExportOptions { output_path: output.to_string_lossy().into_owned(), width: 320, height: 180, fps: 30, audio_only: false };
+    let options = ExportOptions { output_path: output.to_string_lossy().into_owned(), width: 320, height: 180, fps: 30, audio_only: false , quality: Default::default()};
     engine.export_project(&project, &options, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
     let exported = engine.probe(&output).unwrap();
     assert!(exported.has_audio, "music adds an audio track to a silent video");

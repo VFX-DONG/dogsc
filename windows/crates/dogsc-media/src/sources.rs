@@ -667,6 +667,7 @@ mod tests {
                 source_kind: "window".into(),
                 region: None,
                 fps: 10,
+                screens: vec![],
             })
             .unwrap();
         engine.stop_monitor().unwrap();

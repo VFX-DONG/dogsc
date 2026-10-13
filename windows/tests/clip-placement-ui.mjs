@@ -46,6 +46,7 @@ globalThis.__placementHooks = {
   },
 };
 const icons = [
+  "RotateCcw",
   "BookmarkPlus",
   "Trash2",
   "Copy",

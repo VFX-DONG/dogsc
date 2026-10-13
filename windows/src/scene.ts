@@ -129,7 +129,7 @@ interface CanvasExtensions {
   borderColor?: string;
   frameStyle?: string;
 }
-const cropOf = (project: Project) => ({
+export const cropOf = (project: Project) => ({
   x: 0,
   y: 0,
   width: 1,

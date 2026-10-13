@@ -6,8 +6,10 @@ import { t } from "./i18n";
 /**
  * Subtitles over the composite, drawn by the same renderer as the export.
  * The selected subtitle can be dragged to move it and double-clicked to type.
+ * Without `drawText` (the GPU preview draws the subtitles) only the handles
+ * and the editor are shown.
  */
-export default function SubtitleLayer({ project, time, width, height, selectedId, editingId, interactive, onSelect, onEdit, onChange }: {
+export default function SubtitleLayer({ project, time, width, height, selectedId, editingId, interactive, drawText = true, onSelect, onEdit, onChange }: {
   project: Project;
   time: number;
   width: number;
@@ -15,6 +17,7 @@ export default function SubtitleLayer({ project, time, width, height, selectedId
   selectedId?: string;
   editingId?: string | null;
   interactive: boolean;
+  drawText?: boolean;
   onSelect: (id: string) => void;
   onEdit: (id: string | null) => void;
   onChange: (id: string, patch: { text?: string; x?: number; y?: number }, commit: boolean) => void;
@@ -50,14 +53,14 @@ export default function SubtitleLayer({ project, time, width, height, selectedId
       element.width = bitmapWidth;
       element.height = bitmapHeight;
     }
-    if (!subtitles.length && !drawn.current) return;
+    if ((!drawText || !subtitles.length) && !drawn.current) return;
     const ctx = element.getContext("2d");
     if (!ctx) return;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
-    drawSubtitles(ctx, project, time, width, height, editing?.id);
-    drawn.current = subtitles.length > 0;
-  }, [project, time, width, height, editing?.id, fontsReady, subtitles.length]);
+    if (drawText) drawSubtitles(ctx, project, time, width, height, editing?.id);
+    drawn.current = drawText && subtitles.length > 0;
+  }, [project, time, width, height, editing?.id, fontsReady, subtitles.length, drawText]);
   // The selected subtitle's box, for dragging and editing.
   let box: { left: number; top: number; width: number; height: number } | null = null;
   const style = selected ? subtitleStyle(project, selected) : null;

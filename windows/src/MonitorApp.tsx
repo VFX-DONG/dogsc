@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { emitTo, listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import type { Project } from "./model";
 import { resolveCanvasRatio } from "./canvasRatio";
-import PreviewComposite from "./PreviewComposite";
 import { t } from "./i18n";
 import "./monitor.css";
 
-export interface MonitorClock { time: number; playing: boolean; url?: string }
 const CLICK_SLOP = 4;
 
 /**
@@ -18,19 +17,28 @@ const CLICK_SLOP = 4;
  */
 export default function MonitorApp() {
   const [project, setProject] = useState<Project | null>(null);
-  const [clock, setClock] = useState<MonitorClock>({ time: 0, playing: false });
-  const [size, setSize] = useState({ width: window.innerWidth, height: window.innerHeight });
   const [fullscreen, setFullscreen] = useState(false);
   const [hint, setHint] = useState(true);
   const press = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
   const ratio = project ? resolveCanvasRatio(project.canvas, project.width, project.height) : 16 / 9;
   const ratioRef = useRef(ratio);
   ratioRef.current = ratio;
+  // The editor's GPU preview draws this window's picture: the very frame the
+  // viewer shows.
+  const [gpu, setGpu] = useState(false);
+  useEffect(() => {
+    const physical = () => ({ width: Math.round(window.innerWidth * devicePixelRatio), height: Math.round(window.innerHeight * devicePixelRatio) });
+    let attached = false;
+    invoke("gpu_preview_monitor", physical()).then(() => { attached = true; setGpu(true); }).catch(() => setGpu(false));
+    const resized = () => { if (attached) void invoke("gpu_preview_monitor_size", physical()).catch(() => {}); };
+    window.addEventListener("resize", resized);
+    return () => window.removeEventListener("resize", resized);
+  }, []);
+  useEffect(() => { document.documentElement.classList.toggle("gpu-monitor", gpu); }, [gpu]);
   useEffect(() => {
     document.documentElement.classList.add("monitor-view");
     const subscriptions = [
       listen<Project | null>("monitor-project", event => setProject(event.payload)),
-      listen<MonitorClock>("monitor-clock", event => setClock(event.payload)),
     ];
     void Promise.all(subscriptions).then(() => emitTo("main", "monitor-ready", {}));
     const timer = setTimeout(() => setHint(false), 3500);
@@ -44,7 +52,6 @@ export default function MonitorApp() {
     const settle = async () => {
       const full = await win.isFullscreen();
       setFullscreen(full);
-      setSize({ width: window.innerWidth, height: window.innerHeight });
       if (full) return;
       const w = window.innerWidth, h = window.innerHeight, wanted = Math.round(w / ratioRef.current);
       if (Math.abs(wanted - h) > 2) await win.setSize(new LogicalSize(w, wanted));
@@ -97,9 +104,8 @@ export default function MonitorApp() {
         if (p && !p.dragged) void emitTo("main", "monitor-toggle-play", {});
       }}
       onDoubleClick={() => void toggleFullscreen()}>
-      {project && project.segments.length
-        ? <PreviewComposite project={project} time={clock.time} playing={clock.playing} mediaUrl={clock.url} width={size.width} height={size.height} />
-        : <p className="monitor-waiting">{project ? t("暂无可播放的画面") : t("正在连接编辑器…")}</p>}
+      {gpu && project?.segments.length ? null
+        : <p className="monitor-waiting">{!project ? t("正在连接编辑器…") : project.segments.length ? t("正在连接 GPU 预览…") : t("暂无可播放的画面")}</p>}
       <button type="button" className="monitor-close" aria-label={t("关闭监视器 Ctrl+U")} title={t("关闭监视器 Ctrl+U")}
         onPointerDown={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
         onClick={event => { event.stopPropagation(); void closeMonitor(); }}>×</button>

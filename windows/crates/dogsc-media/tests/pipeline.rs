@@ -72,7 +72,7 @@ fn renders_real_edited_timeline_and_preserves_output_on_cancel() {
         width: 640,
         height: 360,
         fps: 30,
-        audio_only: false,
+        audio_only: false, quality: Default::default(),
     };
     engine
         .export_project(&project, &options, Arc::new(AtomicBool::new(false)), |_| {})

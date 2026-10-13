@@ -11,6 +11,8 @@ export interface CaptureSettings {
   microphone: string | null;
   camera: string | null;
   region?: { x: number; y: number; width: number; height: number };
+  /** Extra displays recorded together with `sourceId` (screen group). */
+  screens?: string[];
 }
 export const emptyCapture: CaptureSettings = {
   sourceId: "", sourceKind: "display", fps: 30, systemAudio: true,
@@ -34,7 +36,11 @@ export function launchCapture(stored: CaptureSettings, sources: CaptureSource[])
   if (stored.sourceKind === "window" && !sources.some(source => source.id === stored.sourceId))
     return { ...stored, sourceId: displays[0].id, sourceKind: "display", region: undefined };
   if (stored.sourceKind === "display" && !display(stored.sourceId))
-    return { ...stored, sourceId: displays[0].id, region: undefined };
+    return { ...stored, sourceId: displays[0].id, region: undefined, screens: undefined };
+  // Unplugged displays leave the screen group.
+  const screens = stored.screens?.filter(id => id !== stored.sourceId && display(id));
+  if (stored.screens?.length && (stored.sourceKind !== "display" || screens!.length !== stored.screens.length))
+    return { ...stored, screens: stored.sourceKind === "display" && screens!.length ? screens : undefined };
   return null;
 }
 

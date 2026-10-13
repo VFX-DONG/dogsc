@@ -4,6 +4,14 @@ pub mod cursor;
 #[cfg(windows)]
 mod dpi;
 mod effects;
+#[cfg(windows)]
+pub mod compositor;
+#[cfg(windows)]
+pub mod audio_stream;
+#[cfg(windows)]
+pub mod audio_out;
+#[cfg(windows)]
+mod gpu_export;
 mod export;
 #[cfg(test)]
 mod export_acceptance;
@@ -15,13 +23,13 @@ mod pipe;
 mod pointer;
 mod recovery;
 mod sources;
-pub use monitor::{MonitorOptions, MonitorStatus};
+pub use monitor::{MonitorGroup, MonitorOptions, MonitorStatus, MonitorTile};
 pub use recovery::RecoverableRecording;
 #[cfg(windows)]
 mod loopback;
 
 pub use capture::{RecordingOptions, RecordingStatus, Region};
-pub use export::{ExportOptions, ExportProgress};
+pub use export::{ExportOptions, ExportProgress, ExportQuality};
 use serde::{Deserialize, Serialize};
 pub use sources::{CaptureSource, Device};
 use std::{
@@ -45,6 +53,10 @@ pub struct MediaInfo {
     pub audio_codec: Option<String>,
     pub camera_path: Option<String>,
     pub microphone_path: Option<String>,
+    /// Screen-group recordings: the displays recorded together; `width` and
+    /// `height` are then the composed size.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<dogsc_core::ScreenTile>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -66,6 +78,8 @@ pub struct MediaEngine {
     pub(crate) recording: Option<capture::RecordingSession>,
     pub(crate) monitor: Option<monitor::MonitorSession>,
     pub(crate) encoder: Option<String>,
+    /// Why faster encoders were passed over (e.g. an NVENC driver too old).
+    pub(crate) encoder_notes: Vec<String>,
     pub(crate) release_monitor_after_recording: bool,
 }
 impl Default for MediaEngine {
@@ -76,42 +90,29 @@ impl Default for MediaEngine {
         )
     }
 }
-impl MediaEngine {
-    /// Render a PNG using exactly the same filter graph and scene data as export.
-    pub fn render_project_frame(
-        &self,
-        project: &dogsc_core::Project,
-        time: f64,
-        output: &Path,
-        width: u32,
-        height: u32,
-    ) -> Result<()> {
-        self.render_project_frame_cancellable(project, time, output, width, height, Arc::new(AtomicBool::new(false)))
+/// "ffmpeg version n8.1.3-…", "ffmpeg version 9.0.2-essentials…" → 8 / 9;
+/// development builds ("N-12345-g…") are newer than any release.
+pub(crate) fn ffmpeg_major_of(version: &str) -> u32 {
+    let Some(token) = version.split_whitespace().skip_while(|w| *w != "version").nth(1) else {
+        return 0;
+    };
+    if token.starts_with("N-") {
+        return 99;
     }
-    /// Same as `render_project_frame`; setting `cancel` stops the render (cursor
-    /// and focus video generation included) when a newer request supersedes it.
-    pub fn render_project_frame_cancellable(
-        &self,
-        project: &dogsc_core::Project,
-        time: f64,
-        output: &Path,
-        width: u32,
-        height: u32,
-        cancel: Arc<AtomicBool>,
-    ) -> Result<()> {
+    token.trim_start_matches('n').split(|c: char| !c.is_ascii_digit()).next().and_then(|d| d.parse().ok()).unwrap_or(0)
+}
+impl MediaEngine {
+    /// One frame at output `time`, drawn by the export's GPU compositor, as a PNG.
+    #[cfg(windows)]
+    pub fn render_project_frame(&self, project: &dogsc_core::Project, time: f64, output: &Path, width: u32, height: u32) -> Result<()> {
         if !time.is_finite() || time < 0.0 {
             return Err("Invalid preview time".into());
         }
-        let fps = project.fps.round().clamp(1.0, 120.0) as u32;
-        let time = time.min((project.output_duration() - 1.0 / fps as f64).max(0.0));
-        let options = ExportOptions {
-            output_path: output.to_string_lossy().into_owned(),
-            width,
-            height,
-            fps,
-            audio_only: false,
-        };
-        export::render(self, project, &options, cancel, |_| {}, Some(time)).map(|_| ())
+        gpu_export::frame_png(self, project, time, output, width, height)
+    }
+    /// Why hardware encoders tried before the chosen one were rejected.
+    pub fn encoder_notes(&self) -> &[String] {
+        &self.encoder_notes
     }
     /// The encoder a previous probe (recording or export) found working here, if any.
     pub fn cached_encoder(&self) -> Option<String> {
@@ -125,63 +126,6 @@ impl MediaEngine {
     pub fn probe_encoder(&mut self) -> String {
         self.recording_encoder()
     }
-    /// Encoder used by export: the verified hardware encoder, otherwise libx264.
-    pub(crate) fn export_encoder(&self) -> String {
-        self.encoder.clone().unwrap_or_else(|| "libx264".into())
-    }
-    /// A seekable H.264/AAC preview; project source media stays untouched.
-    pub fn playback_proxy(&self, source: &Path, output: &Path) -> Result<()> {
-        if output.exists() {
-            return Err("Preview proxy destination already exists".into());
-        }
-        self.probe(source)?;
-        prepare_parent(output)?;
-        let staging = output.with_extension(format!("{}.proxy.mp4", std::process::id()));
-        if staging.exists() {
-            return Err("Preview proxy is already being created".into());
-        }
-        let result = run_checked(
-            command(&self.ffmpeg)
-                .args(["-hide_banner", "-loglevel", "error", "-n", "-i"])
-                .arg(source)
-                .args([
-                    "-map",
-                    "0:v:0",
-                    "-map",
-                    "0:a:0?",
-                    "-vf",
-                    "scale=w='min(1920,iw)':h=-2,pad=ceil(iw/2)*2:ceil(ih/2)*2",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "veryfast",
-                    "-crf",
-                    "22",
-                    // One keyframe per second keeps scrubbing the proxy snappy.
-                    "-force_key_frames",
-                    "expr:gte(t,n_forced*1)",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "128k",
-                    "-movflags",
-                    "+faststart",
-                ])
-                .arg(&staging),
-        );
-        if let Err(error) = result {
-            let _ = fs::remove_file(&staging);
-            return Err(error);
-        }
-        self.probe(&staging)?;
-        if output.exists() {
-            let _ = fs::remove_file(&staging);
-            return Err("Preview proxy destination was created concurrently".into());
-        }
-        publish_file(&staging, output, false)
-    }
     pub fn new(ffmpeg: impl Into<PathBuf>, ffprobe: impl Into<PathBuf>) -> Self {
         Self {
             ffmpeg: ffmpeg.into(),
@@ -189,8 +133,25 @@ impl MediaEngine {
             recording: None,
             monitor: None,
             encoder: None,
+            encoder_notes: Vec::new(),
             release_monitor_after_recording: false,
         }
+    }
+    /// Major version of this engine's FFmpeg (99 for development builds, 0 if
+    /// unknown), read once per executable.
+    pub fn ffmpeg_major(&self) -> u32 {
+        static VERSIONS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, u32>>> = std::sync::OnceLock::new();
+        let versions = VERSIONS.get_or_init(Default::default);
+        if let Some(major) = versions.lock().unwrap().get(&self.ffmpeg) {
+            return *major;
+        }
+        let output = command(&self.ffmpeg).arg("-version").output().ok();
+        let major = output
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .map(|text| ffmpeg_major_of(&text))
+            .unwrap_or(0);
+        versions.lock().unwrap().insert(self.ffmpeg.clone(), major);
+        major
     }
     pub fn capabilities(&self) -> Capabilities {
         let ffmpeg = command(&self.ffmpeg)
@@ -278,7 +239,51 @@ impl MediaEngine {
             microphone_path: microphone
                 .exists()
                 .then(|| microphone.to_string_lossy().into_owned()),
+            screens: vec![],
         })
+    }
+    /// A thumbnail of a screen group: every display at `time`, laid out as in
+    /// the composed picture of `group` size, `width` pixels wide.
+    pub fn group_thumbnail(
+        &self,
+        primary: impl AsRef<Path>,
+        tiles: &[dogsc_core::ScreenTile],
+        group: (u32, u32),
+        time: f64,
+        output: impl AsRef<Path>,
+        width: u32,
+    ) -> Result<String> {
+        if !time.is_finite() || time < 0.0 || tiles.len() < 2 {
+            return Err("Invalid screen group thumbnail".into());
+        }
+        let output = output.as_ref();
+        prepare_parent(output)?;
+        let width = width.clamp(32, 2048);
+        let k = width as f64 / group.0.max(1) as f64;
+        let height = (((group.1 as f64 * k).round() as u32).max(2) + 1) & !1;
+        let mut cmd = command(&self.ffmpeg);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
+        for (i, tile) in tiles.iter().enumerate() {
+            cmd.args(["-ss", &time.to_string(), "-i"]);
+            if i == 0 {
+                cmd.arg(primary.as_ref());
+            } else {
+                cmd.arg(&tile.source_path);
+            }
+        }
+        let mut graph = vec![format!("color=c=black:s={width}x{height}:d=1[c0]")];
+        for (i, tile) in tiles.iter().enumerate() {
+            let x = (tile.x * k).round() as i64;
+            let y = (tile.y * k).round() as i64;
+            let w = (((tile.x + tile.w) * k).round() as i64 - x).max(2);
+            let h = (((tile.y + tile.h) * k).round() as i64 - y).max(2);
+            graph.push(format!("[{i}:v]scale={w}:{h},setsar=1[t{i}]"));
+            graph.push(format!("[c{i}][t{i}]overlay=x={x}:y={y}:eof_action=pass[c{}]", i + 1));
+        }
+        cmd.args(["-filter_complex", &graph.join(";"), "-map", &format!("[c{}]", tiles.len()), "-frames:v", "1", "-update", "1"])
+            .arg(output);
+        run_checked(&mut cmd)?;
+        Ok(output.to_string_lossy().into_owned())
     }
     pub fn thumbnail(
         &self,
@@ -374,6 +379,18 @@ impl MediaEngine {
         Ok(())
     }
 }
+/// Write straight RGBA pixels as a PNG (quick compression).
+#[cfg(windows)]
+pub fn save_png(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<()> {
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(rgba).map_err(|e| e.to_string())
+}
+
 pub(crate) fn command(program: &Path) -> Command {
     let mut c = Command::new(program);
     #[cfg(windows)]

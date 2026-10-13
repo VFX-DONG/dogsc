@@ -1,6 +1,8 @@
 mod capture_frame;
 mod capture_settings;
 mod commands;
+mod export_target;
+mod gpu_preview;
 mod media_import;
 mod media_properties;
 mod project_manager;
@@ -45,6 +47,7 @@ pub fn run() {
                     .unwrap_or_else(|| PathBuf::from("ffprobe"))
             };
             app.manage(Arc::new(AppState::new(ffmpeg, ffprobe)));
+            app.manage(gpu_preview::GpuPreview::default());
             use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
             let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyM);
             let registered = app.global_shortcut().register(shortcut).is_ok();
@@ -54,6 +57,17 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            gpu_preview::gpu_status,
+            gpu_preview::gpu_preview_start,
+            gpu_preview::gpu_preview_project,
+            gpu_preview::gpu_preview_place,
+            gpu_preview::gpu_preview_time,
+            gpu_preview::gpu_preview_play,
+            gpu_preview::gpu_preview_pause,
+            gpu_preview::gpu_preview_gain,
+            gpu_preview::gpu_preview_monitor,
+            gpu_preview::gpu_preview_monitor_size,
+            gpu_preview::gpu_preview_stop,
             get_capabilities,
             import_video,
             open_project,
@@ -80,8 +94,14 @@ pub fn run() {
             discard_recoverable_recordings,
             list_system_fonts,
             project_cover,
+            project_cover_image,
+            save_project_cover,
             toggle_monitor_window,
             prepare_subtitle_track,
+            open_export_file,
+            export_files_info,
+            store_subtitle_image,
+            subtitle_images_present,
             write_srt_file,
             read_srt_file,
             autosave_project,
@@ -105,9 +125,8 @@ pub fn run() {
             add_recording_marker,
             get_media_preview,
             get_media_properties,
-            prepare_video_preview,
-            render_project_preview,
             export_project,
+            export_target,
             cancel_export,
             load_preferences,
             save_preferences,

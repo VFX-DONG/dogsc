@@ -582,3 +582,8 @@
 
 /* While recording the whole bar carries the record red, so it stands out on any desktop. */
 .recorder-shell.is-recording .recorder-bar { border-color: #e5484d; box-shadow: 0 0 0 1px #e5484d66, 0 3px 8px #00000059; }
+.recorder-screen-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}

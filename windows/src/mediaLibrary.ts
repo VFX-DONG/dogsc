@@ -18,6 +18,7 @@ export function addLibraryVideo(project: Project | null, take: Project): Project
     clipless.sources = [{
       id, name: take.name, sourcePath: take.sourcePath, duration: take.duration, width: take.width, height: take.height,
       fps: take.fps, camera: take.camera, audio: take.audio, pointerEvents: take.pointerEvents,
+      ...(take.screens?.length ? { screens: take.screens } : {}),
     } as NonNullable<Project["sources"]>[number]];
   }
   if (!project) {

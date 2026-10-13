@@ -168,6 +168,12 @@ fn snapped_settings(settings: &CaptureSettings, target: &CaptureSource) -> Captu
     next.source_id = target.id.clone();
     next.source_kind = target.kind.clone();
     next.region = None;
+    // Only whole displays form a screen group, and never with themselves.
+    if target.kind == "display" {
+        next.screens.retain(|id| id != &target.id);
+    } else {
+        next.screens.clear();
+    }
     next
 }
 
@@ -1030,6 +1036,7 @@ mod tests {
             microphone: None,
             camera: None,
             region: None,
+            screens: vec![],
         }
     }
     #[test]

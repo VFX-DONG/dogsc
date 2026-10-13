@@ -12,6 +12,9 @@ pub struct CaptureSettings {
     pub microphone: Option<String>,
     pub camera: Option<String>,
     pub region: Option<Region>,
+    /// Extra displays recorded together with `source_id` (screen group).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<String>,
 }
 impl CaptureSettings {
     pub fn validate(&self) -> Result<()> {
@@ -37,6 +40,12 @@ impl CaptureSettings {
         {
             return Err("录制区域过小。".into());
         }
+        if !self.screens.is_empty() && self.source_kind != "display" {
+            return Err("多屏录制只能选择整块显示器。".into());
+        }
+        if self.screens.iter().any(|id| id == &self.source_id) || self.screens.len() > 3 {
+            return Err("多屏录制的显示器选择无效。".into());
+        }
         Ok(())
     }
     pub fn recording_options(&self, output_path: String) -> RecordingOptions {
@@ -49,6 +58,7 @@ impl CaptureSettings {
             microphone: self.microphone.clone(),
             camera: self.camera.clone(),
             region: self.region.clone(),
+            screens: self.screens.clone(),
         }
     }
 }
@@ -62,6 +72,7 @@ impl From<&RecordingOptions> for CaptureSettings {
             microphone: options.microphone.clone(),
             camera: options.camera.clone(),
             region: options.region.clone(),
+            screens: options.screens.clone(),
         }
     }
 }
@@ -78,6 +89,7 @@ mod tests {
             microphone: Some("Mic".into()),
             camera: Some("Camera".into()),
             region: None,
+            screens: vec![],
         };
         let options = settings.recording_options("output.mp4".into());
         assert_eq!(options.microphone, settings.microphone);

@@ -415,6 +415,45 @@ await check(
   },
 );
 await check(
+  "other displays can be recorded together and never include the main display",
+  async () => {
+    const sources = [
+      ...base.sources,
+      { id: "left", name: "4K", kind: "display", width: 3840, height: 2160 },
+      { id: "app", name: "App", kind: "window", width: 800, height: 600 },
+    ];
+    const host = mount({ sources });
+    host.open();
+    host.hover("display");
+    const toggles = () => host.nodes.filter((node) => node.props.role === "menuitemcheckbox");
+    assert.equal(toggles().length, 1, "only the other display is offered");
+    assert.ok(text(toggles()[0]).includes("4K"));
+    toggles()[0].props.onClick();
+    await settle();
+    host.render();
+    assert.deepEqual(host.changes.at(-1).screens, ["left"]);
+    assert.equal(toggles()[0].props["aria-checked"], true);
+    // Making the extra display the main one drops it from the group.
+    host.nodes
+      .filter((node) => node.props.role === "menuitemradio")
+      .find((node) => text(node).includes("4K"))
+      .props.onClick();
+    await settle();
+    assert.equal(host.changes.at(-1).sourceId, "left");
+    assert.equal(host.changes.at(-1).screens, undefined);
+    host.dispose();
+    // Windows and regions never carry a screen group.
+    const windowed = mount({ sources, config: { ...base.config, screens: ["left"] } });
+    windowed.open();
+    windowed.hover("window");
+    windowed.nodes.find((node) => node.props.role === "menuitemradio").props.onClick();
+    await settle();
+    assert.equal(windowed.changes.at(-1).sourceKind, "window");
+    assert.equal(windowed.changes.at(-1).screens, undefined);
+    windowed.dispose();
+  },
+);
+await check(
   "paused settings handlers cannot apply a change even when called directly",
   async () => {
     const host = mount({ recording: true, paused: true });

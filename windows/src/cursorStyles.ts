@@ -113,8 +113,3 @@ export function cursorTiltDegrees(now: { x: number; y: number } | null | undefin
   const degrees = -profile.maxDegrees * (0.35 + 0.65 * s) * response * torque;
   return Object.is(degrees, -0) ? 0 : degrees;
 }
-
-/** Sprite box side in output pixels for a cursor size stored at 1080-pixel height. */
-export function cursorBoxSize(size: number, projectHeight: number) {
-  return size * projectHeight / 1080;
-}

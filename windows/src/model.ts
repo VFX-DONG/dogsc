@@ -43,6 +43,8 @@ export interface SourceAsset {
   pointerEvents: NonNullable<Project["pointerEvents"]>;
   camera: CameraStyle;
   audio: AudioStyle;
+  /** Displays recorded together (screen group); absent for one screen. */
+  screens?: import("./screenGroup").ScreenTile[];
   [key: string]: unknown;
 }
 export interface Project {
@@ -56,6 +58,8 @@ export interface Project {
   fps: number;
   segments: Segment[];
   sources?: SourceAsset[];
+  /** Displays recorded together with this media (screen group). */
+  screens?: import("./screenGroup").ScreenTile[];
   canvas: {
     aspectRatio: string;
     customAspectRatio?: { width: number; height: number };
