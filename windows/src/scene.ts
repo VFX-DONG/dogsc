@@ -1,7 +1,24 @@
 // Shared equations with dogsc-core/effects.rs and timeline.rs. Changes to either
 // evaluator must pass tests/scene-parity.mjs against the Rust fixture generator.
-import { defaults, type Project, type Segment } from "./model";
+import { defaults, totalDuration, type Project, type Segment } from "./model";
 import { resolveSource, sourcePoint } from "./projectSources";
+import {
+  activeZoom,
+  focusProgress,
+  mix,
+  mixAngle,
+  motionOf,
+  sampleTrack,
+  sortedTimings,
+  viewportWindow,
+  type Timing,
+} from "./motion";
+import { ZoomTrack } from "./autoZoom";
+import { cursorSprite } from "./pointer";
+import { decorationInsets, frameKind, screenDecoration } from "./frame";
+import { cameraGeometry } from "./camera";
+import { animatesStickers, introOf, openingSample } from "./intro";
+import { redactionProgress, stickersAt, type StickerBackdrop, type StickerScene } from "./stickers";
 
 export interface PointerSample {
   x: number;
@@ -23,34 +40,32 @@ export interface ScreenScene {
 export interface CameraScene {
   sourcePath: string;
   sourceTime: number;
-  x: number;
-  y: number;
-  size: number;
-  opacity: number;
-  shape: string;
-  roundness: number;
-  mirrored: boolean;
-}
-export interface StickerScene {
-  id: string;
-  sourcePath: string;
+  /** Its rectangle on a 1920 × 1080 canvas, as fractions of it. */
   x: number;
   y: number;
   width: number;
-  rotation: number;
+  height: number;
+  /** Corner radius and border there, pixels. */
+  radius: number;
+  border: number;
   opacity: number;
-  scale: number;
-  layer: number;
+  mirrored: boolean;
+  /** The visible part of the camera picture (fractions of it). */
+  content: number[];
 }
+export type { StickerScene, StickerBackdrop } from "./stickers";
 export interface RedactionScene {
   id: string;
   x: number;
   y: number;
   width: number;
   height: number;
+  /** Source pixels. */
   blurRadius: number;
   amount: number;
   style: string;
+  cornerRadius: number;
+  dimming: number;
 }
 export interface FocusScene {
   shape: string;
@@ -87,16 +102,22 @@ interface CameraMotion {
   opacity: number;
   shape: string;
 }
+/** The cursor of a frame: its hotspot on the project plane, its sprite
+ * (null: hidden), lean (degrees, clockwise) and click effect progress. */
+export interface CursorScene {
+  x: number;
+  y: number;
+  sprite: string | null;
+  rotation: number;
+  click: number | null;
+}
 export interface EffectsScene {
   camera: CameraScene | null;
   screen: ScreenScene;
   stickers: StickerScene[];
+  stickerBackdrop: StickerBackdrop;
   redactions: RedactionScene[];
-  cursorOpacity: number;
-  cursorSize: number;
-  clickRadius: number;
-  clickOpacity: number;
-  clickColor: string;
+  cursor: CursorScene | null;
   systemGain: number;
   microphoneGain: number;
   focus: FocusScene | null;
@@ -118,8 +139,6 @@ export interface FrameScene {
 type PointerEvent = NonNullable<Project["pointerEvents"]>[number];
 const clamp = (v: number, min: number, max: number) =>
   Math.max(min, Math.min(max, v));
-const cameraRoundness = (shape: string, r: number) =>
-  shape === "circle" ? 0.5 : shape === "square" ? 0 : clamp(r, 0, 0.5);
 interface CanvasExtensions {
   crop?: { x: number; y: number; width: number; height: number };
   positionX?: number;
@@ -143,8 +162,9 @@ export function canvasLayout(
 ) {
   const c = project.canvas as Project["canvas"] & CanvasExtensions,
     crop = cropOf(project),
-    logical = outputHeight / 1080,
-    padding = c.padding * logical,
+    // Authored against a 1080-pixel short side (macOS styleScale).
+    logical = Math.max(Math.min(outputWidth, outputHeight), 1) / 1080,
+    padding = clamp(c.padding * logical, 0, Math.min(outputWidth, outputHeight) * 0.42),
     aspect = (project.width * crop.width) / (project.height * crop.height),
     width =
       Math.min(
@@ -164,7 +184,7 @@ export function canvasLayout(
     padding,
     cornerRadius: c.cornerRadius * logical,
     shadow: c.shadow * logical,
-    borderWidth: (c.borderWidth ?? 0) * logical,
+    borderWidth: Math.min(c.borderWidth ?? 0, 60) * logical,
     borderColor: c.borderColor ?? "#FFFFFF",
     frameStyle: c.frameStyle ?? "none",
   };
@@ -213,164 +233,205 @@ export function motionAmount(
 export function focusAt(
   project: Project,
   time: number,
-  pointer: PointerSample | null,
+  pointer: Pick<PointerSample, "x" | "y"> | null,
+  zooms: ZoomTrack = new ZoomTrack(project),
 ): FocusScene | null {
-  const motions = (project.screenMotions || []) as (NonNullable<
-      Project["screenMotions"]
-    >[number] & { focusEffect?: FocusEffect | null })[],
-    zooms = project.zooms as (Project["zooms"][number] & {
-      focusEffect?: FocusEffect | null;
-    })[];
-  const screen = motions
-      .filter(
-        (m) =>
-          m.start <= time &&
-          m.focusEffect &&
-          motionAmount(
-            time,
-            m.start,
-            m.duration,
-            m.transition,
-            m.returnDuration,
-          ) > 0,
-      )
-      .sort((a, b) => a.start - b.start)
-      .at(-1),
-    zoom = zooms
-      .filter(
-        (z) => time >= z.start && time < z.start + z.duration && z.focusEffect,
-      )
-      .sort((a, b) => a.start - b.start)
-      .at(-1);
-  const effect = screen?.focusEffect || zoom?.focusEffect;
-  if (!effect) return null;
-  const anchor = screen
-      ? { x: screen.x, y: screen.y }
-      : zoom
-        ? { x: zoom.x, y: zoom.y }
-        : { x: 0.5, y: 0.5 },
-    amount = screen
-      ? motionAmount(
-          time,
-          screen.start,
-          screen.duration,
-          screen.transition,
-          screen.returnDuration,
-        )
-      : zoom
-        ? envelope(time, zoom.start, zoom.duration, zoom.transition)
-        : 0;
+  const motion = motionOf(project), crop = cropOf(project);
+  // The active 3D clip's focus owns the effect; otherwise the active zoom's.
+  const { clips, timings } = sortedTimings(project.screenMotions || []);
+  let k = -1;
+  for (let i = timings.length - 1; i >= 0; i--) if (timings[i].start <= time) { k = i; break; }
+  if (k >= 0 && timings[k].returnDuration > 0 && time >= timings[k].start + timings[k].duration + timings[k].returnDuration) k = -1;
+  const screen = k >= 0 && clips[k].focusEffect ? clips[k] : null;
+  let effect: FocusEffect, anchor: { x: number; y: number }, timing: Timing, holds: boolean;
+  if (screen) {
+    effect = screen.focusEffect as FocusEffect;
+    anchor = { x: crop.x + screen.x * crop.width, y: crop.y + screen.y * crop.height };
+    timing = timings[k];
+    holds = timing.returnDuration === 0;
+  } else {
+    const active = activeZoom(zooms.clips, time);
+    if (active === null) return null;
+    const z = zooms.clips[active];
+    const selected = project.zooms[z.index].focusEffect as FocusEffect | undefined;
+    if (!selected) return null;
+    effect = selected;
+    const [x, y] = zooms.sample(time).focus;
+    anchor = { x, y };
+    timing = { start: z.start, duration: Math.max(z.end - z.start, 0), leadIn: z.enter, leadInOffset: z.enterOffset, returnDuration: z.exit, returnOffset: z.exitOffset, easing: z.easing, curve: z.curve };
+    holds = false;
+  }
+  if (!(effect.size >= 0.1 && effect.size <= 1) || (effect.blur <= 0 && effect.dimming <= 0)) return null;
+  const amount = focusProgress(timing, time, holds, motion);
   if (amount <= 0) return null;
-  const center =
+  const target =
       effect.target === "fixed"
         ? effect
         : effect.target === "pointer"
           ? pointer || anchor
           : anchor,
-    crop = cropOf(project);
+    center = { x: clamp(target.x, 0, 1), y: clamp(target.y, 0, 1) };
+  // A centre cropped away shows no effect.
+  const localX = (center.x - crop.x) / crop.width, localY = (center.y - crop.y) / crop.height;
+  if (!(localX >= 0 && localX <= 1 && localY >= 0 && localY <= 1)) return null;
   return {
     shape: effect.shape,
-    centerX: clamp((center.x - crop.x) / crop.width, 0, 1),
-    centerY: clamp((center.y - crop.y) / crop.height, 0, 1),
+    centerX: localX,
+    centerY: localY,
     size: effect.size,
-    blurRadius: effect.blur * 40,
+    // Gaussian radius at a 1080-pixel canvas short edge.
+    blurRadius: effect.blur * 28,
     softness: effect.softness,
     dimming: effect.dimming,
     angle: effect.angle,
     amount,
   };
 }
-function latest(
-  events: PointerEvent[],
-  time: number,
-  filter: (e: PointerEvent) => boolean = () => true,
-) {
-  let result: PointerEvent | undefined;
-  for (const e of events)
-    if (e.time <= time && filter(e) && (!result || e.time >= result.time))
-      result = e;
-  return result;
-}
-function lastActivity(events: PointerEvent[], time: number) {
-  let previous: PointerEvent | undefined, result: number | undefined;
-  for (const e of [...events].sort((a, b) => a.time - b.time)) {
-    if (e.time > time) break;
-    if (
-      !previous ||
-      previous.x !== e.x ||
-      previous.y !== e.y ||
-      (previous.kind === "hidden" && e.kind !== "hidden") ||
-      e.kind.endsWith("Click")
-    )
-      result = e.time;
-    previous = e;
+// Screen geometry in output pixels: mirrors dogsc-core/src/screen_geometry.rs.
+interface ScreenState { x: number; y: number; scale: number; rotationX: number; rotationY: number; rotationZ: number; perspective: number }
+type Framing = "placement" | "focus";
+interface AnchorViewport { canvas: [number, number]; fitted: [number, number]; border: number; insets: [number, number, number, number] }
+interface ScreenLayoutSample { state: ScreenState; offset: [number, number]; anchor: [number, number] }
+function directOffset(s: ScreenState, v: AnchorViewport, framing: Framing): [number, number] {
+  const w = v.fitted[0] * s.scale, h = v.fitted[1] * s.scale, border = v.border * s.scale;
+  const [top, right, bottom, left] = v.insets.map((i) => border + i * s.scale);
+  const [cw, ch] = v.canvas;
+  let cx: number, cy: number;
+  if (framing === "placement") {
+    cx = s.x * (cw - (w + left + right)) + w / 2 + left;
+    cy = s.y * (ch - (h + top + bottom)) + h / 2 + top;
+  } else {
+    const fx = clamp(s.x, 0, 1), fy = clamp(s.y, 0, 1);
+    const recenter = clamp((s.scale - 1) / 2, 0, 1) * 0.62;
+    const bx = left + fx * Math.max(cw - left - right, 0);
+    const by = top + fy * Math.max(ch - top - bottom, 0);
+    cx = mix(bx, (cw + left - right) / 2, recenter) + (0.5 - fx) * w;
+    cy = mix(by, (ch + top - bottom) / 2, recenter) + (0.5 - fy) * h;
   }
-  return result;
+  return [cx - cw / 2, cy - ch / 2];
 }
-export function pointerSample(
-  events: PointerEvent[],
-  time: number,
-): PointerSample | null {
-  if (!Number.isFinite(time)) return null;
-  const before = latest(events, time);
-  if (!before) return null;
-  let after: PointerEvent | undefined;
-  for (const e of events)
-    if (e.time > time && (!after || e.time < after.time)) after = e;
-  let { x, y } = before;
-  if (after) {
-    const gap = after.time - before.time;
-    if (
-      gap <= 0.12 ||
-      (gap <= 0.5 && Math.hypot(after.x - before.x, after.y - before.y) <= 0.03)
-    ) {
-      const t = (time - before.time) / gap;
-      x += (after.x - x) * t;
-      y += (after.y - y) * t;
-    }
-  }
-  const click = latest(
-    events,
-    time,
-    (e) => e.kind.endsWith("Click") && time - e.time <= 0.18,
-  );
+function interpolateLayout(
+  from: ScreenState, to: ScreenState, progress: number, v: AnchorViewport,
+  fromFraming: Framing, toFraming: Framing, inherited: [number, number] | null, anchor: [number, number],
+): ScreenLayoutSample {
+  const t = clamp(progress, 0, 1);
+  const axis = (fp: number, tp: number, fitted: number, canvas: number) => {
+    const a = from.scale * fitted, b = to.scale * fitted;
+    const size = mix(a, b, t);
+    const u = mix(fp * (canvas - a), tp * (canvas - b), t);
+    const denominator = canvas - size;
+    return Math.abs(denominator) > 0.001 ? u / denominator : mix(fp, tp, t);
+  };
+  const a = directOffset(from, v, fromFraming), b = directOffset(to, v, toFraming);
   return {
-    x,
-    y,
-    clicking: !!click,
-    clickProgress: click ? (time - click.time) / 0.18 : 0,
+    state: {
+      x: axis(from.x, to.x, v.fitted[0], v.canvas[0]),
+      y: axis(from.y, to.y, v.fitted[1], v.canvas[1]),
+      scale: mix(from.scale, to.scale, t),
+      rotationX: mixAngle(from.rotationX, to.rotationX, t),
+      rotationY: mixAngle(from.rotationY, to.rotationY, t),
+      rotationZ: mixAngle(from.rotationZ, to.rotationZ, t),
+      perspective: mix(from.perspective, to.perspective, t),
+    },
+    offset: [mix(a[0], b[0], t), mix(a[1], b[1], t)],
+    anchor: inherited ? [mix(inherited[0], anchor[0], t), mix(inherited[1], anchor[1], t)] : anchor,
   };
 }
-export function projectCorners(s: ScreenScene, aspect: number): number[][] {
-  const radians = Math.PI / 180,
-    sx = Math.sin(s.rotationX * radians),
-    cx = Math.cos(s.rotationX * radians),
-    sy = Math.sin(s.rotationY * radians),
-    cy = Math.cos(s.rotationY * radians),
-    sz = Math.sin(s.rotationZ * radians),
-    cz = Math.cos(s.rotationZ * radians),
-    d = 2 / Math.max(s.perspective, 0.01);
-  return [
-    [-0.5, -0.5],
-    [0.5, -0.5],
-    [0.5, 0.5],
-    [-0.5, 0.5],
-  ].map(([u, v]) => {
-    let x = u * aspect * s.scale,
-      y = v * s.scale;
-    let z = y * sx;
-    y *= cx;
-    [x, z] = [x * cy + z * sy, -x * sy + z * cy];
-    [x, y] = [x * cz - y * sz, x * sz + y * cz];
-    const perspective = d / Math.max(d - z, 0.1);
-    return [s.x + (x * perspective) / aspect, s.y + y * perspective];
-  });
+/** The card's corners rotated about `anchor` and seen from 2 × its longer side / perspective. */
+export function projectCard(rect: number[], rotation: number[], perspective: number, anchor: [number, number], extent: [number, number] = [rect[2], rect[3]]): number[][] {
+  const [x, y] = rect, w = Math.max(rect[2], 0), h = Math.max(rect[3], 0);
+  const pivot = Number.isFinite(anchor[0]) && Number.isFinite(anchor[1]) ? anchor : [x + w / 2, y + h / 2];
+  const depth = clamp(perspective, 0, 2);
+  // The framed card's size sets the viewing distance.
+  const distance = depth > 0 ? (Math.max(extent[0], extent[1], 0, 1) * 2) / Math.max(depth, 0.0001) : Infinity;
+  const radians = Math.PI / 180;
+  const sx = Math.sin(rotation[0] * radians), cx = Math.cos(rotation[0] * radians);
+  const sy = Math.sin(rotation[1] * radians), cy = Math.cos(rotation[1] * radians);
+  const sz = Math.sin(rotation[2] * radians), cz = Math.cos(rotation[2] * radians);
+  const point = (px: number, py: number) => {
+    const y1 = py * cx, z1 = py * sx;
+    const x2 = px * cy + z1 * sy, z2 = -px * sy + z1 * cy;
+    const x3 = x2 * cz - y1 * sz, y3 = x2 * sz + y1 * cz;
+    const k = Number.isFinite(distance) ? distance / Math.max(distance - z2, distance * 0.12) : 1;
+    return [pivot[0] + x3 * k, pivot[1] + y3 * k];
+  };
+  return [point(x - pivot[0], y - pivot[1]), point(x + w - pivot[0], y - pivot[1]), point(x + w - pivot[0], y + h - pivot[1]), point(x - pivot[0], y + h - pivot[1])];
+}
+function screenActive(project: Project, time: number) {
+  const { timings } = sortedTimings(project.screenMotions || []);
+  for (let k = timings.length - 1; k >= 0; k--)
+    if (timings[k].start <= time) return !(timings[k].returnDuration > 0 && time >= timings[k].start + timings[k].duration + timings[k].returnDuration);
+  return false;
+}
+/** Where the screen card is drawn at `time` on a `width` × `height` canvas. */
+export function screenGeometry(project: Project, time: number, width: number, height: number, zooms: ZoomTrack) {
+  const layout = canvasLayout(project, width, height);
+  const crop = cropOf(project);
+  const aspect = Math.max((project.width * crop.width) / (project.height * crop.height), 0.01);
+  const aw = Math.max(width - 2 * layout.padding, 2), ah = Math.max(height - 2 * layout.padding, 2);
+  const fw = Math.min(aw, ah * aspect), fh = fw / aspect;
+  const fitted = [(width - fw) / 2, (height - fh) / 2, fw, fh];
+  const c = project.canvas as Project["canvas"] & CanvasExtensions;
+  const styleScale = Math.max(Math.min(width, height), 1) / 1080;
+  const insets = decorationInsets(c.frameStyle, c.frameScale ?? 1, c.toolbarScale ?? 1, [fw, fh], styleScale);
+  const viewport: AnchorViewport = { canvas: [width, height], fitted: [fw, fh], border: layout.borderWidth, insets };
+  const base: ScreenState = { x: c.positionX ?? 0.5, y: c.positionY ?? 0.5, scale: c.scale ?? 1, rotationX: 0, rotationY: 0, rotationZ: 0, perspective: 0.65 };
+  const { clips, timings } = sortedTimings(project.screenMotions || []);
+  const state = (index: number | null): [ScreenState, Framing] => {
+    if (index === null) return [base, "placement"];
+    const m = clips[index];
+    return [{ x: m.x, y: m.y, scale: m.scale, rotationX: m.rotationX, rotationY: m.rotationY, rotationZ: m.rotationZ, perspective: m.perspective }, "focus"];
+  };
+  const track = sampleTrack(timings, time, motionOf(project));
+  let sample: ScreenLayoutSample;
+  if (track.kind === "state") {
+    const [st, framing] = state(track.index);
+    sample = { state: st, offset: directOffset(st, viewport, framing), anchor: [st.x, st.y] };
+  } else {
+    const [a, af] = state(track.from), [b, bf] = state(track.to);
+    const entering = track.to !== null;
+    const inherited: [number, number] | null = entering && af === "focus" ? [a.x, a.y] : null;
+    sample = interpolateLayout(a, b, track.progress, viewport, af, bf, inherited, entering ? [b.x, b.y] : [a.x, a.y]);
+  }
+  const manual = clamp(sample.state.scale, 0.2, 4);
+  const w = fw * manual, h = fh * manual;
+  const card0 = [fitted[0] + fw / 2 - w / 2 + sample.offset[0], fitted[1] + fh / 2 - h / 2 + sample.offset[1], w, h];
+  const tolerance = Math.max(width, height) * 1e-9;
+  const covers = frameKind(layout.frameStyle) === null && !screenActive(project, time)
+    && card0[0] <= tolerance && card0[1] <= tolerance && card0[0] + card0[2] >= width - tolerance && card0[1] + card0[3] >= height - tolerance;
+  const covering: [number, number, number, number] | null = covers ? [-card0[0] / card0[2], -card0[1] / card0[3], width / card0[2], height / card0[3]] : null;
+  const zoom = zooms.viewport(time, covering).viewport;
+  const z = zoom.scale;
+  // Magnified about the whole card's centre: a top toolbar does not push the content away.
+  const growth = (manual * (z - 1)) / 2;
+  let card = [
+    card0[0] + card0[2] / 2 - (card0[2] * z) / 2 + zoom.translation[0] * card0[2] + (insets[3] - insets[1]) * growth,
+    card0[1] + card0[3] / 2 - (card0[3] * z) / 2 + zoom.translation[1] * card0[3] + (insets[0] - insets[2]) * growth,
+    card0[2] * z,
+    card0[3] * z,
+  ];
+  const rotation = [sample.state.rotationX, sample.state.rotationY, sample.state.rotationZ];
+  rotation[0] = clamp(rotation[0], -89, 89);
+  rotation[1] = clamp(rotation[1], -89, 89);
+  // The opening moves, scales, tilts and fades the card.
+  const opening = openingSample(project, "screen", time);
+  const ow = card[2] * opening.scale, oh = card[3] * opening.scale;
+  card = [card[0] + card[2] / 2 - ow / 2 + opening.offset[0] * width, card[1] + card[3] / 2 - oh / 2 + opening.offset[1] * height, ow, oh];
+  rotation[0] += opening.rotationX;
+  rotation[1] += opening.rotationY;
+  const perspective = clamp(clamp(sample.state.perspective, 0, 2) + opening.perspective, 0, 2);
+  const opacity = opening.opacity;
+  const anchor: [number, number] = [card[0] + card[2] * sample.anchor[0], card[1] + card[3] * sample.anchor[1]];
+  const decoration = screenDecoration(project, card, [fw, fh], styleScale, manual * z * opening.scale);
+  const extent: [number, number] = decoration ? [decoration.outer[2], decoration.outer[3]] : [card[2], card[3]];
+  return { sample, card, covers, rotation, perspective, opacity, decoration, quad: projectCard(card, rotation, perspective, anchor, extent) };
 }
 export function effectsAt(
   project: Project,
   time: number,
   sourceTime: number,
   zoomScale: number,
+  zooms: ZoomTrack = new ZoomTrack(project),
 ): EffectsScene {
   const segment = segmentAt(project, time)?.segment;
   const source = resolveSource(project, segment || {}),
@@ -386,98 +447,45 @@ export function effectsAt(
     activeRanges: sourceCamera.activeRanges,
   };
   const cursor = { ...defaults.cursor, ...project.cursor },
-    intro = { ...defaults.intro, ...project.intro },
     audio = { ...defaults.audio, ...project.audio };
+  const geometry = screenGeometry(project, time, 1920, 1080, zooms);
   const screen: ScreenScene = {
-    x: 0.5,
-    y: 0.5,
-    scale: 1,
-    rotationX: 0,
-    rotationY: 0,
-    rotationZ: 0,
-    perspective: 0.65,
-    opacity: 1,
-    corners: [],
+    x: geometry.sample.state.x,
+    y: geometry.sample.state.y,
+    scale: geometry.sample.state.scale,
+    rotationX: geometry.rotation[0],
+    rotationY: geometry.rotation[1],
+    rotationZ: geometry.rotation[2],
+    perspective: geometry.perspective,
+    opacity: geometry.opacity,
+    corners: geometry.quad.map(([x, y]) => [x / 1920, y / 1080]),
   };
-  for (const m of [...(project.screenMotions || [])].sort(
-    (a, b) => a.start - b.start,
-  )) {
-    if (time < m.start) break;
-    const enter = Math.min(m.transition, m.duration);
-    const amount =
-      time < m.start + enter && enter > 0
-        ? smoothstep((time - m.start) / enter)
-        : time <= m.start + m.duration || m.returnDuration <= 0
-          ? 1
-          : 1 - smoothstep((time - m.start - m.duration) / m.returnDuration);
-    if (amount > 0) {
-      screen.x += (m.x - screen.x) * amount;
-      screen.y += (m.y - screen.y) * amount;
-      screen.scale += (m.scale - screen.scale) * amount;
-      screen.rotationX += (m.rotationX - screen.rotationX) * amount;
-      screen.rotationY += (m.rotationY - screen.rotationY) * amount;
-      screen.rotationZ += (m.rotationZ - screen.rotationZ) * amount;
-      screen.perspective = m.perspective;
-    }
-  }
-  if (intro.enabled && intro.duration > 0 && time < intro.duration) {
-    const progress = smoothstep(time / intro.duration);
-    screen.opacity = progress;
-    if (intro.preset === "sideSlide") screen.x += (1 - progress) * 0.3;
-    else if (intro.preset === "light3D") {
-      screen.rotationY += (1 - progress) * 28;
-      screen.scale *= 0.85 + 0.15 * progress;
-    } else screen.scale *= 0.75 + 0.25 * progress;
-  }
-  const crop = cropOf(project);
-  screen.corners = projectCorners(
-    screen,
-    (project.width * crop.width) / (project.height * crop.height),
-  );
+  const motion = motionOf(project);
   const cameraTime =
     (sourceTime - camera.startOffset) * camera.timeScale +
     camera.sourceStartTime;
-  const cameraScene: CameraScene | null =
+  let cameraScene: CameraScene | null = null;
+  if (
     camera.enabled &&
     camera.sourcePath &&
     sourceTime >= camera.startOffset &&
     (camera.sourceEndTime == null || cameraTime <= camera.sourceEndTime)
-      ? {
-          sourcePath: camera.sourcePath,
-          sourceTime: cameraTime,
-          x: camera.x,
-          y: camera.y,
-          size:
-            camera.size *
-            (1 + (camera.scaleDuringZoom - 1) * clamp(zoomScale - 1, 0, 1)),
-          opacity: camera.opacity,
-          shape: camera.shape,
-          roundness: cameraRoundness(camera.shape, camera.roundness),
-          mirrored: camera.mirrored,
-        }
-      : null;
-  if (cameraScene) {
-    for (const m of [...((project.cameraMotions || []) as CameraMotion[])].sort(
-      (a, b) => a.start - b.start,
-    )) {
-      const amount = motionAmount(
-        time,
-        m.start,
-        m.duration,
-        m.transition,
-        m.returnDuration,
-      );
-      if (amount > 0) {
-        cameraScene.x += (m.x - cameraScene.x) * amount;
-        cameraScene.y += (m.y - cameraScene.y) * amount;
-        cameraScene.size += (m.size - cameraScene.size) * amount;
-        cameraScene.roundness +=
-          (cameraRoundness(m.shape, m.roundness) - cameraScene.roundness) *
-          amount;
-        cameraScene.opacity += (m.opacity - cameraScene.opacity) * amount;
-        if (amount >= 0.5) cameraScene.shape = m.shape;
-      }
-    }
+  ) {
+    // On a 1920 × 1080 canvas, for a 16:9 picture.
+    const g = cameraGeometry(project, time, 1920, 1080, zoomScale, 16 / 9);
+    cameraScene = {
+      sourcePath: camera.sourcePath,
+      sourceTime: cameraTime,
+      x: g.rect[0] / 1920,
+      y: g.rect[1] / 1080,
+      width: g.rect[2] / 1920,
+      height: g.rect[3] / 1080,
+      radius: g.radius,
+      border: g.border,
+      opacity: g.opacity,
+      mirrored: g.mirrored,
+      content: g.content,
+    };
   }
   if (
     cameraScene &&
@@ -487,54 +495,17 @@ export function effectsAt(
     )
   )
     cameraScene.opacity = 0;
-  const stickers: StickerScene[] = [];
-  for (const s of project.stickers || []) {
-    const amount = envelope(time, s.start, s.duration, s.transition);
-    if (amount <= 0) continue;
-    let { x, y, opacity } = s,
-      scale = 1;
-    switch (s.animation) {
-      case "none":
-        break;
-      case "pop":
-        scale = 0.75 + 0.25 * amount;
-        opacity *= amount;
-        break;
-      case "slideLeft":
-        x -= 0.2 * (1 - amount);
-        opacity *= amount;
-        break;
-      case "slideRight":
-        x += 0.2 * (1 - amount);
-        opacity *= amount;
-        break;
-      case "slideUp":
-        y -= 0.2 * (1 - amount);
-        opacity *= amount;
-        break;
-      case "slideDown":
-        y += 0.2 * (1 - amount);
-        opacity *= amount;
-        break;
-      default:
-        opacity *= amount;
-    }
-    stickers.push({
-      id: s.id,
-      sourcePath: s.sourcePath,
-      x,
-      y,
-      width: s.width,
-      rotation: s.rotation,
-      opacity,
-      scale,
-      layer: s.layer,
-    });
+  const { stickers, backdrop: stickerBackdrop } = stickersAt(project, time, animatesStickers(introOf(project)));
+  const stickerOpening = openingSample(project, "stickers", time);
+  for (const s of stickers) {
+    s.x += stickerOpening.offset[0];
+    s.y += stickerOpening.offset[1];
+    s.opacity *= stickerOpening.opacity;
+    s.scale *= stickerOpening.scale;
   }
-  stickers.sort((a, b) => a.layer - b.layer);
   const redactions: RedactionScene[] = [];
   for (const r of project.redactions || []) {
-    const amount = envelope(time, r.start, r.duration, r.transition);
+    const amount = redactionProgress(r, time);
     if (amount > 0)
       redactions.push({
         id: r.id,
@@ -542,44 +513,25 @@ export function effectsAt(
         y: r.y,
         width: r.width,
         height: r.height,
-        blurRadius: r.intensity * 40,
+        blurRadius: (4 + 44 * r.intensity) * amount,
         amount,
         style: r.style,
+        cornerRadius: r.cornerRadius,
+        dimming: r.style === "spotlight" ? r.spotlightDimming * amount : 0,
       });
   }
-  const events = source.pointerEvents || [],
-    pointerTime = sourceTime - cursor.timeOffset,
-    last = lastActivity(events, pointerTime),
-    hidden = latest(events, pointerTime)?.kind === "hidden";
-  const cursorOpacity =
-    cursor.visible && !hidden && last !== undefined
-      ? cursor.hideWhenIdle
-        ? 1 - smoothstep((pointerTime - last - cursor.idleDelay) / 0.2)
-        : 1
-      : 0;
-  const click = latest(
-      events,
-      pointerTime,
-      (e) => pointerTime - e.time < 0.35 && e.kind.endsWith("Click"),
-    ),
-    progress = click ? (pointerTime - click.time) / 0.35 : 1;
+  const pointer = zooms.cursorAt(project, time);
+  const c = pointer.cursor;
   return {
     camera: cameraScene,
     screen,
     stickers,
+    stickerBackdrop,
     redactions,
-    cursorOpacity,
-    cursorSize: cursor.size,
-    clickRadius: cursor.size * (0.5 + progress),
-    clickOpacity: cursor.clickEffect && !hidden ? 1 - progress : 0,
-    clickColor: cursor.clickColor,
+    cursor: c ? { x: c.x, y: c.y, sprite: cursorSprite(cursor, c.asset), rotation: c.rotation, click: c.click } : null,
     systemGain: audio.systemMuted ? 0 : audio.systemVolume,
     microphoneGain: audio.microphoneMuted ? 0 : audio.microphoneVolume,
-    focus: focusAt(
-      project,
-      time,
-      mapPointer(project, source, pointerSample(events, pointerTime), segment),
-    ),
+    focus: focusAt(project, time, pointer.position ? { x: pointer.position[0], y: pointer.position[1] } : null, zooms),
   };
 }
 function segmentAt(project: Project, time: number) {
@@ -597,17 +549,8 @@ function segmentAt(project: Project, time: number) {
   }
   return null;
 }
-function mapPointer(
-  project: Project,
-  source: { width: number; height: number },
-  pointer: PointerSample | null,
-  segment?: Pick<Segment,"placement">,
-): PointerSample | null {
-  return pointer
-    ? { ...pointer, ...sourcePoint(project, source, pointer.x, pointer.y, segment) }
-    : null;
-}
-export function sceneAt(project: Project, time: number): FrameScene | null {
+/** `zooms`: the project's prepared zooms (built from the complete project). */
+export function sceneAt(project: Project, time: number, zooms: ZoomTrack = new ZoomTrack(project)): FrameScene | null {
   const located = segmentAt(project, time);
   if (!located) return null;
   const { segment, offset } = located;
@@ -617,56 +560,19 @@ export function sceneAt(project: Project, time: number): FrameScene | null {
   } catch {
     return null;
   }
-  const sourceTime = segment.sourceStart + offset * segment.playbackRate,
-    cursor = { ...defaults.cursor, ...project.cursor };
-  const events = source.pointerEvents || [];
-  const pointer = pointerSample(events, sourceTime - cursor.timeOffset);
-  let scale = 1,
-    focusX = 0.5,
-    focusY = 0.5,
-    zoom: Project["zooms"][number] | undefined;
-  for (const z of project.zooms)
-    if (
-      time >= z.start &&
-      time <= z.start + z.duration &&
-      (!zoom || z.start >= zoom.start)
-    )
-      zoom = z;
-  if (zoom) {
-    const ramp = Math.min(zoom.transition, zoom.duration / 2),
-      progress =
-        ramp <= 1e-9
-          ? 1
-          : clamp(
-              Math.min(
-                (time - zoom.start) / ramp,
-                (zoom.start + zoom.duration - time) / ramp,
-              ),
-              0,
-              1,
-            ),
-      eased = progress * progress * (3 - 2 * progress);
-    scale = 1 + (zoom.scale - 1) * eased;
-    const inset = 0.5 / scale,
-      crop = cropOf(project);
-    focusX = clamp(
-      0.5 + ((zoom.x - crop.x) / crop.width - 0.5) * eased,
-      inset,
-      1 - inset,
-    );
-    focusY = clamp(
-      0.5 + ((zoom.y - crop.y) / crop.height - 0.5) * eased,
-      inset,
-      1 - inset,
-    );
-  }
-  if (pointer && !cursor.smoothing) {
-    const e = latest(events, sourceTime - cursor.timeOffset);
-    if (e) {
-      pointer.x = e.x;
-      pointer.y = e.y;
-    }
-  }
+  const sourceTime = segment.sourceStart + offset * segment.playbackRate;
+  const evaluated = zooms.cursorAt(project, time);
+  const click = evaluated.cursor?.click ?? null;
+  const pointer: PointerSample | null = evaluated.position
+    ? { x: evaluated.position[0], y: evaluated.position[1], clicking: click !== null, clickProgress: click ?? 0 }
+    : null;
+  // The zoom's viewport, as the centre and scale of the part of the cropped
+  // screen shown.
+  const { viewport } = zooms.viewport(time);
+  const [wx, wy, ww, wh] = viewportWindow(viewport);
+  const scale = viewport.scale,
+    focusX = wx + ww / 2,
+    focusY = wy + wh / 2;
   return {
     outputTime: time,
     sourceTime,
@@ -678,130 +584,16 @@ export function sceneAt(project: Project, time: number): FrameScene | null {
     scale,
     focusX,
     focusY,
-    pointer: mapPointer(project, source, pointer, segment),
-    effects: effectsAt(project, time, sourceTime, scale),
+    pointer,
+    effects: effectsAt(project, time, sourceTime, scale, zooms),
   };
 }
 
-// Build once per immutable project edit, then sample without scanning/sorting a
-// long pointer recording. This mirrors Rust PreparedScene.
-type PointerIndex = { events: PointerEvent[]; clicks: PointerEvent[]; activity: number[] };
-// Pointer recordings are shared by reference across edits (see projectClone.ts),
-// so the sorted index of a take survives every edit that leaves the take alone.
-const pointerIndices = new WeakMap<PointerEvent[], PointerIndex>();
-
+// Build once per immutable project edit: the zooms and the cursor are
+// prepared once, so a frame costs O(log n). This mirrors Rust PreparedScene.
 export function createSceneEvaluator(
   project: Project,
 ): (time: number) => FrameScene | null {
-  const makeIndex = (raw: PointerEvent[]): PointerIndex => {
-    const cached = pointerIndices.get(raw);
-    if (cached) return cached;
-    const index = buildIndex(raw);
-    pointerIndices.set(raw, index);
-    return index;
-  };
-  const buildIndex = (raw: PointerEvent[]): PointerIndex => {
-    const events = [...raw].sort((a, b) => a.time - b.time),
-      clicks = events.filter((e) => e.kind.endsWith("Click")),
-      activity: number[] = [];
-    let previous: PointerEvent | undefined;
-    for (const e of events) {
-      if (
-        !previous ||
-        previous.x !== e.x ||
-        previous.y !== e.y ||
-        (previous.kind === "hidden" && e.kind !== "hidden") ||
-        e.kind.endsWith("Click")
-      )
-        activity.push(e.time);
-      previous = e;
-    }
-    return { events, clicks, activity };
-  };
-  const indices = new Map<string | null, ReturnType<typeof makeIndex>>();
-  indices.set(null, makeIndex(project.pointerEvents || []));
-  for (const source of project.sources || [])
-    indices.set(source.id, makeIndex(source.pointerEvents || []));
-  const bare = {
-      ...project,
-      pointerEvents: [],
-      sources: project.sources?.map((source) => ({
-        ...source,
-        pointerEvents: [],
-      })),
-    },
-    cursor = { ...defaults.cursor, ...project.cursor };
-  const upper = (length: number, get: (i: number) => number, time: number) => {
-    let lo = 0,
-      hi = length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (get(mid) <= time) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo;
-  };
-  return (time) => {
-    const scene = sceneAt(bare, time);
-    if (!scene) return null;
-    const indexed = indices.get(scene.sourceId);
-    if (!indexed) return null;
-    const { events, clicks, activity } = indexed;
-    const t = scene.sourceTime - cursor.timeOffset,
-      index = upper(events.length, (i) => events[i].time, t),
-      clickIndex = upper(clicks.length, (i) => clicks[i].time, t),
-      click = clicks[clickIndex - 1],
-      lastIndex = upper(activity.length, (i) => activity[i], t),
-      last = activity[lastIndex - 1];
-    if (index > 0) {
-      const e = events[index - 1],
-        next = events[index];
-      let { x, y } = e;
-      if (cursor.smoothing && next) {
-        const gap = next.time - e.time;
-        if (
-          gap <= 0.12 ||
-          (gap <= 0.5 && Math.hypot(next.x - e.x, next.y - e.y) <= 0.03)
-        ) {
-          const progress = (t - e.time) / gap;
-          x += (next.x - x) * progress;
-          y += (next.y - y) * progress;
-        }
-      }
-      const clicking = !!click && t - click.time <= 0.18;
-      scene.pointer = {
-        x,
-        y,
-        clicking,
-        clickProgress: clicking ? (t - click.time) / 0.18 : 0,
-      };
-    }
-    const hidden = events[index - 1]?.kind === "hidden";
-    scene.effects.cursorOpacity =
-      cursor.visible && !hidden && last !== undefined
-        ? cursor.hideWhenIdle
-          ? 1 - smoothstep((t - last - cursor.idleDelay) / 0.2)
-          : 1
-        : 0;
-    const progress =
-      click && t - click.time < 0.35 ? (t - click.time) / 0.35 : 1;
-    scene.effects.clickRadius = cursor.size * (0.5 + progress);
-    scene.effects.clickOpacity =
-      cursor.clickEffect && !hidden ? 1 - progress : 0;
-    const segment = project.segments.find(segment => segment.id === scene.segmentId);
-    if (!segment) return null;
-    const source = resolveSource(project, segment);
-    scene.pointer = mapPointer(project, source, scene.pointer, segment);
-    scene.effects.focus = focusAt(
-      project,
-      time,
-      mapPointer(
-        project,
-        source,
-        index > 0 ? pointerSample(events.slice(index - 1, index + 1), t) : null,
-        segment,
-      ),
-    );
-    return scene;
-  };
+  const zooms = new ZoomTrack(project);
+  return (time) => sceneAt(project, time, zooms);
 }

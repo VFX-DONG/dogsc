@@ -26,11 +26,11 @@ await test("trimmed markers never get deleted by presenting a list",()=>{
 await test("time labels use centiseconds and handle invalid/negative values",()=>{
  assert.equal(timelineTimeLabel(65.239),"01:05.23");assert.equal(timelineTimeLabel(-2),"00:00.00");assert.equal(timelineTimeLabel(NaN),"00:00.00");assert.equal(timelineTimeLabel(3600),"60:00.00");
 });
-await test("phase fractions match actual symmetric zoom and collapse nonexistent phases",()=>{
- assert.deepEqual(phases({duration:5,transition:1,scale:2}).map(p=>[p.kind,p.duration,p.fraction]),[["enter",1,.2],["hold",3,.6],["exit",1,.2]]);
- assert.deepEqual(phases({duration:2,transition:4,scale:2}).map(p=>p.kind),["enter","exit"]);
- assert.deepEqual(phases({duration:5,transition:1,scale:1}).map(p=>p.kind),["hold"]);
- assert.deepEqual(phases({duration:5,transition:0,scale:2}).map(p=>p.kind),["hold"]);assert.deepEqual(phases({duration:0,transition:1,scale:2}),[]);
+await test("phase fractions cover enter, hold and the return after the clip, collapsing missing phases",()=>{
+ assert.deepEqual(phases({duration:4,transition:1,exitDuration:1,scale:2}).map(p=>[p.kind,p.start,p.duration,p.fraction]),[["enter",0,1,.2],["hold",1,3,.6],["exit",4,1,.2]]);
+ assert.deepEqual(phases({duration:2,transition:4,exitDuration:1,scale:2}).map(p=>p.kind),["enter","exit"]);
+ assert.deepEqual(phases({duration:5,transition:1,exitDuration:1,scale:1}).map(p=>p.kind),["hold"]);
+ assert.deepEqual(phases({duration:5,transition:0,exitDuration:0,scale:2}).map(p=>p.kind),["hold"]);assert.deepEqual(phases({duration:0,transition:1,exitDuration:1,scale:2}),[]);
 });
 await test("track visibility metadata never disables or deletes project effects",()=>{
  const p=newProject("p","p.mp4",4,320,180);p.zooms=[{id:"z",start:0,duration:2}];const before=structuredClone(p),items=timelineTrackItems(p,{zooms:true});assert.equal(items[0].visible,false);assert.equal(items[0].count,1);assert.equal(items.length,7);assert.deepEqual(p,before);
@@ -50,7 +50,7 @@ await test("track panel announces visibility and toggles only the selected track
  let selected;const panel=component(TrackVisibilityPanel,{project:null,hiddenTracks:{stickers:true},onToggle:k=>selected=k,onClose(){}});const hidden=nodes(panel,n=>n.props?.["aria-pressed"]===false);assert.equal(hidden.length,1);assert.match(hidden[0].props["aria-label"],/显示贴图/);hidden[0].props.onClick();assert.equal(selected,"stickers");
 });
 await test("phase bar labels all durations and guide does not intercept interaction",()=>{
- const bar=ZoomPhaseBar({zoom:{duration:4,transition:1,scale:2}});assert.match(bar.props["aria-label"],/进入 1 秒，保持 2 秒，退出 1 秒/);
+ const bar=ZoomPhaseBar({zoom:{duration:3,transition:1,exitDuration:1,scale:2}});assert.match(bar.props["aria-label"],/进入 1 秒，保持 2 秒，退出 1 秒/);
  const guide=TimelineHoverGuide({time:1.2,x:250,height:400,viewportLeft:200,viewportWidth:120});assert.equal(guide.props["aria-hidden"],"true");assert.equal(guide.props.children[1].props.style.left,215);assert.equal(TimelineHoverGuide({time:null,x:null,height:1}),null);
 });
 

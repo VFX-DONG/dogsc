@@ -145,15 +145,18 @@ fn validation_rejects_nonfinite_and_duplicate_ids() {
 }
 #[test]
 fn pointer_interpolates_continuous_motion_without_anticipating_idle() {
-    let events = vec![
+    let mut p = project();
+    p.motion.cursor = "none".into();
+    p.pointer_events = vec![
         pointer(1.0, 0.1, 0.1, "move"),
         pointer(1.1, 0.3, 0.3, "leftClick"),
         pointer(3.0, 0.9, 0.9, "move"),
     ];
-    assert!(pointer_sample(&events, 0.9).is_none());
-    near(pointer_sample(&events, 1.05).unwrap().x, 0.2);
-    near(pointer_sample(&events, 2.0).unwrap().x, 0.3);
-    let click = pointer_sample(&events, 1.1).unwrap();
+    let at = |t: f64| p.scene_at(t).unwrap().pointer;
+    assert!(at(0.9).is_none());
+    near(at(1.05).unwrap().x, 0.2);
+    near(at(2.0).unwrap().x, 0.3);
+    let click = at(1.1).unwrap();
     assert!(click.clicking);
     near(click.x, 0.3);
 }
@@ -166,7 +169,20 @@ fn scene_resolves_zoom_and_stays_inside_frame() {
     near(s.scale, 2.0);
     near(s.focus_x, 0.25);
     near(s.focus_y, 0.75);
-    near(p.scene_at(6.0).unwrap().scale, 1.0);
+    // The hold lasts to the clip's end; the return follows it.
+    near(p.scene_at(6.0).unwrap().scale, 2.0);
+    near(p.scene_at(6.8).unwrap().scale, 1.0);
+}
+#[test]
+fn older_windows_zooms_migrate_to_enter_hold_exit() {
+    let z: Zoom = serde_json::from_value(serde_json::json!({"start": 1.0, "duration": 4.0, "scale": 2.0, "transition": 0.5})).unwrap();
+    assert_eq!((z.start, z.duration, z.transition, z.exit_duration), (1.0, 3.5, 0.5, 0.5));
+    assert_eq!(z.easing, Easing::Cubic);
+    let short: Zoom = serde_json::from_value(serde_json::json!({"start": 0.0, "duration": 1.0, "scale": 2.0, "transition": 0.7})).unwrap();
+    assert_eq!((short.duration, short.transition, short.exit_duration), (0.5, 0.5, 0.5));
+    // Current zooms are read as written.
+    let again: Zoom = serde_json::from_value(serde_json::to_value(&z).unwrap()).unwrap();
+    assert_eq!(again, z);
 }
 #[test]
 fn auto_zoom_groups_nearby_clicks_and_preserves_manual() {
@@ -183,7 +199,12 @@ fn auto_zoom_groups_nearby_clicks_and_preserves_manual() {
         p.zooms.iter().filter(|z| z.origin == "automatic").count(),
         1
     );
-    near(p.zooms[0].start, 2.3);
+    // macOS planner: start 0.18 of the enter before the click, hold 0.9 s
+    // after the last click of the group, the project's easing and transition.
+    let auto = p.zooms.iter().find(|z| z.origin == "automatic").unwrap();
+    near(auto.start, 3.0 - 0.7 * 0.18);
+    near(auto.end(), 4.3);
+    assert_eq!((auto.easing, auto.transition, auto.exit_duration), (Easing::Spring, 0.7, 0.7));
 }
 #[test]
 fn swift_import_explicitly_preserves_unsupported_fields() {
@@ -191,7 +212,9 @@ fn swift_import_explicitly_preserves_unsupported_fields() {
     let result = import_swift_project(original.clone(), metadata()).unwrap();
     assert!(!result.warnings.is_empty());
     near(result.project.output_duration(), 4.0);
-    near(result.project.zooms[0].duration, 1.8);
+    near(result.project.zooms[0].duration, 1.0);
+    near(result.project.zooms[0].exit_duration, 0.8);
+    assert_eq!(result.project.zooms[0].easing, Easing::Spring);
     assert_eq!(result.project.legacy_document, Some(original.clone()));
     let exported = export_swift_project(&result.project).unwrap().document;
     assert_eq!(exported["futureUnknown"], original["futureUnknown"]);
@@ -252,11 +275,10 @@ fn outside_capture_pointer_is_hidden_and_reentry_resets_idle() {
     let prepared = PreparedScene::new(&p).unwrap();
     for time in [0.1, 0.2, 7.9] {
         let s = prepared.sample(time).unwrap();
-        near(s.effects.cursor_opacity, 0.0);
-        near(s.effects.click_opacity, 0.0);
+        assert_eq!(s.effects.cursor, None);
         assert_eq!(Some(s), p.scene_at(time));
     }
-    near(prepared.sample(8.0).unwrap().effects.cursor_opacity, 1.0);
+    assert!(prepared.sample(8.0).unwrap().effects.cursor.is_some());
 }
 
 #[test]
@@ -266,6 +288,8 @@ fn focus_prioritizes_screen_then_zoom_and_prepared_pointer_matches() {
         pointer(1.0, 0.3, 0.4, "move"),
         pointer(1.1, 0.5, 0.6, "move"),
     ];
+    // A linear cursor, so the pointer is easy to state.
+    p.motion.cursor = "none".into();
     let mut zoom = Zoom::new(0.0, 10.0, 2.0, 0.5, 0.5);
     zoom.focus_effect = Some(FocusEffect {
         target: "pointer".into(),
@@ -304,20 +328,21 @@ fn camera_motion_interpolates_radius_and_can_duplicate() {
         duration: 3.0,
         transition: 1.0,
         shape: "square".into(),
+        roundness: 0.0,
         size: 0.8,
         x: 0.5,
         ..Default::default()
     };
     let id = m.id.clone();
     p.camera_motions.push(m);
-    near(
-        p.scene_at(1.5).unwrap().effects.camera.unwrap().roundness,
-        0.25,
-    );
-    near(
-        p.scene_at(2.0).unwrap().effects.camera.unwrap().roundness,
-        0.0,
-    );
+    // The corner (a fraction of the shorter side) eases from the camera's
+    // 0.25 to the target's 0 with the clip's cubic ease.
+    let corner = |t: f64| {
+        let c = p.scene_at(t).unwrap().effects.camera.unwrap();
+        c.radius / (c.width * 1920.0).min(c.height * 1080.0)
+    };
+    near(corner(1.5), 0.125);
+    near(corner(2.0), 0.0);
     p.duplicate_effect("cameraMotion", &id, 18.0).unwrap();
     assert_ne!(p.camera_motions[0].id, p.camera_motions[1].id);
     near(p.camera_motions[1].duration, 2.0);
@@ -426,8 +451,8 @@ fn stationary_capture_samples_do_not_reset_idle_timer_and_prepared_matches() {
     p.pointer_events.push(pointer(5.0, 0.5, 0.5, "leftClick"));
     p.pointer_events.reverse();
     let prepared = PreparedScene::new(&p).unwrap();
-    near(prepared.sample(3.0).unwrap().effects.cursor_opacity, 0.0);
-    near(prepared.sample(5.0).unwrap().effects.cursor_opacity, 1.0);
+    assert_eq!(prepared.sample(3.0).unwrap().effects.cursor, None);
+    assert!(prepared.sample(5.0).unwrap().effects.cursor.is_some());
     for time in [0.0, 0.25, 0.6, 3.0, 5.0, 5.1, 8.0, 16.5] {
         assert_eq!(prepared.sample(time), p.scene_at(time));
     }
@@ -498,7 +523,6 @@ fn camera_active_ranges_follow_source_clock_after_reorder_and_speed() {
         p.scene_at(0.5).unwrap().effects.camera.unwrap().opacity,
         0.0,
     );
-    assert_eq!(ffmpeg_camera_expressions(&p, 30.0).unwrap().opacity, "0");
     p.camera.active_ranges = None;
     near(
         p.scene_at(0.5).unwrap().effects.camera.unwrap().opacity,
@@ -519,10 +543,10 @@ fn idle_cursor_fades_but_click_reveals_again() {
         pointer(0.0, 0.2, 0.3, "move"),
         pointer(4.0, 0.5, 0.5, "leftClick"),
     ];
-    near(p.scene_at(2.0).unwrap().effects.cursor_opacity, 0.0);
+    assert_eq!(p.scene_at(2.0).unwrap().effects.cursor, None);
     let scene = p.scene_at(4.0).unwrap();
-    near(scene.effects.cursor_opacity, 1.0);
-    near(scene.effects.click_opacity, 1.0);
+    assert!(scene.effects.cursor.is_some());
+    assert_eq!(scene.effects.cursor.unwrap().click, Some(0.0));
 }
 #[test]
 fn screen_projection_and_intro_have_stable_endpoints() {
@@ -734,4 +758,33 @@ fn swift_package_save_as_preserves_all_assets_and_original_manifest() {
             .name,
         "Windows edit"
     );
+}
+#[test]
+fn edited_swift_timing_exports_every_macos_field() {
+    let mut original = swift();
+    original["motion"] = json!({"screenSpringMass": 3.0, "defaultZoomEasing": "五次平滑", "cursor": "smooth"});
+    original["timeline"]["screenMotionClips"] = json!([{"id": "S", "groupID": "G", "timing": {"startTime": 0.5, "duration": 1.0, "leadInDuration": 0.4, "returnDuration": 0.3, "easing": "自定义曲线", "customCurve": {"x1": 0.1, "y1": 0.2, "x2": 0.3, "y2": 0.9}, "leadInProgressOffset": 0.25}, "target": {"position": {"x": 0.3, "y": 0.4}, "scale": 1.2, "rotationX": 10, "rotationY": -20, "rotationZ": 0, "perspective": 0.7}}]);
+    let mut p = import_swift_project(original.clone(), metadata()).unwrap().project;
+    assert_eq!(p.motion.screen_spring_mass, 3.0);
+    assert_eq!(p.motion.default_zoom_easing, Easing::Quintic);
+    let s = &p.screen_motions[0];
+    assert_eq!((s.easing, s.lead_in_progress_offset, s.custom_curve.y2), (Easing::Custom, 0.25, 0.9));
+    // Unedited clips are written back as they were.
+    let same = export_swift_project(&p).unwrap().document;
+    assert_eq!(same["timeline"]["screenMotionClips"], original["timeline"]["screenMotionClips"]);
+    p.zooms[0].easing = Easing::Linear;
+    p.zooms[0].exit_progress_offset = 0.5;
+    p.screen_motions[0].rotation_y = -30.0;
+    let exported = export_swift_project(&p).unwrap().document;
+    let z = &exported["timeline"]["zoomClips"][0];
+    assert_eq!((z["easing"].as_str(), z["endTime"].as_f64(), z["exitDuration"].as_f64()), (Some("线性"), Some(2.0), Some(0.8)));
+    assert_eq!(z["exitProgressOffset"], json!(0.5));
+    let m = &exported["timeline"]["screenMotionClips"][0];
+    assert_eq!(m["groupID"], json!("G"));
+    assert_eq!(m["timing"]["easing"], json!("自定义曲线"));
+    assert_eq!(m["timing"]["leadInProgressOffset"], json!(0.25));
+    assert_eq!(m["target"]["rotationY"], json!(-30.0));
+    // An unknown cursor motion is exported as the default, "平滑".
+    assert_eq!(exported["motion"]["cursor"], json!("平滑"));
+    assert_eq!(exported["motion"]["defaultZoomEasing"], json!("五次平滑"));
 }

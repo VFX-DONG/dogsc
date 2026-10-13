@@ -65,6 +65,7 @@ pub fn run() {
             gpu_preview::gpu_preview_play,
             gpu_preview::gpu_preview_pause,
             gpu_preview::gpu_preview_gain,
+            gpu_preview::gpu_preview_quality,
             gpu_preview::gpu_preview_monitor,
             gpu_preview::gpu_preview_monitor_size,
             gpu_preview::gpu_preview_stop,

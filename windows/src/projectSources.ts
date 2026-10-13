@@ -5,8 +5,11 @@ import {
   type Project,
   type Segment,
   type SourceAsset,
+  type ScreenMotion,
+  type Zoom,
 } from "./model";
 import { reorderClipGroup } from "./clipReorderGeometry";
+import { motionOf, requestedEnter, requestedExit } from "./motion";
 import { cloneProject } from "./projectClone";
 import { t } from "./i18n";
 
@@ -406,9 +409,10 @@ export function reorderTimelineSegments(project: Project, ids: readonly string[]
 }
 
 /** Preserve whole animations on unchanged intervals. Splitting at an actual
- * edit boundary follows core apply_sequence semantics: new fragment IDs and
- * zoom transition limited to half the retained duration. The model has no
- * animation-phase offset, so split-fragment easing is recalculated.
+ * edit boundary follows core apply_sequence semantics: new fragment IDs, the
+ * authored transition lengths kept as preferred durations, an enter limited
+ * to the retained clip, and a cut-away start or end entering or returning
+ * afresh (its progress offset reset).
  */
 function remapEffectTracks(next: Project, intervals: TimelineInterval[], clampWholeZoom = true): void {
   const tracks = [
@@ -448,11 +452,21 @@ function remapEffectTracks(next: Project, intervals: TimelineInterval[], clampWh
           // A music fragment that starts later plays later in its file.
           if (kind === "music" && "sourceStart" in effect)
             (effect as { sourceStart: number }).sourceStart += begin - original.start;
-          if (kind === "zooms" && (clampWholeZoom || begin > original.start + 1e-9 || end < original.start + original.duration - 1e-9))
-            effect.transition = Math.min(
-              effect.transition,
-              effect.duration / 2,
-            );
+          const cutStart = begin > original.start + 1e-9, cutEnd = end < original.start + original.duration - 1e-9;
+          if (kind === "zooms" && (clampWholeZoom || cutStart || cutEnd)) {
+            const z = effect as unknown as Zoom;
+            const enter = requestedEnter(z), exit = requestedExit(z, motionOf(next).defaultZoomTransitionDuration);
+            Object.assign(z, { preferredEnterDuration: enter, preferredExitDuration: exit, transition: Math.min(enter, z.duration), exitDuration: exit });
+            if (cutStart) z.enterProgressOffset = 0;
+            if (cutEnd) z.exitProgressOffset = 0;
+          }
+          if ((kind === "screenMotions" || kind === "cameraMotions") && (cutStart || cutEnd)) {
+            const m = effect as unknown as ScreenMotion;
+            const leadIn = m.preferredLeadInDuration ?? m.transition, ret = m.preferredReturnDuration ?? m.returnDuration;
+            Object.assign(m, { preferredLeadInDuration: leadIn, preferredReturnDuration: ret, transition: Math.min(leadIn, m.duration), returnDuration: ret });
+            if (cutStart) m.leadInProgressOffset = 0;
+            if (cutEnd) m.returnProgressOffset = 0;
+          }
           (next[kind] as (typeof effect)[]).push(effect);
         }
       }

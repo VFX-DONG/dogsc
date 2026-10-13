@@ -64,7 +64,7 @@ fn export_frames_and_zoom_are_on_time() {
     let counter = dir.join("counter.mp4");
     make(&engine, "geq=lum='20+5*N'", &counter);
     let mut p = project(&counter);
-    p.zooms = vec![Zoom { id: "z".into(), start: 1.4, duration: 0.6, scale: 1.5, x: 0.5, y: 0.5, transition: 0.2, origin: "manual".into(), focus_effect: None, extra: Default::default() }];
+    p.zooms = vec![Zoom { transition: 0.2, exit_duration: 0.2, ..Zoom::new(1.4, 0.4, 1.5, 0.5, 0.5) }];
     let out = dir.join("counter-out.mp4");
     export(&engine, &p, &out);
     let source = means(&engine, &counter, &format!("{W}:{H}:0:0"));
@@ -102,8 +102,7 @@ fn export_frames_and_zoom_are_on_time() {
     let ramp = dir.join("ramp.mp4");
     make(&engine, &format!("geq=lum='16+219*X/{W}'"), &ramp);
     let mut p = project(&ramp);
-    let zoom = Zoom { id: "z".into(), start: 0.5, duration: 2.0, scale: 2.0, x: 0.5, y: 0.5, transition: 0.8, origin: "manual".into(), focus_effect: None, extra: Default::default() };
-    p.zooms = vec![zoom.clone()];
+    p.zooms = vec![Zoom { transition: 0.8, exit_duration: 0.8, ..Zoom::new(0.5, 1.2, 2.0, 0.5, 0.5) }];
     let out = dir.join("ramp-out.mp4");
     export(&engine, &p, &out);
     // Column brightness across the middle of each frame; its slope gives the
@@ -123,13 +122,8 @@ fn export_frames_and_zoom_are_on_time() {
         let slope = xs.iter().zip(&ys).map(|(x, y)| (x - mx) * (y - my)).sum::<f64>() / xs.iter().map(|x| (x - mx).powi(2)).sum::<f64>();
         219.0 / (slope * W as f64)
     };
-    let expected = |t: f64| {
-        if t < zoom.start || t > zoom.start + zoom.duration {
-            return 1.0;
-        }
-        let v = ((t - zoom.start) / zoom.transition).min((zoom.start + zoom.duration - t) / zoom.transition).clamp(0.0, 1.0);
-        1.0 + (zoom.scale - 1.0) * v * v * (3.0 - 2.0 * v)
-    };
+    // The scale the editor's timeline gives each time (enter, hold, return).
+    let expected = |t: f64| p.zoom_at(t).0.scale;
     // Each frame is close to the scale at its own time, and the whole ramp
     // matches its own times far better than times one frame off.
     let (mut own, mut early, mut late) = (0.0, 0.0, 0.0);

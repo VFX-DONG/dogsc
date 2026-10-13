@@ -94,10 +94,6 @@ fn camera_pointer_and_prepared_scene_are_scoped_to_each_asset() {
         p.scene_at(3.1).unwrap().effects.camera.unwrap().opacity,
         0.0
     );
-    assert!(ffmpeg_camera_expressions(&p, 30.0)
-        .unwrap()
-        .opacity
-        .contains("2.500000"));
 }
 
 #[test]

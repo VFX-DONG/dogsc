@@ -50,12 +50,16 @@ fn stop_screens(screens: &mut [ScreenTrack]) {
 }
 /// Close each display's frame input (EOF) and wait for its encoder to finish the part.
 fn finish_screens(screens: &mut [ScreenTrack]) -> Result<()> {
+    let mut failure = None;
     for track in screens.iter_mut() {
+        let failed = track.feeder.as_ref().map(|f| f.failure.clone());
         track.feeder.take();
         track.input.take();
+        if let Some(error) = failed.and_then(|f| f.lock().unwrap().take()) {
+            failure.get_or_insert(format!("{} capture failed: {error}", track.name));
+        }
     }
     let deadline = Instant::now() + Duration::from_secs(15);
-    let mut failure = None;
     for track in screens.iter_mut() {
         let Some(mut child) = track.child.take() else { continue };
         let status = loop {
@@ -144,7 +148,18 @@ impl MediaEngine {
             }
             let output = s.dir.join(format!("display{}-{part}.mp4", k + 2));
             track.log = s.dir.join(format!("display{}-{part}.log", k + 2));
+            #[allow(unused_variables)]
             let log = File::create(&track.log).map_err(|e| e.to_string())?;
+            // Encoded on the GPU like the main display.
+            #[cfg(windows)]
+            {
+                let sink = gpu_sink(self, &output, s.options.fps, (capture.width, capture.height), track.size)?;
+                let track = &mut s.screens[k];
+                track.input = Some(FrameInput::Gpu(sink));
+                track.parts.push(output);
+                continue;
+            }
+            #[allow(unreachable_code)]
             let (input, url) = FrameInput::open()?;
             let mut cmd = command(&self.ffmpeg);
             // Frame-count timestamps: frame N is slot N of the shared clock, so the
@@ -414,7 +429,7 @@ impl MediaEngine {
     }
     pub fn resume_recording(&mut self) -> Result<RecordingStatus> {
         let mut s = self.recording.take().ok_or("No recording active")?;
-        let result = if s.child.is_some() {
+        let result = if s.active() {
             Err("Recording is not paused".into())
         } else {
             self.start_part(&mut s).map(|_| s.status())
@@ -427,7 +442,7 @@ impl MediaEngine {
         options: RecordingOptions,
     ) -> Result<RecordingStatus> {
         let session = self.recording.as_ref().ok_or("No recording active")?;
-        if session.child.is_some() {
+        if session.active() {
             return Err("Pause before changing sources or devices".into());
         }
         if session.options.screens != options.screens {
@@ -738,7 +753,16 @@ impl MediaEngine {
         let output = s.dir.join(format!("part-{}.mp4", s.parts.len()));
         s.log = s.dir.join(format!("part-{}.log", s.parts.len()));
         let log = File::create(&s.log).map_err(|e| e.to_string())?;
-        let (frame_input, input_url) = FrameInput::open()?;
+        // Pictures stay in video memory: captured, converted and encoded on the GPU.
+        #[cfg(windows)]
+        let gpu_input = Some(FrameInput::Gpu(gpu_sink(self, &output, s.options.fps, s.source_size, s.output_size)?));
+        #[cfg(not(windows))]
+        let gpu_input: Option<FrameInput> = None;
+        let (frame_input, input_url) = match gpu_input {
+            Some(input) => (input, String::new()),
+            None => FrameInput::open()?,
+        };
+        let gpu = input_url.is_empty();
         let mut cmd = command(&self.ffmpeg);
         cmd.args([
             "-hide_banner",
@@ -892,28 +916,34 @@ impl MediaEngine {
             }
             return Err(error);
         }
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                stop_screens(&mut s.screens);
-                stop_devices(&mut s.devices);
-                #[cfg(windows)]
-                {
-                    s.loopback.take();
+        let mut child = if gpu {
+            None
+        } else {
+            match cmd.spawn() {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    stop_screens(&mut s.screens);
+                    stop_devices(&mut s.devices);
+                    #[cfg(windows)]
+                    {
+                        s.loopback.take();
+                    }
+                    return Err(format!("Cannot start FFmpeg: {e}"));
                 }
-                return Err(format!("Cannot start FFmpeg: {e}"));
             }
         };
-        s.job = match crate::job::ProcessJob::attach(&child) {
-            Ok(job) => Some(job),
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                stop_screens(&mut s.screens);
-                stop_devices(&mut s.devices);
-                return Err(format!("Cannot isolate capture process: {e}"));
-            }
-        };
+        if let Some(process) = &mut child {
+            s.job = match crate::job::ProcessJob::attach(process) {
+                Ok(job) => Some(job),
+                Err(e) => {
+                    let _ = process.kill();
+                    let _ = process.wait();
+                    stop_screens(&mut s.screens);
+                    stop_devices(&mut s.devices);
+                    return Err(format!("Cannot isolate capture process: {e}"));
+                }
+            };
+        }
         s.started = Instant::now();
         s.feeder = Some(FrameFeeder::start(
             frame_input,
@@ -957,7 +987,10 @@ impl MediaEngine {
             pointer_tiles,
         ));
         thread::sleep(Duration::from_millis(120));
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+        if let Some(status) = match &mut child {
+            Some(process) => process.try_wait().map_err(|e| e.to_string())?,
+            None => None,
+        } {
             s.pointer.take();
             stop_screens(&mut s.screens);
             #[cfg(windows)]
@@ -969,7 +1002,7 @@ impl MediaEngine {
                 fs::read_to_string(&s.log).unwrap_or_default()
             ));
         }
-        s.child = Some(child);
+        s.child = child;
         s.parts.push(output);
         if let Some(camera_output) = camera_output {
             s.camera_parts.push(camera_output);
@@ -985,9 +1018,10 @@ impl MediaEngine {
         Ok(())
     }
     fn finish_part(&self, s: &mut RecordingSession) -> Result<()> {
-        let Some(mut child) = s.child.take() else {
+        if !s.active() {
             return Ok(());
-        };
+        }
+        let child = s.child.take();
         if let Some(feeder) = &s.feeder {
             feeder
                 .stop
@@ -999,8 +1033,11 @@ impl MediaEngine {
             }
         }
         self.collect_part_diagnostics(s);
-        // EOF drains the video queue before stopping. Sending q immediately drops queued 4K frames.
+        // EOF drains the video queue before stopping (sending q drops queued
+        // 4K frames); the GPU encoder finishes its file as the feeder stops.
+        let failure = s.feeder.as_ref().map(|f| f.failure.clone());
         s.feeder.take();
+        let encoding_failed = failure.and_then(|f| f.lock().unwrap().take());
         self.lock_window_view(false);
         // Devices stop with "q" (their live inputs never end on their own);
         // the video encoder finishes by itself once the frame input closes.
@@ -1010,20 +1047,23 @@ impl MediaEngine {
             }
         }
         let deadline = Instant::now() + Duration::from_secs(15);
-        let status = loop {
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                break status;
-            }
-            if Instant::now() > deadline {
-                stop_devices(&mut s.devices);
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "Capture did not finalize; recoverable files: {}",
-                    s.dir.display()
-                ));
-            }
-            thread::sleep(Duration::from_millis(50));
+        let succeeded = match child {
+            Some(mut child) => loop {
+                if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                    break status.success();
+                }
+                if Instant::now() > deadline {
+                    stop_devices(&mut s.devices);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "Capture did not finalize; recoverable files: {}",
+                        s.dir.display()
+                    ));
+                }
+                thread::sleep(Duration::from_millis(50));
+            },
+            None => encoding_failed.is_none(),
         };
         s.elapsed += s.started.elapsed().as_secs_f64();
         s.feeder.take();
@@ -1038,10 +1078,10 @@ impl MediaEngine {
         if let (Some(last), Ok(log)) = (s.diagnostics.last_mut(), fs::read_to_string(&s.log)) {
             last["ffmpegLog"] = serde_json::json!(log_tail(&log, 30));
         }
-        if !status.success() {
+        if !succeeded {
             return Err(format!(
                 "Capture failed: {}",
-                fs::read_to_string(&s.log).unwrap_or_default()
+                encoding_failed.unwrap_or_else(|| fs::read_to_string(&s.log).unwrap_or_default())
             ));
         }
         let duration = packet_duration(
@@ -1315,9 +1355,13 @@ pub(crate) fn packet_duration(ffprobe: &Path, path: &Path, fps: u32) -> Result<f
     Ok(count as f64 / f64::from(fps))
 }
 impl RecordingSession {
+    /// A part is being recorded (encoder process or GPU feeder running).
+    fn active(&self) -> bool {
+        self.child.is_some() || self.feeder.is_some()
+    }
     fn status(&self) -> RecordingStatus {
         RecordingStatus {
-            state: if self.child.is_some() {
+            state: if self.active() {
                 "recording"
             } else {
                 "paused"
@@ -1325,7 +1369,7 @@ impl RecordingSession {
             .into(),
             output_path: self.options.output_path.clone(),
             elapsed: self.elapsed
-                + if self.child.is_some() {
+                + if self.active() {
                     self.started.elapsed().as_secs_f64()
                 } else {
                     0.0
@@ -1355,13 +1399,18 @@ struct FeedStats {
 }
 struct FrameFeeder {
     stats: std::sync::Arc<std::sync::Mutex<FeedStats>>,
+    /// Why encoding failed (GPU encoder), once the feeder has stopped.
+    failure: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// Named pipe still waiting for ffmpeg, woken on drop so the thread can exit.
     pipe_name: Option<String>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
-/// Where the feeder writes raw frames for ffmpeg.
+/// Where the feeder sends frames: raw frames to an ffmpeg process, or (the
+/// recording) the GPU encoder, the picture never leaving video memory.
 enum FrameInput {
+    #[cfg(windows)]
+    Gpu(GpuSink),
     /// Loopback TCP (kept for tests and non-Windows builds).
     #[cfg_attr(windows, allow(dead_code))]
     Tcp(std::net::TcpListener),
@@ -1369,6 +1418,63 @@ enum FrameInput {
     #[cfg(windows)]
     Pipe(crate::pipe::FramePipe),
 }
+/// Recording on the GPU: captured pictures (textures of the capture device)
+/// cropped or fitted into `fit`, converted to NV12 and encoded by NVENC.
+#[cfg(windows)]
+struct GpuSink {
+    encoder: dogsc_gpu::Encoder,
+    context: std::sync::Arc<crate::monitor::GpuContext>,
+    size: (u32, u32),
+    crop: [f32; 4],
+    fit: [f32; 4],
+}
+// The encoder is used by the feeder thread alone; its device is
+// multithread-protected.
+#[cfg(windows)]
+unsafe impl Send for GpuSink {}
+
+/// NVENC for recordings: low latency, constant quality 20, no B-frames, a
+/// keyframe a second; fragmented MP4 (1 s fragments) so a crash loses at most
+/// the last second.
+#[cfg(windows)]
+fn gpu_sink(engine: &MediaEngine, output: &Path, fps: u32, source: (u32, u32), size: (u32, u32)) -> Result<GpuSink> {
+    let runtime = engine.ffmpeg.parent().filter(|d| !d.as_os_str().is_empty()).ok_or("Recording needs the bundled FFmpeg runtime")?;
+    dogsc_gpu::load(runtime)?;
+    let context = crate::monitor::gpu_context()?;
+    let encoder = dogsc_gpu::Encoder::open_with(
+        &context.gpu,
+        output,
+        "h264_nvenc",
+        &format!("preset=p2:tune=ll:rc=vbr:cq=20:b=0:bf=0:g={fps}"),
+        "movflags=frag_keyframe+empty_moov:frag_duration=1000000:flush_packets=1",
+        size.0,
+        size.1,
+        fps,
+    )?;
+    // As recording_filter: the same size is an even crop; another (the
+    // source changed size after a pause) is fitted inside, centred.
+    let (sw, sh) = (source.0 as f64, source.1 as f64);
+    let (crop, fit) = if (source.0 & !1, source.1 & !1) == size {
+        ([0.0, 0.0, size.0 as f32, size.1 as f32], [0.0, 0.0, size.0 as f32, size.1 as f32])
+    } else {
+        let scale = (size.0 as f64 / sw).min(size.1 as f64 / sh);
+        let (w, h) = (((sw * scale) as u32 & !1).max(2) as f64, ((sh * scale) as u32 & !1).max(2) as f64);
+        let (x, y) = (((size.0 as f64 - w) / 2.0).floor(), ((size.1 as f64 - h) / 2.0).floor());
+        ([0.0, 0.0, sw as f32, sh as f32], [x as f32, y as f32, w as f32, h as f32])
+    };
+    Ok(GpuSink { encoder, context, size, crop, fit })
+}
+
+#[cfg(windows)]
+impl GpuSink {
+    fn encode(&mut self, frame: &crate::monitor::Frame) -> Result<()> {
+        let picture = frame.gpu.as_ref().ok_or("Capture picture is not on the GPU")?;
+        let (texture, slice) = self.encoder.frame()?;
+        self.context.converter.to_nv12(&self.context.gpu, &picture.texture, self.crop, (&texture, slice), self.size, self.fit)?;
+        self.encoder.submit()
+    }
+}
+
 impl FrameInput {
     /// The production input and the ffmpeg `-i` argument that reads it.
     fn open() -> Result<(Self, String)> {
@@ -1412,15 +1518,25 @@ impl FrameFeeder {
         let halted = stop.clone();
         let stats = Arc::new(std::sync::Mutex::new(FeedStats::default()));
         let counters = stats.clone();
+        let failure = Arc::new(std::sync::Mutex::new(None));
+        let failed = failure.clone();
         #[cfg(windows)]
         let pipe_name = match &input {
             FrameInput::Pipe(pipe) => Some(pipe.name().to_owned()),
-            FrameInput::Tcp(_) => None,
+            _ => None,
         };
         #[cfg(not(windows))]
         let pipe_name: Option<String> = None;
         let thread = thread::spawn(move || {
-            let mut input: Box<dyn Write + Send> = match input {
+            /// Frames go to a byte stream (ffmpeg) or the GPU encoder.
+            enum Output {
+                Bytes(Box<dyn Write + Send>),
+                #[cfg(windows)]
+                Gpu(GpuSink),
+            }
+            let mut input: Output = match input {
+                #[cfg(windows)]
+                FrameInput::Gpu(sink) => Output::Gpu(sink),
                 FrameInput::Tcp(listener) => {
                     let _ = listener.set_nonblocking(true);
                     let stream = loop {
@@ -1435,7 +1551,7 @@ impl FrameFeeder {
                     let _ = stream.set_nonblocking(false);
                     let _ = stream.set_nodelay(true);
                     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
-                    Box::new(stream)
+                    Output::Bytes(Box::new(stream))
                 }
                 #[cfg(windows)]
                 FrameInput::Pipe(pipe) => {
@@ -1443,7 +1559,7 @@ impl FrameFeeder {
                     if pipe.connect().is_err() || halted.load(Ordering::Acquire) {
                         return;
                     }
-                    Box::new(pipe)
+                    Output::Bytes(Box::new(pipe))
                 }
             };
             let start = match &clock {
@@ -1494,7 +1610,11 @@ impl FrameFeeder {
                         break;
                     }
                     let writing = Instant::now();
-                    let result = input.write_all(&frame.pixels);
+                    let result = match &mut input {
+                        Output::Bytes(bytes) => bytes.write_all(&frame.pixels).map_err(|e| e.to_string()),
+                        #[cfg(windows)]
+                        Output::Gpu(sink) => sink.encode(&frame),
+                    };
                     {
                         let write_ms = writing.elapsed().as_secs_f64() * 1000.0;
                         let mut c = counters.lock().unwrap();
@@ -1517,9 +1637,17 @@ impl FrameFeeder {
                     thread::sleep(Duration::from_millis(5));
                 }
             }
+            // The GPU encoder writes out what it still holds and closes the file.
+            #[cfg(windows)]
+            if let Output::Gpu(sink) = input {
+                if let Err(error) = sink.encoder.finish() {
+                    *failed.lock().unwrap() = Some(error);
+                }
+            }
         });
         Self {
             stats,
+            failure,
             stop,
             pipe_name,
             thread: Some(thread),
@@ -1615,7 +1743,7 @@ mod shared_capture_tests {
             .spawn()
             .unwrap();
         let latest = Arc::new(Mutex::new(crate::monitor::Latest {
-            frame: Some(Arc::new(crate::monitor::Frame { pixels: [30, 90, 200, 255].repeat(3840 * 2160), width: 3840, height: 2160 })),
+            frame: Some(Arc::new(crate::monitor::Frame { pixels: [30, 90, 200, 255].repeat(3840 * 2160), width: 3840, height: 2160, gpu: None })),
             count: 1,
             ..Default::default()
         }));
@@ -1699,6 +1827,7 @@ mod shared_capture_tests {
                         pixels: [picture, 0, 0, 255].repeat(64),
                         width: 8,
                         height: 8,
+                        gpu: None,
                     }));
                     state.slot = Some((grid_origin, slot));
                 }
@@ -1738,6 +1867,7 @@ mod shared_capture_tests {
                 pixels: pixels.clone(),
                 width: 2048,
                 height: 1024,
+                gpu: None,
             })),
             count: 1,
             error: None,

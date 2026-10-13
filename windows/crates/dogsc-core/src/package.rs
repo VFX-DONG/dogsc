@@ -90,7 +90,7 @@ pub fn load_project_package(
             ));
         }
     }
-    if let Some(path) = result.project.canvas.background.strip_prefix("image:") {
+    if let Some((prefix, path)) = result.project.canvas.background_file() {
         let path = if Path::new(path).is_absolute() {
             Path::new(path).to_path_buf()
         } else {
@@ -98,11 +98,11 @@ pub fn load_project_package(
         };
         if !path.is_file() {
             result.warnings.push(format!(
-                "Project background image is missing: {}",
+                "Project background media is missing: {}",
                 path.display()
             ));
         }
-        result.project.canvas.background = format!("image:{}", path.to_string_lossy());
+        result.project.canvas.background = format!("{prefix}{}", path.to_string_lossy());
     }
     result.project.extra.insert(
         "packageRoot".into(),
@@ -176,9 +176,9 @@ pub fn save_project_package(project: &Project, destination: &Path) -> CoreResult
         };
         relocated.insert(original, path.clone());
     }
-    if let Some(path) = persisted.canvas.background.strip_prefix("image:") {
+    if let Some((prefix, path)) = persisted.canvas.background_file() {
         persisted.canvas.background = format!(
-            "image:{}",
+            "{prefix}{}",
             portable_auxiliary_path(path, &destination, project)?
         );
     }
@@ -206,9 +206,9 @@ pub fn save_project_package(project: &Project, destination: &Path) -> CoreResult
                 .into_owned();
         }
     }
-    if let Some(path) = persisted.canvas.background.strip_prefix("image:") {
+    if let Some((prefix, path)) = persisted.canvas.background_file() {
         persisted.canvas.background = format!(
-            "image:{}",
+            "{prefix}{}",
             package_asset_path(&destination, path)?.to_string_lossy()
         );
     }

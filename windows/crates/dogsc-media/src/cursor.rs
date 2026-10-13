@@ -1,8 +1,7 @@
 //! Export-side cursor sprites and click feedback.
 //!
 //! Sprite shapes come from `shared/cursor-styles.json`, the same file the
-//! WebView preview draws with SVG, and the click equations mirror
-//! `clickPrimitives` in `src/cursorStyles.ts`.
+//! WebView draws with SVG; the click effects are `dogsc_core::click_geometry`.
 
 use serde::Deserialize;
 use std::{collections::HashMap, sync::OnceLock};
@@ -236,70 +235,6 @@ impl SpriteCache {
     }
 }
 
-pub enum ClickPrimitive {
-    Ring { radius: f64, width: f64, alpha: f64 },
-    Disc { radius: f64, alpha: f64 },
-    Glow { radius: f64, alpha: f64 },
-    Dot { x: f64, y: f64, radius: f64, alpha: f64 },
-}
-
-fn ease_out_cubic(t: f64) -> f64 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
-}
-
-/// Mirrors `clickPrimitives` in src/cursorStyles.ts. The ripple style keeps the
-/// original ring and is drawn by the caller.
-pub fn click_primitives(style: &str, progress: f64, base: f64, envelope: f64) -> Vec<ClickPrimitive> {
-    let p = progress.clamp(0.0, 1.0);
-    let e = ease_out_cubic(p);
-    let h = base;
-    if envelope <= 0.0 || p >= 1.0 {
-        return vec![];
-    }
-    match style {
-        "glow" => vec![ClickPrimitive::Glow { radius: h * (0.3 + 0.8 * e), alpha: envelope * (1.0 - p).sqrt() }],
-        "pulse" => {
-            let mut parts = vec![ClickPrimitive::Ring { radius: h * (0.25 + 0.625 * e), width: (h * 0.07).max(1.0), alpha: envelope }];
-            if p <= 0.55 {
-                parts.push(ClickPrimitive::Disc {
-                    radius: h * 0.275 * (std::f64::consts::PI * (p / 0.55).min(1.0)).sin(),
-                    alpha: envelope * 0.6 * (1.0 - p / 0.55),
-                });
-            }
-            parts
-        }
-        "burst" => {
-            let d = h * (0.2 + 0.4 * e);
-            let r = h * 0.06 * (1.0 - p);
-            vec![
-                ClickPrimitive::Disc { radius: h * 0.25 * (1.0 - p), alpha: envelope },
-                ClickPrimitive::Ring { radius: h * (0.15 + 0.6 * e), width: (h * 0.04).max(1.0), alpha: envelope * 0.8 },
-                ClickPrimitive::Dot { x: d, y: 0.0, radius: r, alpha: envelope },
-                ClickPrimitive::Dot { x: -d, y: 0.0, radius: r, alpha: envelope },
-                ClickPrimitive::Dot { x: 0.0, y: d, radius: r, alpha: envelope },
-                ClickPrimitive::Dot { x: 0.0, y: -d, radius: r, alpha: envelope },
-            ]
-        }
-        _ => vec![],
-    }
-}
-
-/// Alpha of the click primitives at an offset from the hotspot.
-pub fn click_alpha_at(parts: &[ClickPrimitive], dx: f64, dy: f64) -> f64 {
-    let r = dx.hypot(dy);
-    let mut out = 0.0f64;
-    for part in parts {
-        let a = match *part {
-            ClickPrimitive::Ring { radius, width, alpha } => alpha * (width / 2.0 + 0.5 - (r - radius).abs()).clamp(0.0, 1.0),
-            ClickPrimitive::Disc { radius, alpha } => alpha * (radius + 0.5 - r).clamp(0.0, 1.0),
-            ClickPrimitive::Glow { radius, alpha } => if radius > 0.0 { alpha * (1.0 - r / radius).clamp(0.0, 1.0) } else { 0.0 },
-            ClickPrimitive::Dot { x, y, radius, alpha } => alpha * (radius + 0.5 - (dx - x).hypot(dy - y)).clamp(0.0, 1.0),
-        };
-        out = a + out * (1.0 - a);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,16 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn click_styles_match_preview_equations() {
-        assert!(click_primitives("ripple", 0.3, 24.0, 1.0).is_empty());
-        assert!(click_primitives("glow", 1.0, 24.0, 1.0).is_empty());
-        let glow = click_primitives("glow", 0.0, 20.0, 0.8);
-        assert!(matches!(glow[0], ClickPrimitive::Glow { radius, alpha } if (radius - 6.0).abs() < 1e-12 && (alpha - 0.8).abs() < 1e-12));
-        let pulse = click_primitives("pulse", 0.6, 40.0, 1.0);
-        assert_eq!(pulse.len(), 1, "inner disc ends after 55%");
-        let burst = click_primitives("burst", 0.5, 40.0, 1.0);
-        assert_eq!(burst.len(), 6);
-        assert!(click_alpha_at(&burst, 0.0, 0.0) > 0.9);
-        assert!(click_alpha_at(&[], 3.0, 3.0) == 0.0);
+    fn not_allowed_draws_a_ring() {
+        assert!(style_ids().contains(&"not-allowed"));
     }
 }

@@ -48,14 +48,16 @@ export function timelineTrackItems(project: Project | null, hidden: HiddenTimeli
   return sorted.map(track => ({...track, count: project?.[track.kind]?.length || 0, visible: !hidden[track.kind]}));
 }
 export interface ZoomPhaseSegment { kind:"enter"|"hold"|"exit"; label:string; start:number; duration:number; fraction:number }
-/** Windows zooms currently use symmetric transitions INSIDE duration. Swift's
- * independent post-clip exitDuration is not consumed by this renderer. */
-export function zoomPhaseSegments(zoom: Pick<Zoom,"duration"|"transition"|"scale">): ZoomPhaseSegment[] {
+/** Enter and hold fill the clip; the return follows it (macOS semantics). */
+export function zoomPhaseSegments(zoom: Pick<Zoom,"duration"|"transition"|"scale"|"exitDuration">): ZoomPhaseSegment[] {
   const duration = zoom.duration;
   if (!Number.isFinite(duration) || duration <= 0) return [];
-  const enter = zoom.scale === 1 ? 0 : Math.max(0,Math.min(Number.isFinite(zoom.transition) ? zoom.transition : 0,duration/2));
-  const phases: Array<[ZoomPhaseSegment["kind"],string,number,number]> = [["enter",t("进入"),0,enter],["hold",t("保持"),enter,duration-2*enter],["exit",t("退出"),duration-enter,enter]];
-  return phases.filter(([, , , length])=>length>0).map(([kind,label,start,length])=>({kind,label,start,duration:length,fraction:length/duration}));
+  const finite = (v: number | undefined) => Number.isFinite(v) ? Math.max(0, v as number) : 0;
+  const enter = zoom.scale === 1 ? 0 : Math.min(finite(zoom.transition), duration);
+  const exit = zoom.scale === 1 ? 0 : finite(zoom.exitDuration);
+  const total = duration + exit;
+  const phases: Array<[ZoomPhaseSegment["kind"],string,number,number]> = [["enter",t("进入"),0,enter],["hold",t("保持"),enter,duration-enter],["exit",t("退出"),duration,exit]];
+  return phases.filter(([, , , length])=>length>0).map(([kind,label,start,length])=>({kind,label,start,duration:length,fraction:length/total}));
 }
 export function timelineHoverTime(clientX:number, viewportLeft:number, scrollLeft:number, pixelsPerSecond:number, duration:number): number | null {
   if (![clientX,viewportLeft,scrollLeft,pixelsPerSecond,duration].every(Number.isFinite) || pixelsPerSecond<=0 || duration<=0) return null;

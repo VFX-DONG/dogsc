@@ -63,11 +63,15 @@ fn main() -> Result<(), String> {
             layers: vec![(&source, [0.0, 0.0, sw, sh])],
             cursor: None,
             chrome: false,
+            insets: [0.0; 4],
+            outer_radius: 0.0,
+            background: dogsc_gpu::Background::Picture,
             motion: None,
             sprites: vec![],
             focus: None,
             redactions: vec![],
             camera: None,
+            backdrop: Default::default(),
         };
         let (texture, index) = encoder.frame()?;
         renderer.render(&gpu, &frame, dogsc_gpu::Output::Nv12(&texture, index))?;

@@ -1,0 +1,6 @@
+/* Static canvas export: keep native dimensions and isolate it from the application. */
+html, body { margin: 0; background: #17191e; color-scheme: dark; }
+[data-pencil-id][style*="box-sizing: content-box"] { box-sizing: border-box !important; }
+[data-reference-link] { cursor: pointer; }
+[data-reference-link]:focus-visible { outline: 2px solid #9bbce9 !important; outline-offset: 2px; }
+[data-reference-link]:hover { filter: brightness(1.12); }

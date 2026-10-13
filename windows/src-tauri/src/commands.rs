@@ -779,7 +779,7 @@ pub async fn get_media_properties(
 }
 fn allow_project_media(app: &AppHandle, project: &Project) -> Result<()> {
     allow_media(app, &project.source_path)?;
-    if let Some(path) = project.canvas.background.strip_prefix("image:") {
+    if let Some((_, path)) = project.canvas.background_file() {
         allow_media(app, path)?;
     }
     for path in std::iter::once(&project.camera.source_path)

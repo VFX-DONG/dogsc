@@ -1,26 +1,40 @@
 //! Portable project model and editing rules. Seconds use a source clock for
 //! recorded events and an output clock for authored animation.
+mod autozoom;
+mod camera;
 mod canvas;
 mod cursor;
 mod effects;
-mod expressions;
+mod frame;
+mod intro;
 mod legacy;
+mod motion;
 mod package;
 mod placement;
+mod pointer;
 mod prepared;
+mod screen_geometry;
 mod screens;
 mod sources;
+mod stickers;
 mod timeline;
+pub use autozoom::*;
+pub use camera::*;
 pub use canvas::*;
 pub use cursor::*;
 pub use effects::*;
-pub use expressions::*;
+pub use frame::*;
+pub use intro::*;
 pub use legacy::*;
+pub use motion::*;
 pub use package::*;
 pub use placement::*;
+pub use pointer::*;
 pub use prepared::*;
+pub use screen_geometry::*;
 pub use screens::*;
 pub use sources::*;
+pub use stickers::*;
 pub use timeline::*;
 #[cfg(test)]
 mod tests;
@@ -95,6 +109,20 @@ pub struct Canvas {
     pub border_width: f64,
     pub border_color: String,
     pub frame_style: String,
+    /// Size and opacity of a pattern background's lines or dots.
+    pub pattern_scale: f64,
+    pub pattern_opacity: f64,
+    /// The frame's size (0.6...1.6) and toolbar height (0.65...1.6).
+    pub frame_scale: f64,
+    pub toolbar_scale: f64,
+    /// Corner radii of the frame and its content (0...160); none: the style's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_outer_radius: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_content_radius: Option<f64>,
+    /// A window frame's title and a browser frame's address.
+    pub frame_title: String,
+    pub frame_address: String,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -114,10 +142,26 @@ impl Default for Canvas {
             border_width: 0.0,
             border_color: "#FFFFFF".into(),
             frame_style: "none".into(),
+            pattern_scale: 1.0,
+            pattern_opacity: 1.0,
+            frame_scale: 1.0,
+            toolbar_scale: 1.0,
+            frame_outer_radius: None,
+            frame_content_radius: None,
+            frame_title: String::new(),
+            frame_address: String::new(),
             // New projects start at 2K 16:9, 30 fps; the editor keeps the
             // project plane equal to this format.
             extra: default_format_extra(),
         }
+    }
+}
+
+impl Canvas {
+    /// A background image or video file: its prefix ("image:" or "video:")
+    /// and path.
+    pub fn background_file(&self) -> Option<(&'static str, &str)> {
+        ["image:", "video:"].into_iter().find_map(|prefix| self.background.strip_prefix(prefix).map(|path| (prefix, path)))
     }
 }
 
@@ -131,26 +175,103 @@ fn default_format_extra() -> Extra {
     extra
 }
 
+/// A zoom: enters over `transition` from `start`, holds until
+/// `start + duration`, then returns over `exit_duration` (macOS semantics).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "ZoomRecord")]
 pub struct Zoom {
-    #[serde(default = "new_id")]
     pub id: String,
     pub start: f64,
+    /// Enter and hold; the return follows.
     pub duration: f64,
     pub scale: f64,
-    #[serde(default = "center")]
     pub x: f64,
-    #[serde(default = "center")]
     pub y: f64,
-    #[serde(default = "transition")]
+    /// Enter duration.
     pub transition: f64,
-    #[serde(default = "default_origin")]
+    pub exit_duration: f64,
+    pub easing: Easing,
+    pub custom_curve: BezierCurve,
+    /// Phase an enter or return resumes from after a cut (0 = from its start).
+    pub enter_progress_offset: f64,
+    pub exit_progress_offset: f64,
+    /// Authored transition lengths kept through edits that shorten them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_enter_duration: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_exit_duration: Option<f64>,
     pub origin: String,
-    #[serde(default)]
     pub focus_effect: Option<FocusEffect>,
-    #[serde(default, flatten)]
+    #[serde(flatten)]
     pub extra: Extra,
+}
+/// A stored zoom. Without `exitDuration` it is an older Windows zoom whose
+/// duration included symmetric enter and exit ramps of min(transition,
+/// duration / 2), eased with smoothstep; cubic is the nearest preset.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ZoomRecord {
+    #[serde(default = "new_id")]
+    id: String,
+    start: f64,
+    duration: f64,
+    scale: f64,
+    #[serde(default = "center")]
+    x: f64,
+    #[serde(default = "center")]
+    y: f64,
+    #[serde(default = "transition")]
+    transition: f64,
+    #[serde(default)]
+    exit_duration: Option<f64>,
+    #[serde(default)]
+    easing: Easing,
+    #[serde(default)]
+    custom_curve: BezierCurve,
+    #[serde(default)]
+    enter_progress_offset: f64,
+    #[serde(default)]
+    exit_progress_offset: f64,
+    #[serde(default)]
+    preferred_enter_duration: Option<f64>,
+    #[serde(default)]
+    preferred_exit_duration: Option<f64>,
+    #[serde(default = "default_origin")]
+    origin: String,
+    #[serde(default)]
+    focus_effect: Option<FocusEffect>,
+    #[serde(default, flatten)]
+    extra: Extra,
+}
+impl From<ZoomRecord> for Zoom {
+    fn from(r: ZoomRecord) -> Self {
+        let (duration, transition, exit_duration) = match r.exit_duration {
+            Some(exit) => (r.duration, r.transition, exit),
+            None => {
+                let ramp = r.transition.min(r.duration / 2.0).max(0.0);
+                (r.duration - ramp, ramp, ramp)
+            }
+        };
+        Zoom {
+            id: r.id,
+            start: r.start,
+            duration,
+            scale: r.scale,
+            x: r.x,
+            y: r.y,
+            transition,
+            exit_duration,
+            easing: r.easing,
+            custom_curve: r.custom_curve,
+            enter_progress_offset: r.enter_progress_offset,
+            exit_progress_offset: r.exit_progress_offset,
+            preferred_enter_duration: r.preferred_enter_duration,
+            preferred_exit_duration: r.preferred_exit_duration,
+            origin: r.origin,
+            focus_effect: r.focus_effect,
+            extra: r.extra,
+        }
+    }
 }
 impl Zoom {
     pub fn new(start: f64, duration: f64, scale: f64, x: f64, y: f64) -> Self {
@@ -162,6 +283,13 @@ impl Zoom {
             x,
             y,
             transition: transition(),
+            exit_duration: transition(),
+            easing: Easing::Cubic,
+            custom_curve: BezierCurve::CUBIC,
+            enter_progress_offset: 0.0,
+            exit_progress_offset: 0.0,
+            preferred_enter_duration: None,
+            preferred_exit_duration: None,
             origin: default_origin(),
             focus_effect: None,
             extra: Extra::new(),
@@ -236,6 +364,8 @@ pub struct Project {
     pub stickers: Vec<Sticker>,
     #[serde(default)]
     pub redactions: Vec<Redaction>,
+    #[serde(default)]
+    pub motion: MotionSettings,
     /// Original macOS document. Unimplemented fields survive Windows save/load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_document: Option<Value>,
@@ -280,6 +410,7 @@ impl Project {
             camera_motions: vec![],
             stickers: vec![],
             redactions: vec![],
+            motion: MotionSettings::default(),
             legacy_document: None,
             extra: Extra::new(),
         }
@@ -338,14 +469,21 @@ impl Project {
             return Err("Output duration overflow".into());
         }
         for z in &self.zooms {
-            if [z.start, z.duration, z.scale, z.x, z.y, z.transition]
+            let curve = [z.custom_curve.x1, z.custom_curve.y1, z.custom_curve.x2, z.custom_curve.y2];
+            if [z.start, z.duration, z.scale, z.x, z.y, z.transition, z.exit_duration, z.enter_progress_offset, z.exit_progress_offset]
                 .iter()
+                .chain(&curve)
+                .chain(z.preferred_enter_duration.iter())
+                .chain(z.preferred_exit_duration.iter())
                 .any(|n| !n.is_finite())
                 || z.start < 0.0
                 || z.duration <= 0.0
                 || z.scale < 1.0
                 || z.scale > 20.0
                 || z.transition < 0.0
+                || z.exit_duration < 0.0
+                || !(0.0..=1.0).contains(&z.enter_progress_offset)
+                || !(0.0..=1.0).contains(&z.exit_progress_offset)
                 || !(0.0..=1.0).contains(&z.x)
                 || !(0.0..=1.0).contains(&z.y)
             {

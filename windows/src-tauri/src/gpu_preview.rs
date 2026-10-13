@@ -33,6 +33,8 @@ enum Message {
     /// The monitor window (its handle and client size, physical pixels), or none.
     Monitor(Option<(isize, u32, u32)>),
     MonitorSize(u32, u32),
+    /// Preview quality: the fraction of the full preview size drawn (1, ½, ¼).
+    Quality(f64),
     /// A (re)loaded page: forget the project and announce the next frame.
     Reset,
     Stop,
@@ -121,6 +123,12 @@ pub fn gpu_preview_play(from: f64, preview: State<'_, GpuPreview>) -> Result<()>
 #[tauri::command]
 pub fn gpu_preview_pause(preview: State<'_, GpuPreview>) -> Result<()> {
     preview.send(Message::Pause)
+}
+
+/// Draw the preview at `scale` (1, 0.5 or 0.25) of its full size.
+#[tauri::command]
+pub fn gpu_preview_quality(scale: f64, preview: State<'_, GpuPreview>) -> Result<()> {
+    preview.send(Message::Quality(if scale.is_finite() { scale.clamp(0.125, 1.0) } else { 1.0 }))
 }
 
 #[tauri::command]
@@ -279,6 +287,7 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
     let mut announced = false;
     let mut last_error = String::new();
     let mut monitor: Option<Monitor> = None;
+    let mut quality = 1.0f64;
     // Whether the last frame drawn showed the right pictures, and whether
     // idle decoding ahead has more to do.
     let (mut exact, mut prefetching) = (true, false);
@@ -441,6 +450,7 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
                         m.size = (width, height);
                     }
                 }
+                Message::Quality(scale) => quality = scale,
                 Message::Stop => {
                     if let Some(surface) = &surface {
                         let _ = surface.place(0.0, 0.0, false);
@@ -481,14 +491,7 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
             }
             continue;
         }
-        // One frame for every view, at the largest view's size; each view
-        // shows it scaled (the viewer and the monitor are always the same frame).
         let monitor_size = monitor.as_ref().map(|m| m.size).unwrap_or((0, 0));
-        let size = if !monitor_on || (main_on && width as u64 * height as u64 >= monitor_size.0 as u64 * monitor_size.1 as u64) {
-            (width, height)
-        } else {
-            monitor_size
-        };
         let result = (|| -> Result<()> {
             if main_on && surface.is_none() {
                 surface = Some(dogsc_gpu::Surface::new(&gpu, hwnd, width, height)?);
@@ -498,6 +501,8 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
                 target.place(x as f32, y as f32, true)?;
             }
             let Some(p) = &project else { return Ok(()) };
+            let views = [main_on.then_some((width, height)), monitor_on.then_some(monitor_size)];
+            let size = preview_size(views.into_iter().flatten(), (p.width, p.height), quality);
             if frame.as_ref().is_none_or(|(_, s)| *s != size) {
                 if let Some((old, _)) = frame.take() {
                     compositor.release_output(&old);
@@ -570,5 +575,32 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
             }
             _ => {}
         }
+    }
+}
+
+/// The size of the frame every view shows (each letterboxes it): the
+/// project's picture fitted into the largest view, never larger than the
+/// project itself (its export), times `quality`; whole even pixels.
+fn preview_size(views: impl Iterator<Item = (u32, u32)>, project: (u32, u32), quality: f64) -> (u32, u32) {
+    let (pw, ph) = (project.0.max(2) as f64, project.1.max(2) as f64);
+    let fitted = views
+        .map(|(w, h)| (w as f64 / pw).min(h as f64 / ph))
+        .fold(0.0f64, f64::max);
+    let scale = fitted.min(1.0) * quality.clamp(0.125, 1.0);
+    let even = |v: f64| ((v * scale / 2.0).round() as u32 * 2).max(2);
+    (even(pw), even(ph))
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::preview_size;
+    #[test]
+    fn preview_fits_the_project_and_never_exceeds_it() {
+        // 2K project on a 4K monitor: drawn at 2K, not 4K.
+        assert_eq!(preview_size([(3840, 2160)].into_iter(), (2560, 1440), 1.0), (2560, 1440));
+        // 16:9 project on a 16:10 fullscreen: 16:9, letterboxed.
+        assert_eq!(preview_size([(2560, 1600)].into_iter(), (3840, 2160), 1.0), (2560, 1440));
+        // The larger of the viewer and the monitor, at half quality.
+        assert_eq!(preview_size([(960, 540), (1920, 1080)].into_iter(), (3840, 2160), 0.5), (960, 540));
     }
 }

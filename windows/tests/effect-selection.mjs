@@ -115,9 +115,14 @@ test("click forwards modifier event and drag preserves original callbacks",()=>{
   button.props.children[0].props.onPointerDown(pointer);assert.deepEqual(dragged[1],[pointer,"zooms","z1","start"]);
 });
 test("return tail reserves a lane without changing authored clip duration",()=>{
-  const p=fixture();p.screenMotions.push({id:"s2",start:6,duration:1,transition:.2,returnDuration:.2});
+  const p=fixture();p.screenMotions.push({id:"s2",start:6.1,duration:1,transition:.2,returnDuration:.2});
   const track=buildEffectTracks(p,{}).find(t=>t.kind==="screenMotions");
   assert.deepEqual(track.items.map(i=>i.lane),[0,1]);assert.equal(track.items[0].item.duration,3);
+});
+test("a clip touching the next one chains into it without a return tail",()=>{
+  const p=fixture();p.screenMotions.push({id:"s2",start:6,duration:1,transition:.2,returnDuration:.2});
+  const track=buildEffectTracks(p,{}).find(t=>t.kind==="screenMotions");
+  assert.deepEqual(track.items.map(i=>i.lane),[0,0]);assert.equal(track.items[0].shown.returnDuration,0);assert.notEqual(track.items[0].item.returnDuration,0);
 });
 test("return preview starts after the clip and uses its own temporal width",()=>{
   function nodes(node){if(Array.isArray(node))return node.flatMap(nodes);if(!node||typeof node!=="object")return[];return[node,...nodes(node.props?.children)];}

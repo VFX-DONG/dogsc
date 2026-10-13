@@ -1,6 +1,6 @@
 [package]
 name = "dogsc-windows"
-version = "0.1.45"
+version = "0.1.47"
 description = "DogSC Windows desktop port"
 edition = "2021"
 license = "MIT"

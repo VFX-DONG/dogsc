@@ -13,7 +13,8 @@ import { createPortal } from "react-dom";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { open, save, ask } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import EffectInspector, { FocusControls } from "./EffectInspector";
+import EffectInspector, { EasingControls, FocusControls } from "./EffectInspector";
+import { motionOf } from "./motion";
 import AppShell from "./layout/AppShell";
 import MenuBar, { type MenuDefinition } from "./layout/MenuBar";
 import StatusBar, { type StatusItem } from "./layout/StatusBar";
@@ -82,6 +83,8 @@ import { createSceneEvaluator, cropOf, sceneAt } from "./scene";
 import { applyProjectFormat, exportDimensions as formatExportDimensions, projectFormat, setProjectFormat, EXPORT_SCALES } from "./projectFormat";
 import CanvasInspector from "./CanvasInspector";
 import { resolveCanvasRatio } from "./canvasRatio";
+import { backgroundPreview } from "./backgroundPreview";
+import { placeCamera } from "./camera";
 import { segmentDensity } from "./timelineGeometry";
 import { animateTrackOrder, trackPositions } from "./TimelineEffectTracks";
 import { DEFAULT_TRACK_ORDER, disabledTracks, loadTrackOrder, moveTrack, saveTrackOrder, withoutDisabledTracks } from "./trackLayout";
@@ -104,7 +107,9 @@ import {
   ChevronDown,
   CircleHelp,
   Clapperboard,
-  Clock3,
+  Radio,
+  PictureInPicture2,
+  Maximize,
   Copy,
   Crop,
   Expand,
@@ -1826,7 +1831,7 @@ function EditorApp() {
     try {
       if (kind === "screenMotions") item = makeScreenMotion(at, length);
       else if (kind === "redactions") item = makeRedaction(at, length);
-      else if (kind === "cameraMotions") item = makeCameraMotion(at, length, { x: 0.86, y: 0.72, roundness: 0.5, opacity: 1, shape: "circle", ...p.camera });
+      else if (kind === "cameraMotions") item = makeCameraMotion(at, length, { ...modelDefaults.camera, ...p.camera });
       else if (kind === "subtitles") { addSubtitle(); return; }
       else if (kind === "music") {
         if (!native) { report(t("素材导入需要 Windows 桌面应用")); return; }
@@ -1844,7 +1849,11 @@ function EditorApp() {
     } catch (error) { report(error); return; }
     if (!item) return;
     const created = item;
-    edit(project => { (project as unknown as Record<string, { id: string }[]>)[kind] = [...((project[kind] as { id: string }[] | undefined) || []), created]; });
+    edit(project => {
+      // A new camera motion is in the macOS layout; an older camera joins it.
+      if (kind === "cameraMotions") placeCamera(project, resolveCanvasRatio(project.canvas, project.width, project.height));
+      (project as unknown as Record<string, { id: string }[]>)[kind] = [...((project[kind] as { id: string }[] | undefined) || []), created];
+    });
     setHiddenTracks(value => ({ ...value, [kind]: false }));
     setCollapsedTracks(value => ({ ...value, [kind]: false }));
     setSelectionDomain("effects"); setSelectedClips([]); setPrimarySelected("");
@@ -1854,6 +1863,7 @@ function EditorApp() {
   }
   function addZoom() {
     if (!project) return;
+    const motion = motionOf(project);
     const z: Zoom = {
       id: uid(),
       start: Math.min(time, Math.max(0, duration - 0.2)),
@@ -1861,7 +1871,9 @@ function EditorApp() {
       scale: 1.5,
       x: 0.5,
       y: 0.5,
-      transition: 0.4,
+      transition: motion.defaultZoomTransitionDuration,
+      exitDuration: motion.defaultZoomTransitionDuration,
+      easing: motion.defaultZoomEasing,
       origin: "manual",
     };
     edit((p) => p.zooms.push(z));
@@ -1870,7 +1882,7 @@ function EditorApp() {
     setSelectedZoom(z.id);
     setPanel("motion");
     pause();
-    setTimeout(() => seek(z.start + Math.min(z.transition, z.duration / 2)), 0);
+    setTimeout(() => seek(z.start + Math.min(z.transition, z.duration)), 0);
   }
   function addMarker(at = time) {
     if (!project) return;
@@ -1912,14 +1924,18 @@ function EditorApp() {
   function zoomEdit(key: string, value: number | string) {
     edit((p) => {
       const z = p.zooms.find((x) => x.id === selectedZoom);
-      if (z) Object.assign(z, { [key]: value });
+      if (!z) return;
+      Object.assign(z, { [key]: value });
+      // An explicit transition length replaces the one kept through edits.
+      if (key === "transition") delete z.preferredEnterDuration;
+      if (key === "exitDuration") delete z.preferredExitDuration;
     });
     previewZoomTarget();
   }
   function previewZoomTarget() {
     if (playingRef.current) return;
     const z = projectRef.current?.zooms.find((x) => x.id === selectedZoom);
-    if (z) seek(z.start + Math.min(z.transition, z.duration / 2));
+    if (z) seek(z.start + Math.min(z.transition, z.duration));
   }
   async function pasteTimelineEffects(attributes: boolean) {
     const baseline = projectRef.current, copied = effectClipboard.current;
@@ -2141,7 +2157,14 @@ function EditorApp() {
   // The picture comes from the native GPU renderer (the export's), drawn under
   // the page; the page only keeps the canvas box and the subtitle handles.
   const [gpuCanvas, setGpuCanvas] = useState<HTMLDivElement | null>(null);
+  // Preview quality, remembered on this computer: the export's size, ½ or ¼.
+  const [previewQuality, setPreviewQuality] = useState(() => {
+    const saved = Number(localStorage.getItem("dogsc.previewQuality"));
+    return [1, 0.5, 0.25].includes(saved) ? saved : 1;
+  });
+  useEffect(() => { localStorage.setItem("dogsc.previewQuality", String(previewQuality)); }, [previewQuality]);
   const gpuPreview = useGpuPreview({
+    quality: previewQuality,
     enabled: gpuEnabled,
     canvas: showLive ? null : gpuCanvas,
     project: gpuProject,
@@ -2152,7 +2175,7 @@ function EditorApp() {
     canvasHeight = canvasWidth / ratio;
   const canvasBackground = project?.canvas.background.startsWith("image:")
     ? `url("${convertFileSrc(project.canvas.background.slice(6))}") center / cover`
-    : project?.canvas.background;
+    : backgroundPreview(project?.canvas.background);
   async function beginExport() {
     if (!project) return;
     try {
@@ -2923,10 +2946,6 @@ function EditorApp() {
         }
         viewer={
           <section className={`preview-area ${showLive ? "showing-live" : ""}`}>
-            <div className="preview-mode-switch" role="group" aria-label={t("预览模式")}>
-              <button aria-label={t("实时监看")} title={t("实时监看")} aria-pressed={showLive} onClick={() => { pause(); setPreviewMode("live"); }}><Clock3 size={17} /></button>
-              <button aria-label={t("时间轴预览")} title={t("时间轴预览")} disabled={duration <= 0} aria-pressed={!showLive} onClick={() => setPreviewMode("timeline")}><Clapperboard size={17} /></button>
-            </div>
             <div className={`preview-stage ${libraryDrop.previewActive ? "library-drop-active" : ""} ${viewerFullscreen ? "is-fullscreen" : ""}`} ref={previewStageRef} {...libraryDrop.previewHandlers}
               onDoubleClick={event => { if (viewerFullscreen && event.target === event.currentTarget) toggleViewerFullscreen(); }}>
               <ViewerChrome monitorOpen={monitorOpen} fullscreen={viewerFullscreen} playing={playing} time={time} duration={duration}
@@ -2979,17 +2998,6 @@ function EditorApp() {
                 </div>
               )}
             </div>
-            {project && (
-              <div className="preview-caption">
-                <span>
-                  {project.width} × {project.height}
-                </span>
-                <span>•</span>
-                <span>{project.fps} fps</span>
-                <span>•</span>
-                <span>{t("预览适应窗口")}</span>
-              </div>
-            )}
           </section>
         }
         inspector={<>
@@ -3044,7 +3052,7 @@ function EditorApp() {
                   {t("在播放头添加缩放")}
                 </button>
                 <p className="fine-print">
-                  {t("每个缩放片段会先放大到焦点、保持，再缩回原大小。持续时长包含进入和退出；过渡时长分别用于这两段动画。")}
+                  {t("每个缩放片段先放大到焦点并保持到片段结尾，结尾之后再缩回原大小；与下一段相接时直接过渡到下一段。")}
                 </p>
                 {zoom ? (
                   <>
@@ -3101,7 +3109,7 @@ function EditorApp() {
                       onChange={(v) => zoomEdit("start", v)}
                     />
                     <Range
-                      label={t("持续时长")}
+                      label={t("进入与保持时长")}
                       min={0.2}
                       max={Math.max(0.2, duration - zoom.start)}
                       step={0.1}
@@ -3110,16 +3118,35 @@ function EditorApp() {
                       onChange={(v) => zoomEdit("duration", v)}
                     />
                     <Range
-                      label={t("单侧过渡时长")}
+                      label={t("进入过渡")}
                       min={0}
-                      max={Math.min(2, zoom.duration / 2)}
+                      max={Math.min(5, zoom.duration)}
                       step={0.05}
                       unit="s"
                       value={zoom.transition}
                       onChange={(v) => zoomEdit("transition", v)}
                     />
+                    <Range
+                      label={t("缩回过渡")}
+                      min={0}
+                      max={5}
+                      step={0.05}
+                      unit="s"
+                      value={zoom.exitDuration}
+                      onChange={(v) => zoomEdit("exitDuration", v)}
+                    />
+                    <EasingControls
+                      easing={zoom.easing}
+                      curve={zoom.customCurve}
+                      onChange={(easing, customCurve) =>
+                        edit((p) => {
+                          const z = p.zooms.find((x) => x.id === zoom.id);
+                          if (z) Object.assign(z, { easing, customCurve });
+                        })
+                      }
+                    />
                     <p className="fine-print">
-                      {t("当前：放大 {enter} 秒 → 保持 {hold} 秒 → 缩回 {exit} 秒。", { enter: Math.min(zoom.transition, zoom.duration / 2).toFixed(2), hold: Math.max(0, zoom.duration - 2 * zoom.transition).toFixed(2), exit: Math.min(zoom.transition, zoom.duration / 2).toFixed(2) })}{t("暂停调参时显示放大后的构图，播放可查看完整动画。")}
+                      {t("当前：放大 {enter} 秒 → 保持 {hold} 秒 → 缩回 {exit} 秒。", { enter: Math.min(zoom.transition, zoom.duration).toFixed(2), hold: Math.max(0, zoom.duration - zoom.transition).toFixed(2), exit: zoom.exitDuration.toFixed(2) })}{t("暂停调参时显示放大后的构图，播放可查看完整动画。")}
                     </p>
                     <ZoomPhaseBar zoom={zoom} />
                     <FocusControls
@@ -3158,7 +3185,7 @@ function EditorApp() {
                   title={t("根据录制中的真实光标轨迹生成")}
                   onClick={() =>
                     native
-                      ? void nativeEdit({ type: "autoZoom", scale: 1.5 })
+                      ? void nativeEdit({ type: "autoZoom", scale: 1.6 })
                       : report(t("自动运镜需要桌面应用"))
                   }
                 >
@@ -3337,6 +3364,21 @@ function EditorApp() {
                 {timecode(time)}
                 <span> / {timecode(duration)}</span>
               </span>
+              {/* The viewer: live monitoring, preview quality, monitor window, fullscreen. */}
+              <div className="view-controls" role="group" aria-label={t("视图")}>
+                <IconButton icon={Radio} label={showLive ? t("返回时间轴预览") : t("实时监看")} active={showLive}
+                  disabled={showLive && duration <= 0}
+                  onClick={() => { if (showLive) setPreviewMode("timeline"); else { pause(); setPreviewMode("live"); } }} />
+                <select className="preview-quality" aria-label={t("预览画质")} title={t("预览画质")} value={previewQuality}
+                  onChange={(e) => setPreviewQuality(Number(e.target.value))}>
+                  <option value={1}>{t("原画")}</option>
+                  <option value={0.5}>1/2</option>
+                  <option value={0.25}>1/4</option>
+                </select>
+                <IconButton icon={PictureInPicture2} label={monitorOpen ? t("收回监视器 Ctrl+U") : t("监视器模式 Ctrl+U")} active={monitorOpen}
+                  disabled={!project} onClick={toggleMonitor} />
+                <IconButton icon={Maximize} label={t("全屏 Ctrl+F")} disabled={!project} onClick={toggleViewerFullscreen} />
+              </div>
             </div>
             <div className="timeline-tools right">
               <IconButton icon={MousePointer2} label={hoverPreviewEnabled ? t("关闭悬停预览") : t("开启悬停预览")} active={hoverPreviewEnabled}

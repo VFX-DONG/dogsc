@@ -1787,6 +1787,27 @@ body {
   border-radius: 7px;
   padding: 6px 9px;
 }
+.text-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 11px;
+  margin: 16px 0;
+}
+.text-row input {
+  flex: 1;
+  min-width: 0;
+  background: var(--soft);
+  border: 0;
+  border-radius: 7px;
+  padding: 6px 9px;
+  color: inherit;
+  font: inherit;
+}
+.pattern-swatches button {
+  background-clip: padding-box;
+}
 .layer-actions {
   display: flex;
   gap: 8px;
@@ -2654,9 +2675,6 @@ textarea,
 .workspace.library-open ~ .timeline { margin-left: 68px; }
 @media(max-width:1200px) { .workspace, .workspace.library-open { grid-template-columns: minmax(0,1fr) 260px; } }
 .workspace > .preview-area { padding-bottom: 36px; }
-.preview-mode-switch { position: absolute; left: 6px; bottom: 0; z-index: 16; margin: 0; gap: 2px; padding: 3px; }
-.preview-mode-switch button { width: 30px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
-.preview-caption { position: absolute; left: 84px; right: 6px; bottom: 7px; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: center; }
 .library-insertion { z-index: 19; }
 .library-insertion span { top: 4px; bottom: auto; }
 .material-drag-preview { position: fixed; width: 128px; z-index: 30001; pointer-events: none; background: var(--surface); border: 2px solid #568971; border-radius: 7px; overflow: hidden; box-shadow: 0 8px 25px #0004; opacity: .94; }
@@ -2924,3 +2942,15 @@ textarea,
 .gpu-required-card p { margin: 0 0 10px; line-height: 1.6; }
 .gpu-required-hint { color: var(--muted); font-size: 12px; }
 .gpu-required-card .button { margin-top: 10px; }
+
+/* Opening elements: include toggle and a move-earlier button per row. */
+.intro-element-row { display: flex; align-items: center; gap: 6px; }
+.intro-element-row .toggle-row { flex: 1; }
+
+/* The picture's edge, so a dark canvas stays visible on the dark editor. */
+.preview-stage > .canvas-fit > .video-canvas { outline: 1px dashed rgba(140, 146, 156, 0.45); outline-offset: 1px; }
+.preview-stage.is-fullscreen > .canvas-fit > .video-canvas { outline: none; }
+/* The viewer's controls, after the time. */
+.view-controls { display: flex; align-items: center; gap: 2px; margin-left: 12px; padding-left: 12px; border-left: 1px solid var(--border); }
+.preview-quality { background: transparent; border: 0; border-radius: 6px; padding: 4px 6px; font-size: 11px; color: inherit; cursor: pointer; }
+.preview-quality:hover { background: var(--soft); }

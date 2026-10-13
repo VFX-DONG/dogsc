@@ -21,6 +21,7 @@ use windows::{
     },
 };
 
+pub mod capture;
 mod surface;
 pub use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 pub use surface::Surface;
@@ -40,7 +41,7 @@ unsafe extern "C" {
     fn dg_decoder_next(decoder: *mut c_void, texture: *mut *mut c_void, index: *mut c_int, seconds: *mut f64) -> c_int;
     fn dg_decoder_seek(decoder: *mut c_void, seconds: f64) -> c_int;
     fn dg_decoder_close(decoder: *mut c_void);
-    fn dg_encoder_open(path: *const c_char, device: *mut c_void, codec: *const c_char, options: *const c_char, width: c_int, height: c_int, fps: c_int, error: *mut c_char, error_size: c_int) -> *mut c_void;
+    fn dg_encoder_open(path: *const c_char, device: *mut c_void, codec: *const c_char, options: *const c_char, mux_options: *const c_char, width: c_int, height: c_int, fps: c_int, error: *mut c_char, error_size: c_int) -> *mut c_void;
     fn dg_encoder_frame(encoder: *mut c_void, texture: *mut *mut c_void, index: *mut c_int) -> c_int;
     fn dg_encoder_submit(encoder: *mut c_void) -> c_int;
     fn dg_encoder_finish(encoder: *mut c_void) -> c_int;
@@ -88,6 +89,9 @@ pub struct Gpu {
     pub vendor: u32,
     /// Dedicated video memory, bytes.
     pub video_memory: u64,
+    /// Held around a sequence of drawing calls by code that shares the
+    /// device across threads (the context's state is the device's).
+    pub lock: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 impl Gpu {
@@ -137,7 +141,7 @@ impl Gpu {
             if let Ok(multithread) = device.cast::<ID3D11Multithread>() {
                 let _ = multithread.SetMultithreadProtected(true);
             }
-            Ok(Self { device, context: context.ok_or("No D3D11 context")?, adapter: name, vendor: desc.VendorId, video_memory: desc.DedicatedVideoMemory as u64 })
+            Ok(Self { device, context: context.ok_or("No D3D11 context")?, adapter: name, vendor: desc.VendorId, video_memory: desc.DedicatedVideoMemory as u64, lock: Default::default() })
         }
     }
 }
@@ -209,11 +213,19 @@ pub struct Encoder {
 impl Encoder {
     /// `options`: encoder options as "key=value:key=value".
     pub fn open(gpu: &Gpu, path: &Path, codec: &str, options: &str, width: u32, height: u32, fps: u32) -> Result<Self> {
+        Self::open_with(gpu, path, codec, options, "", width, height, fps)
+    }
+
+    /// Like `open`, with options for the MP4 muxer (`mux_options`, e.g.
+    /// "movflags=frag_keyframe+empty_moov" for a file readable after a crash).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with(gpu: &Gpu, path: &Path, codec: &str, options: &str, mux_options: &str, width: u32, height: u32, fps: u32) -> Result<Self> {
         let path = c_path(path)?;
         let codec = CString::new(codec).map_err(|e| e.to_string())?;
         let options = CString::new(options).map_err(|e| e.to_string())?;
+        let mux_options = CString::new(mux_options).map_err(|e| e.to_string())?;
         let mut error = [0 as c_char; 256];
-        let raw = unsafe { dg_encoder_open(path.as_ptr(), gpu.device.as_raw(), codec.as_ptr(), options.as_ptr(), width as c_int, height as c_int, fps as c_int, error.as_mut_ptr(), error.len() as c_int) };
+        let raw = unsafe { dg_encoder_open(path.as_ptr(), gpu.device.as_raw(), codec.as_ptr(), options.as_ptr(), mux_options.as_ptr(), width as c_int, height as c_int, fps as c_int, error.as_mut_ptr(), error.len() as c_int) };
         if raw.is_null() {
             return Err(format!("Hardware encoder: {}", error_text(&error)));
         }
@@ -523,15 +535,55 @@ struct Constants {
     camera_params: [f32; 4],
     camera_texels: [f32; 4],
     camera_colors: [f32; 4],
+    /// Per sprite: corner radius, border width, shadow opacity, shadow sigma (output px).
+    sprite_style: [[f32; 4]; SPRITES_PER_PASS],
+    /// Per sprite: shadow offset x, y (before its rotation), styled card.
+    sprite_shadow: [[f32; 4]; SPRITES_PER_PASS],
+    /// Per sprite: border colour (straight rgb, alpha).
+    sprite_border: [[f32; 4]; SPRITES_PER_PASS],
+    /// Screen hidden, camera hidden, blurred canvas ready, blurred camera ready.
+    backdrop: [f32; 4],
+    camera_content: [f32; 4],
+    /// Border width, shadow opacity, sigma, offset y.
+    camera_style: [f32; 4],
+    /// The frame's insets around the content: top, right, bottom, left.
+    frame_insets: [f32; 4],
+    /// The framed card's outer corner radius.
+    frame_shape: [f32; 4],
+    background_kind: [f32; 4],
+    background_extra: [f32; 4],
+    bg_texels: [f32; 4],
+    bg_colors: [f32; 4],
+    bg_fill: [f32; 4],
 }
 
-/// The camera picture-in-picture: the middle square of the camera picture in
-/// a rounded square of `side` output pixels centred on `center`.
+/// What is under the screen (macOS canvas backgrounds).
+#[derive(Clone, Copy)]
+pub enum Background<'a> {
+    /// The picture set with `Renderer::set_background`.
+    Picture,
+    /// The tile set with `set_pattern_tile`, `tile` output pixels large,
+    /// repeated from the canvas' bottom-left corner moved by `offset`
+    /// (right and up), over `color`.
+    Pattern { color: [f32; 3], tile: f32, offset: [f32; 2] },
+    /// The drifting aurora at `time` seconds.
+    Aurora { time: f32, scale: f32, opacity: f32 },
+    /// A video picture: its visible part `fill` (fractions of it) filling the
+    /// canvas, blurred by `blur` (Gaussian sigma, output pixels).
+    Video { source: &'a Source, fill: [f32; 4], blur: f32 },
+}
+
+/// The camera picture-in-picture (macOS): `content` (the visible part of the
+/// camera picture, fractions of it) in a rectangle `rect` (output pixels)
+/// rounded by `radius`, a white `border` ring outside it and a blurred shadow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
-    pub center: [f32; 2],
-    pub side: f32,
+    pub rect: [f32; 4],
     pub radius: f32,
+    pub border: f32,
+    /// Opacity, Gaussian sigma and downward offset (output pixels).
+    pub shadow: Option<(f32, f32, f32)>,
+    pub content: [f32; 4],
     pub opacity: f32,
     pub mirrored: bool,
 }
@@ -546,35 +598,63 @@ pub enum RedactionStyle {
     Pixelate { columns: u32, rows: u32 },
     /// Gaussian sigma in plane pixels.
     Blur(f32),
+    /// Leaves the area as it is and darkens everything else (the whole
+    /// picture under the camera) by `dimming`.
+    Spotlight { dimming: f32 },
 }
 
-/// A patch over the video layers (under the cursor), `rect` in plane pixels.
+/// A patch over the video layers (under the cursor), `rect` in plane pixels,
+/// rounded by `radius` plane pixels (pixelation stays square).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Redaction {
     pub rect: [f32; 4],
     pub style: RedactionStyle,
     pub opacity: f32,
+    pub radius: f32,
 }
 
-/// The focus effect: outside a radial or linear region of the canvas crop,
-/// the picture is blurred and dimmed (FFmpeg's eq contrast, brightness and
-/// saturation). The region is measured on a `mask_size` grid over the crop.
+/// What stickers do to the picture behind them: hide the screen or camera
+/// (0...1), blur the picture under the camera or the camera (sigma, output px).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Backdrop {
+    pub screen_hidden: f32,
+    pub camera_hidden: f32,
+    pub screen_blur: f32,
+    pub camera_blur: f32,
+}
+
+/// A styled sticker card: the picture in a rounded rectangle with a border
+/// ring and a blurred rounded shadow (output pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpriteCard {
+    pub radius: f32,
+    pub border: f32,
+    /// Straight rgb and alpha.
+    pub border_color: [f32; 4],
+    pub shadow_opacity: f32,
+    pub shadow_sigma: f32,
+    /// Before the card's rotation.
+    pub shadow_offset: [f32; 2],
+}
+
+/// The focus effect (macOS spotlight focus): outside a radial or linear
+/// clear region of the screen, the canvas under the camera and stickers is
+/// blurred and darkened, across a linear feather. The region follows the
+/// screen's zoom and 3D motion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Focus {
-    pub mask_size: [f32; 2],
-    /// Centre, fractions of the crop.
+    /// Centre, fractions of the (zoomed) screen rectangle.
     pub center: [f32; 2],
-    /// Radius (half width for linear) and the soft edge, in mask pixels.
+    /// Clear radius (half width of a linear band) and the feather, output pixels.
     pub radius: f32,
-    pub softness: f32,
+    pub feather: f32,
     pub linear: bool,
-    /// Angle of the linear band's normal, radians.
+    /// Line angle, radians: the band's normal is (−sin, cos).
     pub angle: f32,
     pub amount: f32,
-    pub contrast: f32,
-    pub brightness: f32,
-    pub saturation: f32,
-    /// Gaussian sigma in plane pixels (no blur below 0.3).
+    /// Darkening outside: colour × (1 − dimming).
+    pub dimming: f32,
+    /// Gaussian sigma in output pixels (no blur below 0.3).
     pub blur: f32,
 }
 
@@ -600,6 +680,11 @@ mod slot {
     pub const SCALE: u32 = 64;
     pub const CAMERA_LUMA: u32 = 65;
     pub const CAMERA_CHROMA: u32 = 66;
+    pub const BACKDROP_BLURRED: u32 = 67;
+    pub const CAMERA_BLURRED: u32 = 68;
+    pub const PATTERN: u32 = 69;
+    pub const BG_LUMA: u32 = 70;
+    pub const BG_CHROMA: u32 = 71;
 }
 
 /// An image drawn over the finished canvas, centred on `center`, `size` output
@@ -612,6 +697,8 @@ pub struct Sprite {
     pub size: [f32; 2],
     pub rotation: f32,
     pub opacity: f32,
+    /// A sticker's card styling; None draws the picture as it is.
+    pub card: Option<SpriteCard>,
 }
 
 /// A drop shadow: the screen's shape, offset, blurred and darkened.
@@ -639,10 +726,18 @@ pub struct Frame<'a> {
     pub shadow: Option<Shadow>,
     /// Video layers, bottom to top, with their rectangle on the plane (at most 4).
     pub layers: Vec<(&'a Source, [f32; 4])>,
-    /// Cursor sprite rectangle on the plane (sprite set with `set_cursor`).
+    /// Cursor sprite rectangle in output pixels before the screen motion,
+    /// over the screen and its chrome (sprite set with `set_cursor`).
     pub cursor: Option<[f32; 4]>,
-    /// Draw the window chrome set with `set_chrome` over the screen content.
+    /// Draw the frame chrome set with `set_chrome` under the screen content,
+    /// across the framed card.
     pub chrome: bool,
+    /// The frame around the content (output pixels before the motion): top,
+    /// right, bottom, left, and the framed card's outer corner radius. The
+    /// border and shadow follow the framed card.
+    pub insets: [f32; 4],
+    pub outer_radius: f32,
+    pub background: Background<'a>,
     /// 3D screen motion: where the screen's corners (clockwise from top left)
     /// land in the output, moving its shadow and border with it, and its opacity.
     pub motion: Option<Motion>,
@@ -653,6 +748,7 @@ pub struct Frame<'a> {
     pub redactions: Vec<Redaction>,
     /// Over the canvas, under the sprites.
     pub camera: Option<(&'a Source, Camera)>,
+    pub backdrop: Backdrop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -697,11 +793,11 @@ fn motion_warp(rect: [f32; 4], corners: [[f64; 2]; 4]) -> Option<[[f64; 3]; 3]> 
 const SHADER: &str = include_str!("composite.hlsl");
 
 /// Every shader of `SHADER`: entry point and profile.
-const SHADERS: [(&str, &str); 11] = [
+const SHADERS: [(&str, &str); 14] = [
     ("vs_main", "vs_5_0"),
     ("ps_mask", "ps_5_0"),
     ("ps_blur", "ps_5_0"),
-    ("ps_plane", "ps_5_0"),
+    ("ps_base", "ps_5_0"),
     ("ps_blur4", "ps_5_0"),
     ("ps_region", "ps_5_0"),
     ("ps_composite", "ps_5_0"),
@@ -709,22 +805,30 @@ const SHADERS: [(&str, &str); 11] = [
     ("ps_chroma", "ps_5_0"),
     ("ps_scale", "ps_5_0"),
     ("ps_sprites", "ps_5_0"),
+    ("ps_precamera", "ps_5_0"),
+    ("ps_camera", "ps_5_0"),
+    ("ps_video", "ps_5_0"),
 ];
 
 /// Compiled shaders, kept on disk: compiling them all takes over a second,
 /// reading them back a few milliseconds. Keyed by the source, so a changed
 /// shader compiles again.
 fn compile(entry: &str, profile: &str) -> Result<Vec<u8>> {
+    compile_from(SHADER, "composite.hlsl", entry, profile)
+}
+
+/// `entry` of the HLSL `source` (named `name` in errors), cached on disk.
+fn compile_from(source: &str, name: &str, entry: &str, profile: &str) -> Result<Vec<u8>> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (SHADER, entry, profile).hash(&mut hasher);
+    (source, entry, profile).hash(&mut hasher);
     let cache = std::env::temp_dir().join("dogsc-shaders").join(format!("{entry}-{:016x}.cso", hasher.finish()));
     if let Ok(code) = std::fs::read(&cache) {
         if !code.is_empty() {
             return Ok(code);
         }
     }
-    let code = compile_now(entry, profile)?;
+    let code = compile_now(source, name, entry, profile)?;
     if std::fs::create_dir_all(cache.parent().unwrap()).is_ok() {
         // Written aside and renamed, so a reader never sees half a file.
         let part = cache.with_extension(format!("{}.part", std::process::id()));
@@ -735,15 +839,16 @@ fn compile(entry: &str, profile: &str) -> Result<Vec<u8>> {
     Ok(code)
 }
 
-fn compile_now(entry: &str, profile: &str) -> Result<Vec<u8>> {
+fn compile_now(source: &str, name: &str, entry: &str, profile: &str) -> Result<Vec<u8>> {
     let entry_c = CString::new(entry).unwrap();
+    let name_c = CString::new(name).unwrap();
     let profile_c = CString::new(profile).unwrap();
     let (mut code, mut errors) = (None, None);
     let result = unsafe {
         D3DCompile(
-            SHADER.as_ptr() as *const c_void,
-            SHADER.len(),
-            PCSTR(c"composite.hlsl".as_ptr() as *const u8),
+            source.as_ptr() as *const c_void,
+            source.len(),
+            PCSTR(name_c.as_ptr() as *const u8),
             None,
             None,
             PCSTR(entry_c.as_ptr() as *const u8),
@@ -801,10 +906,22 @@ pub struct Renderer {
     vertex: ID3D11VertexShader,
     mask: ID3D11PixelShader,
     blur: ID3D11PixelShader,
-    plane: ID3D11PixelShader,
+    base: ID3D11PixelShader,
     blur4: ID3D11PixelShader,
-    /// The crop at a reduced size and its blur (two passes), for the focus effect.
+    /// The canvas at a working size and its blur (two passes), for the focus effect.
     focus_planes: Option<(Plane, Plane, Plane)>,
+    /// The canvas under the camera, and the camera, at the working size and
+    /// blurred (two passes), behind stickers.
+    backdrop_planes: Option<(Plane, Plane, Plane)>,
+    camera_planes: Option<(Plane, Plane, Plane)>,
+    precamera: ID3D11PixelShader,
+    camera_pass: ID3D11PixelShader,
+    /// The background video at the output (or, blurred, the working) size.
+    video_pass: ID3D11PixelShader,
+    video_planes: Option<(Plane, Plane, Plane)>,
+    /// A pattern background's tile.
+    pattern: Option<ID3D11ShaderResourceView>,
+    wrap_sampler: ID3D11SamplerState,
     /// Per redaction: its rectangle at a reduced size, then blurred (two passes).
     redaction_planes: [Option<(Plane, Plane, Plane)>; MAX_REDACTIONS],
     region: ID3D11PixelShader,
@@ -894,6 +1011,23 @@ impl Renderer {
             },
             "sampler",
         )?;
+        let mut wrap_sampler = None;
+        win(
+            unsafe {
+                device.CreateSamplerState(
+                    &D3D11_SAMPLER_DESC {
+                        Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                        AddressU: D3D11_TEXTURE_ADDRESS_WRAP,
+                        AddressV: D3D11_TEXTURE_ADDRESS_WRAP,
+                        AddressW: D3D11_TEXTURE_ADDRESS_WRAP,
+                        MaxLOD: f32::MAX,
+                        ..Default::default()
+                    },
+                    Some(&mut wrap_sampler),
+                )
+            },
+            "sampler",
+        )?;
         let mut constants = None;
         win(
             unsafe {
@@ -919,9 +1053,17 @@ impl Renderer {
             vertex: vertex.ok_or("No vertex shader")?,
             mask: pixel("ps_mask")?,
             blur: pixel("ps_blur")?,
-            plane: pixel("ps_plane")?,
+            base: pixel("ps_base")?,
             blur4: pixel("ps_blur4")?,
             focus_planes: None,
+            backdrop_planes: None,
+            camera_planes: None,
+            precamera: pixel("ps_precamera")?,
+            camera_pass: pixel("ps_camera")?,
+            video_pass: pixel("ps_video")?,
+            video_planes: None,
+            pattern: None,
+            wrap_sampler: wrap_sampler.ok_or("No sampler")?,
             redaction_planes: Default::default(),
             region: pixel("ps_region")?,
             scale: pixel("ps_scale")?,
@@ -1046,7 +1188,7 @@ impl Renderer {
             context.IASetInputLayout(None);
             context.VSSetShader(&self.vertex, None);
             context.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
-            context.PSSetSamplers(0, Some(&[Some(self.sampler.clone()), Some(self.border_sampler.clone())]));
+            context.PSSetSamplers(0, Some(&[Some(self.sampler.clone()), Some(self.border_sampler.clone()), Some(self.wrap_sampler.clone())]));
             context.OMSetRenderTargets(Some(&[Some(rtv)]), None);
             context.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: x, TopLeftY: y, Width: w, Height: h, MinDepth: 0.0, MaxDepth: 1.0 }]));
             context.PSSetShaderResources(slot::SCALE, Some(&[source]));
@@ -1058,7 +1200,22 @@ impl Renderer {
         Ok(())
     }
 
-    /// The window chrome over the screen content: screen-sized, straight-alpha RGBA.
+    /// No pattern tile (a pattern draws its colour alone).
+    pub fn clear_pattern_tile(&mut self) {
+        self.pattern = None;
+    }
+
+    /// A pattern background's tile: straight-alpha RGBA, `size` × `size`.
+    pub fn set_pattern_tile(&mut self, gpu: &Gpu, rgba: &[u8], size: u32) -> Result<()> {
+        if rgba.len() != (size * size * 4) as usize {
+            return Err("Pattern tile must be size × size RGBA".into());
+        }
+        let texture = texture(gpu, size, size, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, Some((&premultiply(rgba), size * 4)))?;
+        self.pattern = Some(view(gpu, &texture, DXGI_FORMAT_R8G8B8A8_UNORM)?);
+        Ok(())
+    }
+
+    /// The frame chrome of the whole framed card: straight-alpha RGBA (any size).
     pub fn set_chrome(&mut self, gpu: &Gpu, rgba: &[u8], width: u32, height: u32) -> Result<()> {
         if rgba.len() != (width * height * 4) as usize {
             return Err("Chrome must be width × height RGBA".into());
@@ -1118,12 +1275,31 @@ impl Renderer {
     }
 
     /// The frame's sprites over the finished frame in `target`, a batch per pass.
+    /// Blur `planes.0` into `planes.2` (through `planes.1`) with `sigma` texels.
+    fn blur_plane(&self, gpu: &Gpu, base: &Constants, planes: &(Plane, Plane, Plane), sigma: f32, size: (u32, u32)) -> Result<()> {
+        let mut pass = *base;
+        let sigma = sigma.max(0.05);
+        for (direction, from, to) in [([1.0 / size.0 as f32, 0.0], &planes.0, &planes.1), ([0.0, 1.0 / size.1 as f32], &planes.1, &planes.2)] {
+            pass.blur = [direction[0], direction[1], sigma, (sigma * 3.0).ceil().min(96.0)];
+            self.upload_constants(gpu, &pass)?;
+            self.pass(gpu, &self.blur4, &to.target, size, &[(slot::BLUR_SOURCE4, Some(from.view.clone()))]);
+        }
+        Ok(())
+    }
+
     fn draw_sprites(&self, gpu: &Gpu, frame: &Frame, base: &Constants, target: &ID3D11RenderTargetView) -> Result<()> {
         for batch in frame.sprites.chunks(SPRITES_PER_PASS) {
             let mut c = *base;
             for (i, s) in batch.iter().enumerate() {
                 c.sprites[i] = [s.center[0], s.center[1], s.size[0], s.size[1]];
                 c.sprite_params[i] = [s.rotation.cos(), s.rotation.sin(), s.opacity, 0.0];
+                if let Some(card) = s.card {
+                    c.sprite_style[i] = [card.radius, card.border, card.shadow_opacity, card.shadow_sigma];
+                    c.sprite_shadow[i] = [card.shadow_offset[0], card.shadow_offset[1], 1.0, 0.0];
+                    c.sprite_border[i] = card.border_color;
+                } else {
+                    c.sprite_shadow[i] = [0.0; 4];
+                }
             }
             c.extra[3] = batch.len() as f32;
             self.upload_constants(gpu, &c)?;
@@ -1157,8 +1333,26 @@ impl Renderer {
             misc: [frame.radius, frame.border_width, frame.layers.len() as f32, frame.cursor.is_some() as u8 as f32],
             cursor_rect: frame.cursor.unwrap_or_default(),
             extra: [1.0, (frame.chrome && self.chrome.is_some()) as u8 as f32, 0.0, 0.0],
+            frame_insets: frame.insets,
+            frame_shape: [frame.outer_radius, 0.0, 0.0, 0.0],
             ..Default::default()
         };
+        match frame.background {
+            Background::Pattern { color, tile, offset } if self.pattern.is_some() => {
+                c.background_kind = [1.0, tile.max(1.0), offset[0], offset[1]];
+                c.background_extra = [color[0], color[1], color[2], 0.0];
+            }
+            Background::Pattern { color, .. } => {
+                // Nothing drawn over the colour: an all-transparent tile.
+                c.background_kind = [1.0, 1.0, 0.0, 0.0];
+                c.background_extra = [color[0], color[1], color[2], 0.0];
+            }
+            Background::Aurora { time, scale, opacity } => {
+                c.background_kind = [2.0, 0.0, 0.0, 0.0];
+                c.background_extra = [time, scale, opacity, 0.0];
+            }
+            _ => {}
+        }
         if let Some(motion) = frame.motion {
             // A degenerate motion (the screen seen edge-on) shows nothing.
             let warp = motion_warp(frame.screen, motion.corners);
@@ -1175,23 +1369,38 @@ impl Renderer {
         for (i, r) in frame.redactions.iter().enumerate() {
             c.redactions[i] = r.rect;
             c.redaction_params[i] = match r.style {
-                RedactionStyle::Black => [1.0, r.opacity, 0.0, 0.0],
+                RedactionStyle::Black => [1.0, r.opacity, 0.0, r.radius],
                 RedactionStyle::Pixelate { columns, rows } => [2.0, r.opacity, columns.max(1) as f32, rows.max(1) as f32],
-                RedactionStyle::Blur(_) => [3.0, r.opacity, 0.0, 0.0],
+                RedactionStyle::Blur(_) => [3.0, r.opacity, 0.0, r.radius],
+                RedactionStyle::Spotlight { dimming } => [4.0, dimming * r.opacity, 0.0, r.radius],
             };
         }
         c.region[3] = frame.redactions.len() as f32;
+        c.backdrop = [frame.backdrop.screen_hidden.clamp(0.0, 1.0), frame.backdrop.camera_hidden.clamp(0.0, 1.0), 0.0, 0.0];
         if let Some((source, camera)) = &frame.camera {
-            c.camera_rect = [camera.center[0], camera.center[1], camera.side, camera.radius];
-            c.camera_params = [camera.opacity, camera.mirrored as u8 as f32, 1.0, 0.0];
+            c.camera_rect = camera.rect;
+            c.camera_params = [camera.opacity, camera.mirrored as u8 as f32, 1.0, camera.radius];
+            c.camera_content = camera.content;
+            let (shadow_opacity, sigma, offset) = camera.shadow.unwrap_or((0.0, 0.0, 0.0));
+            c.camera_style = [camera.border, shadow_opacity, sigma, offset];
             c.camera_texels = [source.width as f32, source.height as f32, 1.0 / source.width as f32, 1.0 / source.height as f32];
             c.camera_colors = [source.bt709 as u8 as f32, source.full_range as u8 as f32, 0.0, 0.0];
         }
         if let Some(f) = frame.focus {
-            c.focus_a = [f.mask_size[0], f.mask_size[1], f.center[0], f.center[1]];
-            c.focus_b = [f.radius, f.softness, f.angle.cos(), f.angle.sin()];
-            c.focus_c = [f.amount, f.linear as u8 as f32, f.contrast, f.brightness];
-            c.focus_d = [f.saturation, 0.0, 1.0, 0.0];
+            c.focus_a = [f.center[0], f.center[1], f.radius, f.feather];
+            c.focus_b = [-f.angle.sin(), f.angle.cos(), f.linear as u8 as f32, f.amount];
+            c.focus_c = [f.dimming, 0.0, 1.0, 0.0];
+            // A tilted screen carries the mask over its own rectangle only.
+            if let Some(motion) = frame.motion {
+                let [x, y, w, h] = frame.screen.map(|v| v as f64);
+                let still = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+                let moved = motion.corners.iter().zip(still).any(|(a, b)| (a[0] - b[0]).abs() > 0.35 || (a[1] - b[1]).abs() > 0.35);
+                if moved {
+                    let b = frame.border_width;
+                    c.focus_c[3] = 1.0;
+                    c.focus_d = [frame.screen[0] - b, frame.screen[1] - b, frame.screen[2] + 2.0 * b, frame.screen[3] + 2.0 * b];
+                }
+            }
         }
         let context = &gpu.context;
         unsafe {
@@ -1199,7 +1408,7 @@ impl Renderer {
             context.IASetInputLayout(None);
             context.VSSetShader(&self.vertex, None);
             context.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
-            context.PSSetSamplers(0, Some(&[Some(self.sampler.clone()), Some(self.border_sampler.clone())]));
+            context.PSSetSamplers(0, Some(&[Some(self.sampler.clone()), Some(self.border_sampler.clone()), Some(self.wrap_sampler.clone())]));
         }
         let mut layer_views: Vec<(u32, Option<ID3D11ShaderResourceView>)> = Vec::new();
         for (i, (source, _)) in frame.layers.iter().enumerate() {
@@ -1217,12 +1426,15 @@ impl Renderer {
             shape.misc[3] = 0.0;
             // The shadow is drawn unmoved; the composition moves it with the screen.
             shape.warp = [[0.0; 4]; 3];
-            shape.extra = [0.0; 4];
+            // The chrome stays: the shadow is the whole framed card's.
+            shape.extra = [0.0, c.extra[1], 0.0, 0.0];
             shape.sprites = Default::default();
             shape.sprite_params = Default::default();
             (shape.focus_a, shape.focus_b, shape.focus_c, shape.focus_d) = Default::default();
             (shape.redactions, shape.redaction_params, shape.region) = Default::default();
             (shape.camera_rect, shape.camera_params, shape.camera_texels, shape.camera_colors) = Default::default();
+            (shape.camera_content, shape.camera_style) = Default::default();
+            shape.backdrop = [0.0; 4];
             if self.shadow_for != Some(shape) {
                 self.upload_constants(gpu, &shape)?;
                 let half = (self.shadow_mask.width, self.shadow_mask.height);
@@ -1240,8 +1452,25 @@ impl Renderer {
             }
         }
         // Blurred redactions: each rectangle drawn at 1/k size and blurred.
+        // Pixelated ones: drawn at one texel per cell (each the average of
+        // its cell), which the composite reads back cell by cell.
         let mut redaction_views: Vec<(u32, Option<ID3D11ShaderResourceView>)> = Vec::new();
         for (i, r) in frame.redactions.iter().enumerate() {
+            if let RedactionStyle::Pixelate { columns, rows } = r.style {
+                let size = (columns.max(1), rows.max(1));
+                if self.redaction_planes[i].as_ref().is_none_or(|p| (p.0.width, p.0.height) != size) {
+                    let plane = || Plane::new(gpu, size.0, size.1, DXGI_FORMAT_R8G8B8A8_UNORM);
+                    self.redaction_planes[i] = Some((plane()?, plane()?, plane()?));
+                }
+                let planes = self.redaction_planes[i].as_ref().unwrap();
+                let mut pass = c;
+                pass.output = [size.0 as f32, size.1 as f32, 1.0 / size.0 as f32, 1.0 / size.1 as f32];
+                pass.region = [r.rect[0], r.rect[1], r.rect[2], r.rect[3]];
+                self.upload_constants(gpu, &pass)?;
+                self.pass(gpu, &self.region, &planes.0.target, size, &layer_views);
+                redaction_views.push((slot::REDACTIONS + i as u32, Some(planes.0.view.clone())));
+                continue;
+            }
             let RedactionStyle::Blur(sigma) = r.style else { continue };
             let k = (sigma / 16.0).ceil().max(1.0);
             let size = (((r.rect[2] / k).ceil() as u32).max(1), ((r.rect[3] / k).ceil() as u32).max(1));
@@ -1264,39 +1493,96 @@ impl Renderer {
             redaction_views.push((slot::REDACTIONS + i as u32, Some(planes.2.view.clone())));
         }
         layer_views.extend(redaction_views);
-        // The blurred crop for the focus effect, at 1/k of the crop's size so
-        // the blur stays short (at most 3 × 32 texels each side).
+        // A background video: drawn into a picture of its own (blurred at
+        // the working size), which the canvas then reads as its background.
+        let mut background_view = self.background.clone();
+        if let Background::Video { source, fill, blur } = frame.background {
+            let k = if blur >= 0.3 { (self.width.max(self.height) as f32 / 1600.0).max(1.0) } else { 1.0 };
+            let size = (((self.width as f32 / k).round() as u32).max(1), ((self.height as f32 / k).round() as u32).max(1));
+            if self.video_planes.as_ref().is_none_or(|p| (p.0.width, p.0.height) != size) {
+                let plane = || Plane::new(gpu, size.0, size.1, DXGI_FORMAT_R8G8B8A8_UNORM);
+                self.video_planes = Some((plane()?, plane()?, plane()?));
+            }
+            let mut pass = c;
+            pass.output = [size.0 as f32, size.1 as f32, 1.0 / size.0 as f32, 1.0 / size.1 as f32];
+            pass.bg_texels = [source.width as f32, source.height as f32, 1.0 / source.width as f32, 1.0 / source.height as f32];
+            pass.bg_colors = [source.bt709 as u8 as f32, source.full_range as u8 as f32, 0.0, 0.0];
+            pass.bg_fill = fill;
+            self.upload_constants(gpu, &pass)?;
+            let planes = self.video_planes.as_ref().unwrap();
+            self.pass(gpu, &self.video_pass, &planes.0.target, size, &[(slot::BG_LUMA, Some(source.luma.clone())), (slot::BG_CHROMA, Some(source.chroma.clone()))]);
+            if blur >= 0.3 {
+                self.blur_plane(gpu, &pass, planes, blur / k, size)?;
+                background_view = planes.2.view.clone();
+            } else {
+                background_view = planes.0.view.clone();
+            }
+        }
+        layer_views.push((slot::PATTERN, self.pattern.clone()));
+        // The blurred canvas for the focus effect, drawn and blurred at a
+        // working size of at most 1600 pixels (as macOS), then stretched.
         if let Some(f) = frame.focus.filter(|f| f.blur >= 0.3 && f.amount > 0.0) {
-            let k = (f.blur / 16.0).ceil().max(1.0);
-            let size = (((frame.crop[2] / k).ceil() as u32).max(1), ((frame.crop[3] / k).ceil() as u32).max(1));
+            let k = (self.width.max(self.height) as f32 / 1600.0).max(1.0);
+            let size = (((self.width as f32 / k).round() as u32).max(1), ((self.height as f32 / k).round() as u32).max(1));
             if self.focus_planes.as_ref().is_none_or(|p| (p.0.width, p.0.height) != size) {
                 let plane = || Plane::new(gpu, size.0, size.1, DXGI_FORMAT_R8G8B8A8_UNORM);
                 self.focus_planes = Some((plane()?, plane()?, plane()?));
             }
             let planes = self.focus_planes.as_ref().unwrap();
             let mut pass = c;
-            pass.output = [size.0 as f32, size.1 as f32, 1.0 / size.0 as f32, 1.0 / size.1 as f32];
             self.upload_constants(gpu, &pass)?;
-            self.pass(gpu, &self.plane, &planes.0.target, size, &layer_views);
+            let mut base_inputs = layer_views.clone();
+            base_inputs.push((slot::BACKGROUND, Some(background_view.clone())));
+            base_inputs.push((slot::SHADOW, Some(self.shadow_blurred.view.clone())));
+            self.pass(gpu, &self.base, &planes.0.target, size, &base_inputs);
             let sigma = f.blur / k;
             for (direction, from, to) in [([1.0 / size.0 as f32, 0.0], &planes.0, &planes.1), ([0.0, 1.0 / size.1 as f32], &planes.1, &planes.2)] {
                 pass.blur = [direction[0], direction[1], sigma, (sigma * 3.0).ceil().min(96.0)];
                 self.upload_constants(gpu, &pass)?;
                 self.pass(gpu, &self.blur4, &to.target, size, &[(slot::BLUR_SOURCE4, Some(from.view.clone()))]);
             }
-            c.focus_d[1] = 1.0;
+            c.focus_c[1] = 1.0;
         }
-        self.upload_constants(gpu, &c)?;
         let mut inputs = layer_views.clone();
-        if c.focus_d[1] > 0.0 {
+        if c.focus_c[1] > 0.0 {
             inputs.push((slot::FOCUS_BLURRED, self.focus_planes.as_ref().map(|p| p.2.view.clone())));
         }
-        inputs.push((slot::BACKGROUND, Some(self.background.clone())));
+        inputs.push((slot::BACKGROUND, Some(background_view.clone())));
         inputs.push((slot::SHADOW, Some(self.shadow_blurred.view.clone())));
         if let Some((source, _)) = &frame.camera {
             inputs.push((slot::CAMERA_LUMA, Some(source.luma.clone())));
             inputs.push((slot::CAMERA_CHROMA, Some(source.chroma.clone())));
         }
+        // Behind stickers: the canvas under the camera, and the camera,
+        // blurred at the working size.
+        let k = (self.width.max(self.height) as f32 / 1600.0).max(1.0);
+        let size = (((self.width as f32 / k).round() as u32).max(1), ((self.height as f32 / k).round() as u32).max(1));
+        let blurred = |planes: &mut Option<(Plane, Plane, Plane)>| -> Result<()> {
+            if planes.as_ref().is_none_or(|p| (p.0.width, p.0.height) != size) {
+                let plane = || Plane::new(gpu, size.0, size.1, DXGI_FORMAT_R8G8B8A8_UNORM);
+                *planes = Some((plane()?, plane()?, plane()?));
+            }
+            Ok(())
+        };
+        if frame.backdrop.screen_blur >= 0.3 {
+            blurred(&mut self.backdrop_planes)?;
+            self.upload_constants(gpu, &c)?;
+            let planes = self.backdrop_planes.as_ref().unwrap();
+            self.pass(gpu, &self.precamera, &planes.0.target, size, &inputs);
+            self.blur_plane(gpu, &c, planes, frame.backdrop.screen_blur / k, size)?;
+            c.backdrop[2] = 1.0;
+            inputs.push((slot::BACKDROP_BLURRED, Some(planes.2.view.clone())));
+        }
+        if frame.backdrop.camera_blur >= 0.3 && frame.camera.is_some() {
+            blurred(&mut self.camera_planes)?;
+            self.upload_constants(gpu, &c)?;
+            let planes = self.camera_planes.as_ref().unwrap();
+            self.pass(gpu, &self.camera_pass, &planes.0.target, size, &inputs);
+            self.blur_plane(gpu, &c, planes, frame.backdrop.camera_blur / k, size)?;
+            c.backdrop[3] = 1.0;
+            inputs.push((slot::CAMERA_BLURRED, Some(planes.2.view.clone())));
+        }
+        self.upload_constants(gpu, &c)?;
         let (texture, index) = match output {
             Output::Nv12(texture, index) => (texture, index),
             Output::Rgba(texture) => {

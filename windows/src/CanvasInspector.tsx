@@ -13,6 +13,7 @@ import {
   PanelTop,
   Scan,
   Check,
+  Film,
 } from "lucide-react";
 import { Slider } from "./EffectInspector";
 import { applyClipPlacementMode } from "./timelineSelection";
@@ -20,6 +21,8 @@ import WallpaperLibrary from "./WallpaperLibrary";
 import ProjectFormatControl from "./ProjectFormatControl";
 import ScreenGroupPanel from "./ScreenGroupPanel";
 import { ColorField } from "./ui/ColorField";
+import { BACKGROUND_PATTERNS, DYNAMIC_BACKGROUNDS, backgroundPreview } from "./backgroundPreview";
+import { frameDefaults, frameKind } from "./frame";
 import type {
   Project,
   Segment,
@@ -120,6 +123,39 @@ export default function CanvasInspector({
         p.canvas = { ...p.canvas, [key]: value };
       }),
     crop = c?.crop || { x: 0, y: 0, width: 1, height: 1 };
+  // Choosing a frame style sets its macOS defaults (as 还原样式 does).
+  const applyFrameStyle = (style: string) =>
+    edit((p) => {
+      const d = frameDefaults(style);
+      p.canvas = {
+        ...p.canvas,
+        frameStyle: style,
+        frameScale: d.frameScale,
+        toolbarScale: d.toolbarScale,
+        frameOuterRadius: d.outerRadius,
+        frameContentRadius: d.contentRadius,
+        cornerRadius: d.contentRadius,
+        borderWidth: 0,
+        shadow: d.shadowStrength * 80,
+      };
+    });
+  const frameStyle = c?.frameStyle || "none",
+    kind = frameKind(frameStyle),
+    styleDefaults = frameDefaults(frameStyle);
+  const usesPattern = !!c?.background?.match(/^(pattern|dynamic):/),
+    usesMedia = !!c?.background?.match(/^(image|video):/);
+  async function videoBackground() {
+    if (!isNative()) {
+      onError(t("视频背景导入需要 Windows 桌面应用"));
+      return;
+    }
+    try {
+      const path = await open({ multiple: false, filters: [{ name: t("背景视频"), extensions: ["mp4", "mov", "m4v", "webm", "mkv"] }] });
+      if (path) update("background", `video:${await invoke<string>("import_asset", { path })}`);
+    } catch (e) {
+      onError(e);
+    }
+  }
   async function imageBackground() {
     if (!isNative()) {
       onError(t("图片背景导入需要 Windows 桌面应用"));
@@ -172,9 +208,37 @@ export default function CanvasInspector({
           <>
             <WallpaperLibrary native={isNative()} background={c?.background || ""} disabled={!project}
               onSelect={value => update("background", value)} onError={onError} />
-            {c?.background?.startsWith("image:") && (
-              <Slider label={t("背景模糊")} min={0} max={80} step={1} unit="px" value={c.backgroundBlur || 0} defaultValue={0}
+            {usesMedia && (
+              <Slider label={t("背景模糊")} min={0} max={80} step={1} unit="px" value={c?.backgroundBlur || 0} defaultValue={0}
                 onChange={(v) => update("backgroundBlur", v)} />
+            )}
+            {[
+              { title: "图案背景", prefix: "pattern", items: BACKGROUND_PATTERNS },
+              { title: "动态背景", prefix: "dynamic", items: DYNAMIC_BACKGROUNDS },
+            ].map((group) => (
+              <div key={group.prefix}>
+                <h3>{t(group.title)}</h3>
+                <div className="swatches pattern-swatches">
+                  {group.items.map((item) => {
+                    const value = `${group.prefix}:${item.id}`;
+                    return (
+                      <button key={item.id} disabled={!project} style={{ background: backgroundPreview(value) }}
+                        className={c?.background === value ? "selected" : ""} title={t(item.name)} aria-label={t(item.name)}
+                        onClick={() => update("background", value)}>
+                        {c?.background === value && <Check size={16} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+            {usesPattern && (
+              <>
+                <Slider label={t("图案大小")} min={0.5} max={5} step={0.05} unit="×" value={c?.patternScale ?? 1} defaultValue={1}
+                  onChange={(v) => update("patternScale", v)} />
+                <Slider label={t("图案不透明度")} min={0} max={100} step={1} unit="%" value={(c?.patternOpacity ?? 1) * 100} defaultValue={100}
+                  onChange={(v) => update("patternOpacity", v / 100)} />
+              </>
             )}
             <h3>{t("背景颜色")}</h3>
             <div className="swatches">
@@ -227,6 +291,10 @@ export default function CanvasInspector({
               <Image size={15} />
               {t("导入图片背景")}
             </button>
+            <button className="button full" style={{ marginTop: 8 }} disabled={!project} onClick={videoBackground}>
+              <Film size={15} />
+              {t("导入视频背景")}
+            </button>
             <p className="fine-print">{t("背景同步应用于预览与成片导出。")}</p>
           </>
         ) : tab === "frame" ? (
@@ -248,7 +316,7 @@ export default function CanvasInspector({
                   className={
                     (c?.frameStyle || "none") === f.id ? "selected" : ""
                   }
-                  onClick={() => update("frameStyle", f.id)}
+                  onClick={() => applyFrameStyle(f.id)}
                 >
                   <span className={`mini-frame ${f.id}`}>
                     <i />
@@ -259,6 +327,37 @@ export default function CanvasInspector({
                 </button>
               ))}
             </div>
+            {kind && (
+              <>
+                <Slider label={t("框体比例")} min={0.6} max={1.6} step={0.01} unit="×" value={c?.frameScale ?? 1} defaultValue={styleDefaults.frameScale}
+                  onChange={(v) => update("frameScale", v)} />
+                {(kind === "window" || kind === "browser") && (
+                  <Slider label={t("顶栏高度")} min={0.65} max={1.6} step={0.01} unit="×" value={c?.toolbarScale ?? 1} defaultValue={styleDefaults.toolbarScale}
+                    onChange={(v) => update("toolbarScale", v)} />
+                )}
+                <Slider label={t("框体外圆角")} min={0} max={160} step={1} unit="px" value={c?.frameOuterRadius ?? styleDefaults.outerRadius} defaultValue={styleDefaults.outerRadius}
+                  onChange={(v) => update("frameOuterRadius", v)} />
+                <Slider label={t("内容圆角")} min={0} max={160} step={1} unit="px" value={c?.frameContentRadius ?? styleDefaults.contentRadius} defaultValue={styleDefaults.contentRadius}
+                  onChange={(v) => update("frameContentRadius", v)} />
+                {kind === "window" && (
+                  <label className="text-row">
+                    {t("窗口标题")}
+                    <input type="text" maxLength={120} placeholder={t("可留空")} value={c?.frameTitle ?? ""}
+                      onChange={(e) => update("frameTitle", e.target.value)} />
+                  </label>
+                )}
+                {kind === "browser" && (
+                  <label className="text-row">
+                    {t("网页地址")}
+                    <input type="text" maxLength={240} placeholder="example.com" value={c?.frameAddress ?? ""}
+                      onChange={(e) => update("frameAddress", e.target.value)} />
+                  </label>
+                )}
+                <button className="button full" style={{ marginTop: 12 }} disabled={!project} onClick={() => applyFrameStyle(frameStyle)}>
+                  {t("还原样式")}
+                </button>
+              </>
+            )}
             <p className="fine-print">
               {t("样机包装保留原始素材比例。手机与平板样机建议搭配竖屏画面。")}
             </p>

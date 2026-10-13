@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DogSC · Graphite UI 原型参考</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#14161b;color:#c7d2e4;font:13px system-ui,"Microsoft YaHei",sans-serif;height:100vh;display:flex;flex-direction:column}header{min-height:56px;display:flex;align-items:center;gap:24px;padding:10px 20px;border-bottom:1px solid #343b48;background:#212228;flex-wrap:wrap}strong{font-weight:600}nav{display:flex;gap:4px}button{border:0;border-radius:5px;padding:7px 13px;color:#9fadc2;background:transparent;cursor:pointer;font:inherit}button[aria-current=page]{color:#e0eaff;background:#354761}button:focus-visible,a:focus-visible{outline:2px solid #abc8f5;outline-offset:3px}a{color:#a7bddc;text-decoration:none}.meta{margin-left:auto;display:flex;gap:16px;align-items:center;font-size:11px;color:#7f8fa7}main{flex:1;min-height:0;overflow:auto;display:flex;align-items:center;justify-content:center;padding:20px}#stage{position:relative;flex-shrink:0}iframe{position:absolute;left:0;top:0;transform-origin:top left;border:0;display:block;background:#212228}footer{padding:8px 20px;border-top:1px solid #292f39;color:#77879e;font-size:11px;display:flex;justify-content:space-between;gap:12px}@media(max-width:700px){header{gap:10px}.meta{margin-left:0}footer{flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<header><strong>DogSC / Graphite</strong><nav aria-label="原型页面"><button data-page="editor">主界面</button><button data-page="projects">项目管理</button><button data-page="export">导出</button><button data-page="settings">设置</button></nav><div class="meta"><span id="dimensions"></span><a id="standalone" target="_blank" rel="noopener">单独打开 ↗</a></div></header>
+<main id="viewport"><div id="stage"><iframe id="preview" title="UI 原型参考"></iframe></div></main>
+<footer><span>静态 UI 参考 · 支持页面跳转，不连接录制、导出或文件操作。</span><span id="scale"></span></footer>
+<script>
+const pages={editor:{w:1920,h:1080},projects:{w:900,h:472},export:{w:920,h:600},settings:{w:600,h:472}};
+const frame=document.getElementById('preview'),stage=document.getElementById('stage'),viewport=document.getElementById('viewport');let current='editor';
+function fit(){const {w,h}=pages[current];const s=Math.max(.1,Math.min(1,(viewport.clientWidth-40)/w,(viewport.clientHeight-40)/h));frame.style.width=w+'px';frame.style.height=h+'px';frame.style.transform=`scale(${s})`;stage.style.width=w*s+'px';stage.style.height=h*s+'px';document.getElementById('scale').textContent=`预览比例 ${Math.round(s*100)}%`;}
+function show(name){current=Object.hasOwn(pages,name)?name:'editor';document.querySelectorAll('[data-page]').forEach(b=>{if(b.dataset.page===current)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});frame.src=current+'.html';document.getElementById('standalone').href=current+'.html';document.getElementById('dimensions').textContent=`${pages[current].w} × ${pages[current].h}`;history.replaceState(null,'','#'+current);fit();}
+document.querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>show(b.dataset.page)));
+window.addEventListener('message',e=>{if(e.source===frame.contentWindow&&e.origin===location.origin&&e.data?.type==='dogsc-reference-page'&&Object.hasOwn(pages,e.data.page))show(e.data.page);});
+new ResizeObserver(fit).observe(viewport);show(location.hash.slice(1));
+</script>
+</body>
+</html>

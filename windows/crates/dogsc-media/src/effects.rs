@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use crate::Result;
 use dogsc_core::Project;
 use std::{
@@ -138,39 +139,44 @@ pub(crate) fn prepare_background(
     file.flush().map_err(|e| e.to_string())?;
     Ok(Some(path))
 }
-/// The cursor of each output frame: a square RGBA sprite (straight alpha) with
-/// the pointer (rotated, faded) and click effects, and where its top-left corner
-/// goes on the project plane.
+/// The cursor of each output frame (macOS `SharedFrameCursorRenderer`): a
+/// square RGBA sprite (straight alpha), centred on the hotspot, with the
+/// click effect (accents, secondary, primary) under the leaning cursor, sized
+/// from the canvas' short side, and the frame's cursor (where it points).
 pub struct CursorFrames {
-    project: Project,
     prepared: dogsc_core::PreparedScene,
-    sprites: crate::cursor::SpriteCache,
+    sprites: HashMap<String, crate::cursor::SpriteCache>,
     pub size: usize,
     frame: Vec<u8>,
     drawn: bool,
-    cursor_size: f64,
+    box_px: f64,
+    reference: f64,
+    click_style: String,
     click_scale: f64,
     click_alpha: f64,
     color: [u8; 3],
 }
 impl CursorFrames {
-    pub fn new(p: &Project) -> Result<Self> {
-        let logical = p.height as f64 / 1080.0;
-        let cursor_size = p.cursor.size * logical;
-        let click_scale = p.cursor.click_scale.clamp(0.25, 3.0);
-        // Room for the rotated sprite around its hotspot and for the widest click ring.
-        let reach = (cursor_size * 1.5).max(cursor_size * click_scale * 1.6 + 4.0);
-        let size = (reach * 2.0 + 12.0).ceil().clamp(32.0, 1024.0) as usize;
+    /// For a `width` × `height` output.
+    pub fn new(p: &Project, width: u32, height: u32) -> Result<Self> {
+        let short = width.min(height) as f64;
+        let box_px = p.cursor.size * short / 1080.0;
+        let reference = dogsc_core::cursor_reference_height(p.cursor.size, short);
+        let click_scale = p.cursor.click_scale.clamp(0.4, 3.0);
+        // Room for the leaning sprite around its hotspot and the widest click effect.
+        let reach = (box_px * 1.5).max(reference * click_scale * 1.1 + 4.0);
+        let size = (reach * 2.0 + 12.0).ceil().clamp(32.0, 2048.0) as usize;
         Ok(Self {
-            project: p.clone(),
             prepared: dogsc_core::PreparedScene::new(p)?,
-            sprites: crate::cursor::SpriteCache::new(&p.cursor.style, size, cursor_size),
+            sprites: HashMap::new(),
             size,
             frame: vec![0u8; size * size * 4],
             drawn: false,
-            cursor_size,
-            click_scale,
-            click_alpha: p.cursor.click_alpha.clamp(0.0, 1.0),
+            box_px,
+            reference,
+            click_style: p.cursor.click_style.clone(),
+            click_scale: p.cursor.click_scale,
+            click_alpha: p.cursor.click_alpha,
             color: parse_rgb(&p.cursor.click_color),
         })
     }
@@ -179,88 +185,59 @@ impl CursorFrames {
         (!p.pointer_events.is_empty() || p.sources.iter().any(|v| !v.pointer_events.is_empty()))
             && (p.cursor.visible || p.cursor.click_effect)
     }
-    /// The sprite at output time `time` and its top-left plane position, or
-    /// `None` when no pointer is known (the sprite is then fully transparent).
-    pub fn at(&mut self, time: f64) -> (&[u8], Option<(f64, f64)>) {
-        let p = &self.project;
+    /// The sprite at output time `time` and the frame's cursor, or `None`
+    /// when none shows (the sprite is then fully transparent).
+    pub fn at(&mut self, time: f64) -> (&[u8], Option<dogsc_core::CursorScene>) {
         let size = self.size;
         let mid = size as f64 / 2.0;
         if self.drawn {
             self.frame.fill(0);
             self.drawn = false;
         }
-        let mut position = None;
-        if let Some(scene) = self.prepared.sample(time) {
-            let effect = &scene.effects;
-            if let Some(pointer) = scene.pointer {
-                self.drawn = true;
-                position = Some((pointer.x * p.width as f64 - mid, pointer.y * p.height as f64 - mid));
-                let click_style = p.cursor.click_style.as_str();
-                if effect.click_opacity > 0.0 && effect.cursor_opacity > 0.0 {
-                    let envelope = effect.click_opacity * effect.cursor_opacity * self.click_alpha;
-                    let ripple = dogsc_core::click_ripple_geometry(effect.click_radius * self.click_scale, p.height as f64, 1.0);
-                    let parts = crate::cursor::click_primitives(
-                        click_style,
-                        dogsc_core::click_progress(effect.click_radius, p.cursor.size),
-                        self.cursor_size * self.click_scale,
-                        envelope,
-                    );
-                    let classic = !matches!(click_style, "glow" | "pulse" | "burst");
-                    for py in 0..size {
-                        for px in 0..size {
-                            let dx = px as f64 - mid;
-                            let dy = py as f64 - mid;
-                            let alpha = if classic {
-                                let radius = (dx * dx + dy * dy).sqrt();
-                                envelope * (ripple.stroke_width / 2.0 + 0.5 - (radius - ripple.radius).abs()).clamp(0.0, 1.0)
-                            } else {
-                                crate::cursor::click_alpha_at(&parts, dx, dy)
-                            };
-                            if alpha > 0.0 {
-                                let i = (py * size + px) * 4;
-                                self.frame[i..i + 4].copy_from_slice(&[self.color[0], self.color[1], self.color[2], (alpha * 255.0) as u8]);
-                            }
-                        }
-                    }
-                }
-                if effect.cursor_opacity > 0.0 {
-                    let tilt = if p.cursor.tilt > 0.0 {
-                        let prepared = &self.prepared;
-                        let at = |t: f64| prepared.sample(t.max(0.0)).and_then(|s| s.pointer).map(|q| (q.x, q.y));
-                        dogsc_core::cursor_tilt_degrees(
-                            Some((pointer.x, pointer.y)),
-                            at(time - dogsc_core::TILT_WINDOW),
-                            at(time - 2.0 * dogsc_core::TILT_WINDOW),
-                            p.cursor.tilt,
-                        )
-                    } else {
-                        0.0
-                    };
-                    let sprite = self.sprites.frame(tilt);
-                    for (dst, src) in self.frame.chunks_exact_mut(4).zip(sprite.chunks_exact(4)) {
-                        let sa = src[3] as f64 / 255.0 * effect.cursor_opacity;
-                        if sa <= 0.0 {
-                            continue;
-                        }
-                        let da = dst[3] as f64 / 255.0;
-                        let a = sa + da * (1.0 - sa);
-                        for k in 0..3 {
-                            dst[k] = ((src[k] as f64 * sa + dst[k] as f64 * da * (1.0 - sa)) / a).round() as u8;
-                        }
-                        dst[3] = (a * 255.0).round() as u8;
+        let Some(cursor) = self.prepared.sample(time).and_then(|s| s.effects.cursor) else { return (&self.frame, None) };
+        self.drawn = true;
+        if let Some(g) = cursor.click.and_then(|progress| {
+            dogsc_core::click_geometry(&self.click_style, progress, self.reference, self.click_alpha, self.click_scale)
+        }) {
+            for py in 0..size {
+                for px in 0..size {
+                    let alpha = dogsc_core::click_alpha_at(&g, px as f64 + 0.5 - mid, py as f64 + 0.5 - mid);
+                    if alpha > 0.0 {
+                        let i = (py * size + px) * 4;
+                        self.frame[i..i + 4].copy_from_slice(&[self.color[0], self.color[1], self.color[2], (alpha * 255.0).round() as u8]);
                     }
                 }
             }
         }
-        (&self.frame, position)
+        if let Some(id) = &cursor.sprite {
+            let box_px = self.box_px;
+            let sprite = self
+                .sprites
+                .entry(id.clone())
+                .or_insert_with(|| crate::cursor::SpriteCache::new(id, size, box_px))
+                .frame(cursor.rotation);
+            for (dst, src) in self.frame.chunks_exact_mut(4).zip(sprite.chunks_exact(4)) {
+                let sa = src[3] as f64 / 255.0;
+                if sa <= 0.0 {
+                    continue;
+                }
+                let da = dst[3] as f64 / 255.0;
+                let a = sa + da * (1.0 - sa);
+                for k in 0..3 {
+                    dst[k] = ((src[k] as f64 * sa + dst[k] as f64 * da * (1.0 - sa)) / a).round() as u8;
+                }
+                dst[3] = (a * 255.0).round() as u8;
+            }
+        }
+        (&self.frame, Some(cursor))
     }
 }
 
 fn parse_rgb(s: &str) -> [u8; 3] {
     let s = s.trim_start_matches('#');
     if s.len() != 6 {
-        return [255, 213, 74];
+        return [0xED, 0xA6, 0x47];
     }
-    let value = u32::from_str_radix(s, 16).unwrap_or(0xffd54a);
+    let value = u32::from_str_radix(s, 16).unwrap_or(0xEDA647);
     [(value >> 16) as u8, (value >> 8) as u8, value as u8]
 }

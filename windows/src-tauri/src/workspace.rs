@@ -469,7 +469,7 @@ pub fn check_media_readable(project: &Project) -> Result<()> {
         .chain(std::iter::once(project.camera.source_path.as_str()))
         .chain(std::iter::once(project.audio.microphone_path.as_str()))
         .chain(project.stickers.iter().map(|s| s.source_path.as_str()))
-        .chain(project.canvas.background.strip_prefix("image:"))
+        .chain(project.canvas.background_file().map(|(_, path)| path))
         .chain(project.sources.iter().flat_map(|s| {
             [
                 s.source_path.as_str(),

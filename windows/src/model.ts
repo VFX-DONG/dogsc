@@ -12,14 +12,43 @@ export interface Segment {
   playbackRate: number;
   placement?: SegmentPlacement | null;
 }
-export interface Zoom {
+export type Easing = "linear" | "quadratic" | "cubic" | "quintic" | "spring" | "custom";
+export interface BezierCurve { x1: number; y1: number; x2: number; y2: number }
+/** Project motion settings (macOS MotionStyle). */
+export interface MotionSettings {
+  screenSpringMass: number;
+  screenSpringStiffness: number;
+  screenSpringDamping: number;
+  defaultZoomEasing: Easing;
+  defaultZoomTransitionDuration: number;
+  /** How the cursor follows the pointer: smooth (a spring), medium, rapid or none (linear). */
+  cursor?: "smooth" | "medium" | "rapid" | "none";
+  cursorSpringMass?: number;
+  cursorSpringStiffness?: number;
+  cursorSpringDamping?: number;
+}
+/** Timing fields shared by zoom, screen 3D and camera motions. */
+interface TransitionFields {
+  easing?: Easing;
+  customCurve?: BezierCurve;
+}
+/** Enters over `transition` from `start`, holds until `start + duration`,
+ * then returns over `exitDuration`. */
+export interface Zoom extends TransitionFields {
   id: string;
   start: number;
+  /** Enter and hold; the return follows. */
   duration: number;
   scale: number;
   x: number;
   y: number;
+  /** Enter duration. */
   transition: number;
+  exitDuration: number;
+  enterProgressOffset?: number;
+  exitProgressOffset?: number;
+  preferredEnterDuration?: number;
+  preferredExitDuration?: number;
   origin: string;
   focusEffect?: FocusEffect;
 }
@@ -76,6 +105,18 @@ export interface Project {
     borderWidth?: number;
     borderColor?: string;
     frameStyle?: string;
+    /** Size and opacity of a pattern background's lines or dots. */
+    patternScale?: number;
+    patternOpacity?: number;
+    /** The frame's size (0.6–1.6) and toolbar height (0.65–1.6). */
+    frameScale?: number;
+    toolbarScale?: number;
+    /** Corner radii of the frame and its content (0–160); absent: the style's. */
+    frameOuterRadius?: number;
+    frameContentRadius?: number;
+    /** A window frame's title and a browser frame's address. */
+    frameTitle?: string;
+    frameAddress?: string;
     /** Output resolution and frame rate; the project plane always equals it. */
     format?: { width: number; height: number; fps: number };
     /** Pre-format sizing fields, removed when a project is opened. */
@@ -85,6 +126,7 @@ export interface Project {
   };
   zooms: Zoom[];
   markers: Marker[];
+  motion?: MotionSettings;
   camera?: CameraStyle;
   cursor?: CursorStyle;
   intro?: IntroStyle;
@@ -229,14 +271,26 @@ export interface CameraStyle {
   startOffset: number;
   sourceStartTime: number;
   timeScale: number;
+  /** Placement across the free canvas (0...1); older projects
+   * (`placement` empty): the centre. */
   x: number;
   y: number;
+  /** Height, fraction of the canvas' shorter side (older: side, of its width). */
   size: number;
+  /** square, circle, horizontal, vertical or original. */
   shape: string;
   roundness: number;
   mirrored: boolean;
   opacity: number;
   scaleDuringZoom: number;
+  borderWidth?: number;
+  shadowStrength?: number;
+  /** Visual focus and zoom of the picture inside its shape. */
+  contentX?: number;
+  contentY?: number;
+  contentScale?: number;
+  /** "fraction": the macOS layout; empty: an older Windows centre. */
+  placement?: string;
 }
 export interface CursorStyle {
   visible: boolean;
@@ -247,7 +301,8 @@ export interface CursorStyle {
   clickColor: string;
   timeOffset: number;
   smoothing: boolean;
-  /** Sprite id from shared/cursor-styles.json. */
+  /** Sprite id from shared/cursor-styles.json, or "automatic": the
+   * cursor shape recorded at each moment. */
   style?: string;
   clickStyle?: "ripple" | "glow" | "pulse" | "burst";
   /** Click feedback alpha (0–1). */
@@ -259,8 +314,15 @@ export interface CursorStyle {
 }
 export interface IntroStyle {
   enabled: boolean;
+  /** converge, sideSlide or light3D. */
   preset: string;
   duration: number;
+  motionCurve?: ElementCurve;
+  /** Delay between the elements' entrances. */
+  stagger?: number;
+  /** Which of screen, camera and stickers enter, and in what order. */
+  includedElements?: string[];
+  elementOrder?: string[];
 }
 export interface AudioStyle {
   systemVolume: number;
@@ -270,12 +332,16 @@ export interface AudioStyle {
   microphonePath: string;
   microphoneOffset: number;
 }
-export interface ScreenMotion {
+export interface ScreenMotion extends TransitionFields {
   id: string;
   start: number;
   duration: number;
   transition: number;
   returnDuration: number;
+  leadInProgressOffset?: number;
+  returnProgressOffset?: number;
+  preferredLeadInDuration?: number;
+  preferredReturnDuration?: number;
   x: number;
   y: number;
   scale: number;
@@ -285,12 +351,16 @@ export interface ScreenMotion {
   perspective: number;
   focusEffect?: FocusEffect;
 }
-export interface CameraMotion {
+export interface CameraMotion extends TransitionFields {
   id: string;
   start: number;
   duration: number;
   transition: number;
   returnDuration: number;
+  leadInProgressOffset?: number;
+  returnProgressOffset?: number;
+  preferredLeadInDuration?: number;
+  preferredReturnDuration?: number;
   x: number;
   y: number;
   size: number;
@@ -309,18 +379,37 @@ export interface FocusEffect {
   dimming: number;
   angle: number;
 }
+export type ElementCurve = "smooth" | "swift" | "gentle";
 export interface Sticker {
   id: string;
   start: number;
   duration: number;
   sourcePath: string;
+  /** Centre and width, fractions of the canvas. */
   x: number;
   y: number;
   width: number;
   rotation: number;
   opacity: number;
+  /** Entrance preset; the exit mirrors it unless `exitAnimation` is set. */
   animation: string;
-  transition: number;
+  exitAnimation?: string;
+  animationCurve: ElementCurve;
+  enterDuration: number;
+  exitDuration: number;
+  /** Card styling in pixels of a 1920-wide canvas. */
+  cornerRadius: number;
+  borderWidth: number;
+  borderColor: string;
+  shadowOpacity: number;
+  shadowRadius: number;
+  shadowOffsetX: number;
+  shadowOffsetY: number;
+  /** Blur of the picture behind, pixels; hide the screen or camera behind. */
+  backdropBlur: number;
+  backdropBlurIncludesCamera: boolean;
+  hidesScreen: boolean;
+  hidesCamera: boolean;
   layer: number;
 }
 export interface Redaction {
@@ -332,8 +421,15 @@ export interface Redaction {
   width: number;
   height: number;
   intensity: number;
+  /** blur, spotlight, pixelate or black. */
   style: string;
-  transition: number;
+  /** Fraction of the area's shorter side. */
+  cornerRadius: number;
+  spotlightDimming: number;
+  /** none, linear or smooth. */
+  transitionStyle: string;
+  transitionIn: number;
+  transitionOut: number;
 }
 export const defaults = {
   camera: {
@@ -342,31 +438,42 @@ export const defaults = {
     startOffset: 0,
     sourceStartTime: 0,
     timeScale: 1,
-    x: 0.86,
-    y: 0.72,
-    size: 0.25,
-    shape: "circle",
+    // As macOS places a new camera.
+    x: 0.96,
+    y: 0.47,
+    size: 0.29,
+    shape: "square",
     roundness: 0.5,
     mirrored: true,
     opacity: 1,
     scaleDuringZoom: 0.7,
+    borderWidth: 3,
+    shadowStrength: 0.25,
+    contentX: 0.5,
+    contentY: 0.5,
+    contentScale: 1,
+    placement: "fraction",
   } as CameraStyle,
   cursor: {
     visible: true,
-    size: 24,
+    // As macOS starts: 1.25x its 44-pixel arrow (26.5 of 32 sprite units).
+    size: (1.25 * 44 * 32) / 26.5,
     hideWhenIdle: false,
-    idleDelay: 2,
+    idleDelay: 1.2,
     clickEffect: true,
-    clickColor: "#FFD54A",
+    clickColor: "#EDA647",
     timeOffset: 0,
     smoothing: true,
-    style: "arrow",
+    style: "automatic",
     clickStyle: "ripple",
-    clickAlpha: 180 / 255,
+    clickAlpha: 0.8,
     clickScale: 1,
-    tilt: 0,
+    tilt: 2,
   } as CursorStyle,
-  intro: { enabled: false, preset: "converge", duration: 1.2 } as IntroStyle,
+  intro: {
+    enabled: false, preset: "light3D", duration: 2.2, motionCurve: "swift", stagger: 0.16,
+    includedElements: ["screen", "camera", "stickers"], elementOrder: ["screen", "camera", "stickers"],
+  } as IntroStyle,
   audio: {
     systemVolume: 0.82,
     microphoneVolume: 0.9,

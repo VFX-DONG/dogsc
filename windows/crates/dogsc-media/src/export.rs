@@ -357,45 +357,25 @@ pub(crate) fn segment_frames(p: &Project, fps: u32) -> Vec<u64> {
 
 /// Zoom scale and focus (fractions of the cropped frame) at output time `t`;
 /// later zooms take precedence (same timing as the editor).
-pub(crate) fn zoom_at(p: &Project, t: f64) -> (f64, f64, f64) {
-    let mut zooms = p.zooms.iter().collect::<Vec<_>>();
-    zooms.sort_by(|a, b| a.start.total_cmp(&b.start));
-    let (mut scale, mut x, mut y) = (1.0, 0.5, 0.5);
-    for z in zooms {
-        if t < z.start || t > z.start + z.duration {
-            continue;
-        }
-        let ramp = z.transition.min(z.duration / 2.0);
-        let v: f64 = if ramp <= 1e-9 { 1.0 } else { ((t - z.start) / ramp).min((z.start + z.duration - t) / ramp).clamp(0.0, 1.0) };
-        let ease = v * v * (3.0 - 2.0 * v);
-        scale = 1.0 + (z.scale - 1.0) * ease;
-        x = 0.5 + ((z.x - p.canvas.crop.x) / p.canvas.crop.width - 0.5) * ease;
-        y = 0.5 + ((z.y - p.canvas.crop.y) / p.canvas.crop.height - 0.5) * ease;
-    }
-    (scale, x, y)
-}
-
 /// Background blur in output pixels. The project stores it relative to a
 /// 1080-pixel short edge; only image backgrounds are blurred.
 pub(crate) fn background_blur_sigma(p: &Project, width: u32, height: u32) -> f64 {
-    if !p.canvas.background.starts_with("image:") || !p.canvas.background_blur.is_finite() {
+    if !p.canvas.background.starts_with("image:") {
         return 0.0;
     }
-    p.canvas.background_blur.clamp(0.0, 96.0) * f64::from(width.min(height)) / 1080.0
+    background_blur_sigma_for(p.canvas.background_blur, width, height)
+}
+/// A background blur (pixels at a 1080-pixel short side) at `width` × `height`.
+pub(crate) fn background_blur_sigma_for(blur: f64, width: u32, height: u32) -> f64 {
+    if !blur.is_finite() {
+        return 0.0;
+    }
+    blur.clamp(0.0, 96.0) * f64::from(width.min(height)) / 1080.0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn zoom_follows_the_latest_zoom_with_eased_ramps() {
-        let mut p = Project::new("p", "a.mp4", 10.0, 1920, 1080, 30.0);
-        p.segments = vec![dogsc_core::Segment::new(0.0, 10.0)];
-        p.zooms = vec![dogsc_core::Zoom { id: "z".into(), start: 2.0, duration: 4.0, scale: 2.0, x: 0.75, y: 0.25, transition: 1.0, origin: "manual".into(), focus_effect: None, extra: Default::default() }];
-        assert_eq!(zoom_at(&p, 1.0), (1.0, 0.5, 0.5));
-        assert_eq!(zoom_at(&p, 4.0), (2.0, 0.75, 0.25));
-        assert_eq!(zoom_at(&p, 2.5), (1.5, 0.625, 0.375));
-    }
     #[test]
     fn ffmpeg_versions_are_read_from_release_and_development_builds() {
         assert_eq!(crate::ffmpeg_major_of("ffmpeg version n8.1.3-18-g46d899d7a0-20261012 Copyright"), 8);

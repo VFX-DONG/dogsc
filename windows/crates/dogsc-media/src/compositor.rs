@@ -4,11 +4,11 @@
 //! once; the preview draws onto the screen, the export into the encoder.
 use crate::{
     command,
-    export::{segment_frames, zoom_at},
+    export::segment_frames,
     MediaEngine, Result,
 };
 use dogsc_core::Project;
-use dogsc_gpu::{Camera, Decoder, Focus, Frame, Gpu, Motion, Output, Redaction, RedactionStyle, Renderer, Shadow, Source, Sprite};
+use dogsc_gpu::{Backdrop, Camera, Decoder, Focus, Frame, Gpu, Motion, Output, Redaction, RedactionStyle, Renderer, Shadow, Source, Sprite, SpriteCard};
 use std::{
     collections::HashMap,
     fs,
@@ -60,58 +60,6 @@ fn background(engine: &MediaEngine, p: &Project, w: u32, h: u32, dir: &Path) -> 
     Ok(output.stdout)
 }
 
-/// The window chrome `effects::frame_chrome` draws over a w×h screen, as RGBA
-/// (transparent elsewhere); None for no chrome.
-fn chrome(style: &str, w: u32, h: u32, logical: f64) -> Result<Option<Vec<u8>>> {
-    if style.is_empty() || style == "none" {
-        return Ok(None);
-    }
-    let mut image = vec![0u8; (w * h * 4) as usize];
-    // drawbox truncates its position and size to whole pixels.
-    let fill = |image: &mut [u8], x0: f64, y0: f64, bw: f64, bh: f64, rgb: [u8; 3]| {
-        let (x0, y0) = (x0.max(0.0) as u32, y0.max(0.0) as u32);
-        for y in y0..(y0 + bh as u32).min(h) {
-            for x in x0..(x0 + bw as u32).min(w) {
-                let i = ((y * w + x) * 4) as usize;
-                image[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
-            }
-        }
-    };
-    let top = (24.0 * logical).round().max(1.0);
-    let dark = style.ends_with("Dark") || style == "window" || style == "browser";
-    let (fw, fh) = (w as f64, h as f64);
-    if matches!(style, "devicePhone" | "deviceTablet" | "device") {
-        let b = ((if style == "deviceTablet" { 8.0 } else { 12.0 }) * logical).round().max(1.0);
-        let bezel = [0x11, 0x11, 0x14];
-        fill(&mut image, 0.0, 0.0, fw, b, bezel);
-        fill(&mut image, 0.0, fh - b, fw, b, bezel);
-        fill(&mut image, 0.0, 0.0, b, fh, bezel);
-        fill(&mut image, fw - b, 0.0, b, fh, bezel);
-        fill(&mut image, 0.0, 0.0, fw, top, bezel);
-        return Ok(Some(image));
-    }
-    if !matches!(style, "windowLight" | "windowDark" | "browserLight" | "browserDark" | "window" | "browser") {
-        return Err(format!("Unsupported frame style: {style}"));
-    }
-    fill(&mut image, 0.0, 0.0, fw, top, if dark { [0x29, 0x29, 0x2f] } else { [0xef, 0xef, 0xf2] });
-    // Traffic lights: whole pixels within the radius, the first circle on top.
-    let radius = (3.5 * logical).max(1.0);
-    let colors = [[255, 95, 86], [255, 189, 46], [40, 200, 64]];
-    for y in 0..(top as u32).min(h) {
-        for x in 0..w {
-            let hit = (0..3).find(|&i| ((x as f64 - (12.0 + i as f64 * 12.0) * logical).hypot(y as f64 - 12.0 * logical)) <= radius);
-            if let Some(i) = hit {
-                let k = ((y * w + x) * 4) as usize;
-                image[k..k + 3].copy_from_slice(&colors[i]);
-            }
-        }
-    }
-    if style.starts_with("browser") {
-        fill(&mut image, fw * 0.2, 6.0 * logical, fw * 0.6, 12.0 * logical, if dark { [0x45, 0x45, 0x4d] } else { [0xff, 0xff, 0xff] });
-    }
-    Ok(Some(image))
-}
-
 /// A sticker's pictures at its base size, as the FFmpeg export scales it
 /// (`stickers` in effects.rs): one for an image, one per output frame of a
 /// loop for an animation, which plays from the start of the export.
@@ -146,27 +94,29 @@ fn sticker_image(engine: &MediaEngine, s: &dogsc_core::Sticker, output_width: u3
 }
 
 /// Where sticker `s` is drawn at output time `t`, as the FFmpeg export draws it.
-fn sticker_sprite(s: &dogsc_core::Sticker, slot: usize, image: &StickerImage, t: f64, w: f64, h: f64) -> Result<Option<Sprite>> {
-    if t < s.start || t > s.start + s.duration {
-        return Ok(None);
+/// A sticker as the editor shows it at one time (dogsc_core::stickers_at),
+/// on sprite `slot`: centred, sized by its picture's aspect, styled as a
+/// macOS card (sizes in pixels of a 1920-wide canvas).
+fn sticker_sprite(s: &dogsc_core::StickerScene, slot: usize, image: &StickerImage, w: f64, h: f64) -> Sprite {
+    let width = (w * s.width * s.scale).max(2.0);
+    let height = width * image.height as f64 / image.width.max(1) as f64;
+    let unit = w / 1920.0;
+    let color = hex_color(&s.border_color).unwrap_or([255, 255, 255, 255]).map(|v| v as f32 / 255.0);
+    Sprite {
+        slot,
+        center: [(w * s.x) as f32, (h * s.y) as f32],
+        size: [width as f32, height as f32],
+        rotation: s.rotation.to_radians() as f32,
+        opacity: s.opacity as f32,
+        card: Some(SpriteCard {
+            radius: (s.corner_radius * unit).clamp(0.0, width.min(height) / 2.0) as f32,
+            border: if s.border_width > 0.0 { (s.border_width * unit).max(0.5) as f32 } else { 0.0 },
+            border_color: color,
+            shadow_opacity: if s.shadow_opacity > 0.001 { s.shadow_opacity as f32 } else { 0.0 },
+            shadow_sigma: (s.shadow_radius * unit) as f32,
+            shadow_offset: [(s.shadow_offset_x * unit) as f32, (s.shadow_offset_y * unit) as f32],
+        }),
     }
-    // The smoothstep envelope of effects::envelope drives scale and slides.
-    let ramp = s.transition.min(s.duration / 2.0);
-    let env = if ramp <= 1e-9 { 1.0 } else { dogsc_core::smoothstep(((t - s.start) / ramp).min((s.start + s.duration - t) / ramp)) };
-    // The fade filters fade linearly.
-    let fade = if s.animation != "none" && ramp > 0.0 { ((t - s.start) / ramp).min((s.start + s.duration - t) / ramp).clamp(0.0, 1.0) } else { 1.0 };
-    let scale = if s.animation == "pop" { 0.75 + 0.25 * env } else { 1.0 };
-    let (mut x, mut y) = (s.x * w, s.y * h);
-    match s.animation.as_str() {
-        "slideLeft" => x -= w * 0.2 * (1.0 - env),
-        "slideRight" => x += w * 0.2 * (1.0 - env),
-        "slideUp" => y -= h * 0.2 * (1.0 - env),
-        "slideDown" => y += h * 0.2 * (1.0 - env),
-        "none" | "pop" | "fade" => {}
-        other => return Err(format!("Unsupported sticker animation: {other}")),
-    }
-    let (sw, sh) = (image.width as f64 * scale, image.height as f64 * scale);
-    Ok(Some(Sprite { slot, center: [x as f32, y as f32], size: [sw as f32, sh as f32], rotation: s.rotation.to_radians() as f32, opacity: (s.opacity * fade) as f32 }))
 }
 
 /// One subtitle on screen: the output frames it shows on (as the editor's
@@ -289,25 +239,32 @@ fn subtitle_image(path: &Path) -> Result<Option<SubtitleImage>> {
 
 /// The redactions showing at output time `t`, as effects::redactions draws
 /// them: whole plane pixels, linear fades, shown from start to end inclusive.
+/// The redactions shown at `t` (the editor's), on the plane: blur grows with
+/// its transition inside a rounded area; a spotlight darkens all else.
 fn redactions_at(p: &dogsc_core::Project, t: f64) -> Result<Vec<Redaction>> {
     let mut out = Vec::new();
-    for r in p.redactions.iter().filter(|r| r.start <= t && t <= r.start + r.duration) {
+    for r in p.redactions.iter() {
+        let amount = r.progress(t);
+        if amount <= 0.0 {
+            continue;
+        }
         let w = (r.width * p.width as f64).round().max(2.0);
         let h = (r.height * p.height as f64).round().max(2.0);
         let x = (r.x * p.width as f64).round();
         let y = (r.y * p.height as f64).round();
-        let style = match r.style.as_str() {
-            "blur" => RedactionStyle::Blur((r.intensity * 40.0).max(0.1) as f32),
+        let radius = (w.min(h) * r.corner_radius.clamp(0.0, 0.5)) as f32;
+        let (style, opacity) = match r.style.as_str() {
+            "blur" => (RedactionStyle::Blur(((4.0 + 44.0 * r.intensity) * amount).max(0.05) as f32), 1.0),
+            "spotlight" => (RedactionStyle::Spotlight { dimming: (r.spotlight_dimming * amount) as f32 }, 1.0),
             "pixelate" | "mosaic" => {
                 let block = (r.intensity * 30.0).max(2.0);
-                RedactionStyle::Pixelate { columns: (w / block).max(1.0) as u32, rows: (h / block).max(1.0) as u32 }
+                (RedactionStyle::Pixelate { columns: (w / block).max(1.0) as u32, rows: (h / block).max(1.0) as u32 }, amount)
             }
-            "black" | "solid" => RedactionStyle::Black,
-            other => return Err(format!("Unsupported redaction style: {other}")),
+            "black" | "solid" => (RedactionStyle::Black, amount),
+            // Other styles (newer projects) soften the area.
+            _ => (RedactionStyle::Blur(((4.0 + 44.0 * r.intensity) * amount).max(0.05) as f32), 1.0),
         };
-        let ramp = r.transition.min(r.duration / 2.0);
-        let opacity = if r.transition > 0.0 { ((t - r.start) / ramp).min((r.start + r.duration - t) / ramp).clamp(0.0, 1.0) } else { 1.0 };
-        out.push(Redaction { rect: [x as f32, y as f32, w as f32, h as f32], style, opacity: opacity as f32 });
+        out.push(Redaction { rect: [x as f32, y as f32, w as f32, h as f32], style, opacity: opacity as f32, radius });
     }
     Ok(out)
 }
@@ -693,16 +650,15 @@ struct Scene {
     width: u32,
     height: u32,
     fps: u32,
-    screen: [f32; 4],
     crop: [f32; 4],
-    radius: f32,
     border_width: f32,
     border_color: [f32; 4],
     shadow: Option<Shadow>,
     chrome: bool,
     moves: bool,
-    aspect: f64,
+    background: SceneBackground,
     /// Stickers bottom layer first, and the picture each slot shows.
+    /// In drawing order (dogsc_core::stickers_at's); a sticker's index is its sprite slot.
     stickers: Vec<(dogsc_core::Sticker, Arc<StickerImage>)>,
     sticker_frames: Vec<usize>,
     /// The subtitles, their pictures (decoded ahead), and the picture on
@@ -712,11 +668,28 @@ struct Scene {
     subtitle_images: SubtitleImages,
     subtitle_slots: Vec<Option<usize>>,
     focus: Option<dogsc_core::PreparedScene>,
-    mask: [f64; 2],
-    plane_logical: f64,
+    /// The zooms, with the automatic camera's paths.
+    zooms: dogsc_core::ZoomTrack,
     cursor: Option<crate::effects::CursorFrames>,
     /// The first output frame of each clip, then the total.
     starts: Vec<u64>,
+}
+
+/// What the canvas background draws each frame.
+enum SceneBackground {
+    Picture,
+    /// A pattern: its colour, tile size (drawn, and before snapping) and
+    /// drift in tiles a second.
+    Pattern { color: [f32; 3], tile: f64, period: f64, drift: (f64, f64) },
+    Aurora { scale: f32, opacity: f32 },
+    /// A looping video, blurred by `blur` output pixels.
+    Video { file: PathBuf, blur: f32 },
+}
+
+/// A frame's background: ready to draw, or a video frame to look up.
+enum FrameBackground {
+    Ready(dogsc_gpu::Background<'static>),
+    Video { file: PathBuf, fill: [f32; 4], blur: f32 },
 }
 
 /// Draws projects with the GPU renderer. Keeps the compiled renderer and the
@@ -778,29 +751,36 @@ impl Compositor {
     /// project still uses stay open; `scratch` holds temporary files.
     pub fn configure(&mut self, engine: &MediaEngine, p: &Project, width: u32, height: u32, fps: u32, scratch: &Path) -> Result<()> {
         p.validate()?;
-        let logical = height as f64 / 1080.0;
         // Layout, exactly as the FFmpeg graph rounds it.
         let layout = p.canvas_layout(width as f64, height as f64)?;
-        let w = (layout.width.round() as u32 & !1).max(2);
-        let h = (layout.height.round() as u32 & !1).max(2);
-        let screen = [layout.left.round() as f32, layout.top.round() as f32, w as f32, h as f32];
         let cropw = (layout.source_width.round() as u32 & !1).max(2);
         let croph = (layout.source_height.round() as u32 & !1).max(2);
         let cropx = (layout.source_x.round() as u32).min(p.width.saturating_sub(cropw));
         let cropy = (layout.source_y.round() as u32).min(p.height.saturating_sub(croph));
         let border = hex_color(&layout.border_color).unwrap_or([255, 255, 255, 255]);
+        // The shadow as macOS draws it: its strength the opacity (stored as
+        // 80× it), blurred 22 and dropped 12 pixels at a 1080 short side,
+        // with the card's scale (see `render`).
         let shadow = (p.canvas.shadow > 0.0).then(|| Shadow {
-            offset: [0.0, (8.0 * logical).round() as f32],
-            opacity: 0.35,
-            sigma: (p.canvas.shadow * logical / 3.0).max(0.1) as f32,
+            offset: [0.0, 12.0],
+            opacity: (p.canvas.shadow / 80.0).min(1.0) as f32,
+            sigma: 22.0,
         });
 
+        // macOS backgrounds the GPU draws each frame; a colour, gradient or
+        // image is a picture drawn once (videos and patterns start from the
+        // macOS placeholder colour).
+        use crate::background::{background_kind, pattern_spec, pattern_tile, tile_size, BackgroundKind};
+        let kind = background_kind(&p.canvas.background);
+        let picture = if kind == BackgroundKind::Picture { p.canvas.background.clone() } else { "#2D3342".into() };
         let blur = (crate::export::background_blur_sigma(p, width, height) * 1000.0).round() as u64;
-        let key = (p.canvas.background.clone(), blur, width, height);
+        let key = (picture.clone(), blur, width, height);
         let background = match self.backgrounds.get(&key) {
             Some(b) => b.clone(),
             None => {
-                let b = Arc::new(background(engine, p, width, height, scratch)?);
+                let mut source = p.clone();
+                source.canvas.background = picture;
+                let b = Arc::new(background(engine, &source, width, height, scratch)?);
                 if self.backgrounds.len() >= 8 {
                     self.backgrounds.clear();
                 }
@@ -813,9 +793,33 @@ impl Compositor {
             None => self.renderer = Some(Renderer::new(&self.gpu, width, height, &background)?),
         }
         let renderer = self.renderer.as_mut().unwrap();
-        let chrome = match chrome(&layout.frame_style, w, h, logical)? {
-            Some(image) => {
-                renderer.set_chrome(&self.gpu, &image, w, h)?;
+        let short = width.min(height) as f64;
+        let scene_background = match kind {
+            BackgroundKind::Picture => SceneBackground::Picture,
+            BackgroundKind::Pattern { id, drift } => {
+                let period = tile_size(id, short, p.canvas.pattern_scale);
+                let tile = (period * 2.0).round() / 2.0;
+                match pattern_tile(id, tile, p.canvas.pattern_opacity) {
+                    Some((rgba, size)) => renderer.set_pattern_tile(&self.gpu, &rgba, size)?,
+                    None => renderer.clear_pattern_tile(),
+                }
+                let color = pattern_spec(id).map(|s| s.background.map(|v| v as f32)).unwrap_or([0.0; 3]);
+                SceneBackground::Pattern { color, tile, period, drift }
+            }
+            BackgroundKind::Aurora => SceneBackground::Aurora { scale: p.canvas.pattern_scale as f32, opacity: p.canvas.pattern_opacity as f32 },
+            BackgroundKind::Video(file) => SceneBackground::Video {
+                file: PathBuf::from(file),
+                blur: crate::export::background_blur_sigma_for(p.canvas.background_blur, width, height) as f32,
+            },
+        };
+        // The frame's chrome, drawn once for the card at rest at twice its
+        // size (so a zoomed card stays sharp), at most 4096 pixels across.
+        let chrome = match p.rest_decoration(width as f64, height as f64, 1.0)? {
+            Some(rest) => {
+                let resolution = (4096.0 / rest.outer[2].max(rest.outer[3]).max(1.0)).min(2.0);
+                let d = p.rest_decoration(width as f64, height as f64, resolution)?.ok_or("Frame")?;
+                let image = crate::chrome::chrome_image(&d);
+                renderer.set_chrome(&self.gpu, &image.rgba, image.width, image.height)?;
                 true
             }
             None => false,
@@ -836,8 +840,8 @@ impl Compositor {
             };
             stickers.push((s.clone(), image));
         }
-        // Bottom layer first (a stable sort, as the FFmpeg export).
-        stickers.sort_by_key(|(s, _)| s.layer);
+        // In the editor's drawing order: bottom layer first, then by ID.
+        stickers.sort_by(|(a, _), (b, _)| a.layer.cmp(&b.layer).then_with(|| a.id.to_uppercase().cmp(&b.id.to_uppercase())));
         let (subtitles, subtitle_paths) = match crate::effects::subtitle_track(p) {
             Some(manifest) => subtitle_manifest(Path::new(&manifest), fps)?,
             None => (vec![], vec![]),
@@ -863,21 +867,22 @@ impl Compositor {
                 used.push(PathBuf::from(camera));
             }
         }
+        if let SceneBackground::Video { file, .. } = &scene_background {
+            used.push(file.clone());
+        }
         self.tracks.retain(|path, _| used.contains(path));
         self.scene = Some(Scene {
             project: p.clone(),
             width,
             height,
             fps,
-            screen,
             crop: [cropx as f32, cropy as f32, cropw as f32, croph as f32],
-            radius: layout.corner_radius.min(w.min(h) as f64 / 2.0) as f32,
             border_width: layout.border_width as f32,
             border_color: border.map(|v| v as f32 / 255.0),
             shadow,
             chrome,
             moves: !p.screen_motions.is_empty() || p.intro.enabled,
-            aspect: p.cropped_aspect(),
+            background: scene_background,
             sticker_frames: vec![0; stickers.len()],
             stickers,
             subtitle_images: decode_subtitles_ahead(subtitle_paths.clone()),
@@ -885,9 +890,8 @@ impl Compositor {
             subtitle_paths,
             subtitle_slots: Vec::new(),
             focus: if focused { Some(dogsc_core::PreparedScene::new(p)?) } else { None },
-            mask: [320.0, (320.0 / p.cropped_aspect()).round().clamp(32.0, 640.0)],
-            plane_logical: p.height as f64 * p.canvas.crop.height / 1080.0,
-            cursor: if crate::effects::CursorFrames::wanted(p) { Some(crate::effects::CursorFrames::new(p)?) } else { None },
+            zooms: dogsc_core::ZoomTrack::new(p),
+            cursor: if crate::effects::CursorFrames::wanted(p) { Some(crate::effects::CursorFrames::new(p, width, height)?) } else { None },
             starts,
         });
         Ok(())
@@ -971,26 +975,43 @@ impl Compositor {
             self.wanted.push((file.clone(), s.source_start, source_time));
         }
         let decoded = Instant::now();
+        let [_, _, cropw, croph] = scene.crop.map(|v| v as f64);
+        // The card as macOS places it: the 3D motion in pixels, the zoom
+        // scaling the whole card (a card covering the canvas keeps covering
+        // it, square-cornered), the projection about the motion's pivot.
+        let geometry = p.screen_geometry(t, scene.width as f64, scene.height as f64, &scene.zooms)?;
+        let z = geometry.zoom.scale;
+        // A card at rest sits on whole pixels: crisp edges and border.
+        let at_rest = (z - 1.0).abs() < 1e-9 && geometry.opacity >= 1.0 && !p.screen_motion_active(t);
+        let zoomed_screen = if at_rest {
+            // As the export always placed it: position rounded, size even.
+            let [x, y, w, h] = geometry.card;
+            [x.round() as f32, y.round() as f32, ((w.round() as u32) & !1).max(2) as f32, ((h.round() as u32) & !1).max(2) as f32]
+        } else {
+            geometry.card.map(|v| v as f32)
+        };
+        // The cursor as macOS places it: over the card's content where its
+        // point of the cropped plane is (none outside the crop), sized by the
+        // canvas, not the zoom; moved with the card by its 3D motion.
         let cursor = match scene.cursor.as_mut() {
             Some(c) => {
                 let size = c.size;
-                let (sprite, position) = c.at(t);
-                match position {
+                let (sprite, cursor) = c.at(t);
+                let [cx, cy, cw, ch] = scene.crop.map(|v| v as f64);
+                let local = cursor.map(|c| ((c.x * p.width as f64 - cx) / cw, (c.y * p.height as f64 - cy) / ch));
+                match local.filter(|(x, y)| (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y)) {
                     Some((x, y)) => {
                         renderer.set_cursor(gpu, sprite, size as u32)?;
-                        Some([x as f32, y as f32, size as f32, size as f32])
+                        let [sx, sy, sw, sh] = zoomed_screen.map(|v| v as f64);
+                        let (px, py) = (sx + x * sw, sy + y * sh);
+                        let mid = size as f64 / 2.0;
+                        Some([(px - mid) as f32, (py - mid) as f32, size as f32, size as f32])
                     }
                     None => None,
                 }
             }
             None => None,
         };
-        let [_, _, cropw, croph] = scene.crop.map(|v| v as f64);
-        let (z, fx, fy) = zoom_at(p, t);
-        let z = z.max(1.0);
-        let (ww, wh) = (cropw / z, croph / z);
-        let wx = (cropw * fx - ww / 2.0).clamp(0.0, cropw - ww);
-        let wy = (croph * fy - wh / 2.0).clamp(0.0, croph - wh);
         // The camera recording of this clip's source, placed as the editor
         // places it now, while the recording lasts (effects::camera's timing).
         let timing = &p.resolve_source(s.source_id.as_deref())?.camera;
@@ -1006,13 +1027,18 @@ impl Compositor {
                     if c.source_time < track.decoder.duration {
                         exact &= track.show(gpu, camera_start, c.source_time, budget)?;
                         self.wanted.push((file.clone(), camera_start, c.source_time));
-                        let side = (scene.width as f64 * c.size).max(2.0);
+                        // Placed as the editor places it (dogsc_core::camera_geometry).
+                        let aspect = track.decoder.width.max(1) as f64 / track.decoder.height.max(1) as f64;
+                        let g = p.camera_geometry(t, scene.width as f64, scene.height as f64, z, aspect);
+                        let opacity = if c.opacity > 0.0 { g.opacity } else { 0.0 };
                         Some((file, Camera {
-                            center: [(scene.width as f64 * c.x) as f32, (scene.height as f64 * c.y) as f32],
-                            side: side as f32,
-                            radius: (side * c.roundness) as f32,
-                            opacity: c.opacity as f32,
-                            mirrored: c.mirrored,
+                            rect: g.rect.map(|v| v as f32),
+                            radius: g.radius as f32,
+                            border: g.border as f32,
+                            shadow: g.shadow.map(|(o, s, y)| (o as f32, s as f32, y as f32)),
+                            content: g.content.map(|v| v as f32),
+                            opacity: opacity as f32,
+                            mirrored: g.mirrored,
                         }))
                     } else {
                         None
@@ -1024,8 +1050,11 @@ impl Compositor {
         };
         let (width, height) = (scene.width as f64, scene.height as f64);
         let mut sprites = Vec::new();
-        for (slot, (s, image)) in scene.stickers.iter().enumerate() {
-            let Some(sprite) = sticker_sprite(s, slot, image, t, width, height)? else { continue };
+        let (shown_stickers, sticker_backdrop) = p.stickers_at(t, p.intro.animates_stickers());
+        for sticker in &shown_stickers {
+            let Some(slot) = scene.stickers.iter().position(|(s, _)| s.id == sticker.id) else { continue };
+            let image = &scene.stickers[slot].1;
+            let sprite = sticker_sprite(sticker, slot, image, width, height);
             let shown = n as usize % image.frames.len();
             if scene.sticker_frames[slot] != shown {
                 renderer.set_sprite(gpu, slot, &image.frames[shown], image.width, image.height)?;
@@ -1060,54 +1089,102 @@ impl Compositor {
             let [ex, ey, ew, eh] = entry.rect;
             let [cx, cy, cw, ch] = image.rect;
             let (x, y, w, h) = ((ex + cx * ew) * width as f64, (ey + cy * eh) * height as f64, cw * ew * width as f64, ch * eh * height as f64);
-            sprites.push(Sprite { slot, center: [(x + w / 2.0) as f32, (y + h / 2.0) as f32], size: [w as f32, h as f32], rotation: 0.0, opacity: 1.0 });
+            sprites.push(Sprite { slot, center: [(x + w / 2.0) as f32, (y + h / 2.0) as f32], size: [w as f32, h as f32], rotation: 0.0, opacity: 1.0, card: None });
             slot += 1;
         }
-        let (mask, plane_logical) = (scene.mask, scene.plane_logical);
+        // The focus effect as macOS draws it: sized by the zoomed screen's
+        // short edge, blurred by the canvas' short edge.
         let focus = scene.focus.as_ref().and_then(|prepared| prepared.sample(t)).and_then(|f| f.effects.focus).map(|f| {
-            let radius = (f.size * mask[0].min(mask[1]) / 2.0).max(0.001);
+            let short = (zoomed_screen[2].min(zoomed_screen[3]) as f64).max(1.0);
+            let radius = short * f.size / 2.0;
+            let linear = f.shape == "linear";
+            let feather = if linear { (short * f.softness * 0.4).max(1.0) } else { (radius * f.softness * 1.5).max(0.5) };
             Focus {
-                mask_size: mask.map(|v| v as f32),
                 center: [f.center_x as f32, f.center_y as f32],
                 radius: radius as f32,
-                softness: (radius * f.softness).max(0.5) as f32,
-                linear: f.shape == "linear",
+                feather: feather as f32,
+                linear,
                 angle: f.angle.to_radians() as f32,
                 amount: f.amount as f32,
-                contrast: (1.0 - f.dimming) as f32,
-                brightness: (-f.dimming / 2.0) as f32,
-                saturation: (1.0 - f.dimming) as f32,
-                blur: (f.blur_radius * plane_logical) as f32,
+                dimming: f.dimming as f32,
+                blur: (f.blur_radius * width.min(height) / 1080.0) as f32,
             }
         });
         let redactions = redactions_at(p, t)?;
         if redactions.len() > dogsc_gpu::MAX_REDACTIONS {
             return Err(format!("More than {} redactions at once", dogsc_gpu::MAX_REDACTIONS));
         }
-        let screen = scene.screen;
-        let motion = scene.moves.then(|| {
-            let moved = p.screen_at(t);
-            let corners = dogsc_core::project_corners(&moved, scene.aspect);
-            let [sx, sy, sw, sh] = screen.map(|v| v as f64);
-            Motion { corners: corners.map(|[cx, cy]| [sx + cx * sw, sy + cy * sh]), opacity: moved.opacity as f32 }
-        });
+        let screen = zoomed_screen;
+        let motion = (scene.moves && !at_rest).then_some(Motion { corners: geometry.quad, opacity: geometry.opacity as f32 });
+        // The background this frame: a drifting pattern, the aurora, or the
+        // video looping on the output clock.
+        let background = match &scene.background {
+            SceneBackground::Picture => None,
+            SceneBackground::Pattern { color, tile, period, drift } => {
+                let offset = [((t * period * drift.0) % period) as f32, ((t * period * drift.1) % period) as f32];
+                Some(FrameBackground::Ready(dogsc_gpu::Background::Pattern { color: *color, tile: *tile as f32, offset }))
+            }
+            SceneBackground::Aurora { scale, opacity } => Some(FrameBackground::Ready(dogsc_gpu::Background::Aurora { time: t as f32, scale: *scale, opacity: *opacity })),
+            SceneBackground::Video { file, blur } => {
+                if !self.tracks.contains_key(file) {
+                    self.tracks.insert(file.clone(), Track::open(gpu, &self.pool, file)?);
+                }
+                let track = self.tracks.get_mut(file).unwrap();
+                let duration = track.decoder.duration.max(0.001);
+                let local = t.rem_euclid(duration);
+                exact &= track.show(gpu, 0.0, local, budget)?;
+                let (w, h) = (track.decoder.width.max(1) as f64, track.decoder.height.max(1) as f64);
+                let k = (width / w).max(height / h);
+                let (vw, vh) = (width / k / w, height / k / h);
+                let fill = [((1.0 - vw) / 2.0) as f32, ((1.0 - vh) / 2.0) as f32, vw as f32, vh as f32];
+                Some(FrameBackground::Video { file: file.clone(), fill, blur: *blur })
+            }
+        };
         let tracks = &self.tracks;
+        // The frame around the content, and the shadow scaled with the card.
+        let (insets, outer_radius) = match &geometry.decoration {
+            Some(d) => {
+                let [x, y, w, h] = geometry.card;
+                let [ox, oy, ow, oh] = d.outer;
+                ([y - oy, ox + ow - (x + w), oy + oh - (y + h), x - ox].map(|v| v.max(0.0) as f32), d.outer_radius as f32)
+            }
+            None => ([0.0; 4], 0.0),
+        };
+        let style = dogsc_core::Project::style_scale(width, height) * geometry.card_scale;
+        let shadow = scene.shadow.map(|s| Shadow { offset: [0.0, s.offset[1] * style as f32], opacity: s.opacity, sigma: s.sigma * style as f32 });
         let frame = Frame {
             screen,
             crop: scene.crop,
-            window: [wx as f32, wy as f32, ww as f32, wh as f32],
-            radius: scene.radius,
-            border_width: scene.border_width,
+            window: [0.0, 0.0, cropw as f32, croph as f32],
+            radius: geometry.radius as f32,
+            border_width: (scene.border_width as f64 * geometry.card_scale) as f32,
             border_color: scene.border_color,
-            shadow: scene.shadow,
+            shadow,
             layers: layers.iter().filter_map(|(file, rect)| Some((tracks[file].source()?, *rect))).collect(),
             cursor,
             chrome: scene.chrome,
+            insets,
+            outer_radius,
+            background: match &background {
+                Some(FrameBackground::Ready(b)) => *b,
+                Some(FrameBackground::Video { file, fill, blur }) => match tracks[file].source() {
+                    Some(source) => dogsc_gpu::Background::Video { source, fill: *fill, blur: *blur },
+                    None => dogsc_gpu::Background::Picture,
+                },
+                None => dogsc_gpu::Background::Picture,
+            },
             motion,
             sprites,
             focus,
             redactions,
             camera: camera.and_then(|(file, c)| Some((tracks[file].source()?, c))),
+            // Blur behind stickers in pixels of a 1080-pixel short edge.
+            backdrop: Backdrop {
+                screen_hidden: sticker_backdrop.screen_suppression as f32,
+                camera_hidden: sticker_backdrop.camera_suppression as f32,
+                screen_blur: (sticker_backdrop.screen_blur * width.min(height) / 1080.0) as f32,
+                camera_blur: (sticker_backdrop.camera_blur * width.min(height) / 1080.0) as f32,
+            },
         };
         let prepared = Instant::now();
         renderer.render(gpu, &frame, output)?;

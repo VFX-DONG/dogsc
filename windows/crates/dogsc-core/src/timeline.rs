@@ -132,7 +132,7 @@ impl Project {
                             let mut clip = original.clone();
                             clip.start = start;
                             clip.duration = duration;
-                            clip.transition *= segment.playback_rate;
+                            clip.scale_transitions(segment.playback_rate);
                             if !used.insert(clip.id.clone()) {
                                 clip.id = new_id();
                             }
@@ -184,7 +184,7 @@ impl Project {
                 effect.id = new_id();
                 effect.start = time;
                 effect.duration = effect.duration.min(remaining);
-                effect.transition = effect.transition.min(effect.duration / 2.0);
+                effect.fit_transitions();
                 self.$field.push(effect);
             }};
         }
@@ -371,16 +371,30 @@ impl Project {
             let retained_end = end.min(old_starts[old_index] + old.output_duration());
             let retained_start = new_start + (retained_begin - begin) * factor;
             for zoom in &self.zooms {
+                // The hold interval is retained; the return follows it.
                 let a = zoom.start.max(retained_begin);
-                let b = (zoom.start + zoom.duration).min(retained_end);
+                let b = zoom.end().min(retained_end);
                 if b > a + 1e-9 {
                     let mut z = zoom.clone();
+                    z.preserve_transition_intent(self.motion.default_zoom_transition_duration);
                     if !used_ids.insert(z.id.clone()) {
                         z.id = new_id();
                     }
-                    z.start = new_start + (a - begin) * factor;
+                    z.start = retained_start + (a - retained_begin) * factor;
                     z.duration = (b - a) * factor;
-                    z.transition = (z.transition * factor).min(z.duration / 2.0);
+                    let (enter, exit) = (z.requested_enter() * factor, z.requested_exit(self.motion.default_zoom_transition_duration) * factor);
+                    z.preferred_enter_duration = Some(enter);
+                    z.preferred_exit_duration = Some(exit);
+                    // A cut-away start enters afresh; a kept start keeps its phase.
+                    if a > zoom.start + 1e-9 {
+                        z.enter_progress_offset = 0.0;
+                    }
+                    z.transition = enter.min(z.duration);
+                    // A cut-away end returns afresh from the junction.
+                    if b < zoom.end() - 1e-9 {
+                        z.exit_progress_offset = 0.0;
+                    }
+                    z.exit_duration = exit;
                     next.zooms.push(z);
                 }
             }
@@ -394,10 +408,22 @@ impl Project {
                     factor,
                 ) {
                     let mut clip = original.clone();
+                    let lead_in = clip.preferred_lead_in_duration.unwrap_or(clip.transition) * factor;
+                    let ret = clip.preferred_return_duration.unwrap_or(clip.return_duration) * factor;
+                    clip.preferred_lead_in_duration = Some(lead_in);
+                    clip.preferred_return_duration = Some(ret);
+                    // A cut-away start enters afresh from the junction; a cut-away
+                    // end returns afresh; kept edges keep their phase.
+                    if retained_begin > original.start + 1e-9 {
+                        clip.lead_in_progress_offset = 0.0;
+                    }
+                    if retained_end < original.start + original.duration - 1e-9 {
+                        clip.return_progress_offset = 0.0;
+                    }
                     clip.start = start;
                     clip.duration = duration;
-                    clip.transition *= factor;
-                    clip.return_duration *= factor;
+                    clip.transition = lead_in.min(duration);
+                    clip.return_duration = ret;
                     if !used_ids.insert(clip.id.clone()) {
                         clip.id = new_id();
                     }
@@ -414,10 +440,22 @@ impl Project {
                     factor,
                 ) {
                     let mut clip = original.clone();
+                    let lead_in = clip.preferred_lead_in_duration.unwrap_or(clip.transition) * factor;
+                    let ret = clip.preferred_return_duration.unwrap_or(clip.return_duration) * factor;
+                    clip.preferred_lead_in_duration = Some(lead_in);
+                    clip.preferred_return_duration = Some(ret);
+                    // A cut-away start enters afresh from the junction; a cut-away
+                    // end returns afresh; kept edges keep their phase.
+                    if retained_begin > original.start + 1e-9 {
+                        clip.lead_in_progress_offset = 0.0;
+                    }
+                    if retained_end < original.start + original.duration - 1e-9 {
+                        clip.return_progress_offset = 0.0;
+                    }
                     clip.start = start;
                     clip.duration = duration;
-                    clip.transition *= factor;
-                    clip.return_duration *= factor;
+                    clip.transition = lead_in.min(duration);
+                    clip.return_duration = ret;
                     if !used_ids.insert(clip.id.clone()) {
                         clip.id = new_id();
                     }
@@ -436,7 +474,7 @@ impl Project {
                     let mut clip = original.clone();
                     clip.start = start;
                     clip.duration = duration;
-                    clip.transition *= factor;
+                    clip.scale_transitions(factor);
                     if !used_ids.insert(clip.id.clone()) {
                         clip.id = new_id();
                     }
@@ -455,7 +493,7 @@ impl Project {
                     let mut clip = original.clone();
                     clip.start = start;
                     clip.duration = duration;
-                    clip.transition *= factor;
+                    clip.scale_transitions(factor);
                     if !used_ids.insert(clip.id.clone()) {
                         clip.id = new_id();
                     }
@@ -471,6 +509,10 @@ impl Project {
         Ok(())
     }
     pub fn scene_at(&self, output_time: f64) -> Option<FrameScene> {
+        self.scene_with(output_time, &ZoomTrack::new(self))
+    }
+    /// `scene_at` with the project's prepared zooms.
+    pub fn scene_with(&self, output_time: f64, zooms: &ZoomTrack) -> Option<FrameScene> {
         let (segment, offset) = self.segment_at(output_time)?;
         let source = self.resolve_source(segment.source_id.as_deref()).ok()?;
         let source_time = segment.source_start + offset * segment.playback_rate;
@@ -485,113 +527,76 @@ impl Project {
             scale: 1.0,
             focus_x: 0.5,
             focus_y: 0.5,
-            pointer: pointer_sample(source.pointer_events, source_time - self.cursor.time_offset),
-            effects: self.effects_at(output_time, source_time, 1.0),
+            pointer: None,
+            effects: EffectsScene::default(),
         };
-        // Latest starting authored zoom wins in an overlap.
-        if let Some(z) = self
-            .zooms
-            .iter()
-            .filter(|z| output_time >= z.start && output_time <= z.start + z.duration)
-            .max_by(|a, b| a.start.total_cmp(&b.start))
-        {
-            let ramp = z.transition.min(z.duration / 2.0);
-            let progress = if ramp <= 1e-9 {
-                1.0
-            } else {
-                ((output_time - z.start) / ramp)
-                    .min((z.start + z.duration - output_time) / ramp)
-                    .clamp(0.0, 1.0)
-            };
-            let eased = progress * progress * (3.0 - 2.0 * progress);
-            scene.scale = 1.0 + (z.scale - 1.0) * eased;
-            let inset = 0.5 / scene.scale;
-            let crop = &self.canvas.crop;
-            scene.focus_x =
-                (0.5 + ((z.x - crop.x) / crop.width - 0.5) * eased).clamp(inset, 1.0 - inset);
-            scene.focus_y =
-                (0.5 + ((z.y - crop.y) / crop.height - 0.5) * eased).clamp(inset, 1.0 - inset);
-        }
-        scene.effects = self.effects_at(output_time, source_time, scene.scale);
-        if !self.cursor.smoothing {
-            if let Some(e) = source
-                .pointer_events
-                .iter()
-                .filter(|e| e.time <= source_time - self.cursor.time_offset)
-                .max_by(|a, b| a.time.total_cmp(&b.time))
-            {
-                if let Some(p) = scene.pointer.as_mut() {
-                    p.x = e.x;
-                    p.y = e.y;
-                }
-            }
-        }
-        if let Some(pointer) = scene.pointer.as_mut() {
-            (pointer.x, pointer.y) = self
-                .segment_source_point(segment, pointer.x, pointer.y)
-                .ok()?;
-        }
-        Some(scene)
-    }
-    pub fn generate_auto_zooms(&mut self, scale: f64) -> CoreResult<()> {
-        if !scale.is_finite() || !(1.0..=20.0).contains(&scale) {
-            return Err("Auto zoom scale must be between 1 and 20".into());
-        }
-        self.validate()?;
-        let mut clicks = vec![];
-        for source_id in
-            std::iter::once(None).chain(self.sources.iter().map(|s| Some(s.id.as_str())))
-        {
-            let source = self.resolve_source(source_id)?;
-            for event in source
-                .pointer_events
-                .iter()
-                .filter(|e| e.kind == "leftClick" || e.kind == "rightClick")
-            {
-                for time in self.output_times_for_source(source_id, event.time) {
-                    let Some((segment, _)) = self.segment_at(time) else {
-                        continue;
-                    };
-                    let (x, y) = self.segment_source_point(segment, event.x, event.y)?;
-                    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
-                        continue;
-                    }
-                    clicks.push((time, x, y));
-                }
-            }
-        }
-        clicks.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut generated: Vec<Zoom> = vec![];
-        let duration = self.output_duration();
-        for (time, x, y) in clicks {
-            let start = (time - 0.7).max(0.0);
-            let end = (time + 2.0).min(duration);
-            if let Some(last) = generated.last_mut() {
-                if start <= last.start + last.duration && (last.x - x).hypot(last.y - y) < 0.15 {
-                    last.duration = end.max(last.start + last.duration) - last.start;
-                    continue;
-                }
-                if start < last.start + last.duration {
-                    last.duration = (start - last.start).max(0.001);
-                }
-            }
-            if end > start {
-                let mut z = Zoom::new(start, end - start, scale, x, y);
-                z.origin = "automatic".into();
-                generated.push(z);
-            }
-        }
-        self.zooms.retain(|z| z.origin != "automatic");
-        // User-authored intervals take precedence; do not create overlapping automatic clips.
-        generated.retain(|a| {
-            !self
-                .zooms
-                .iter()
-                .any(|m| a.start < m.start + m.duration && a.start + a.duration > m.start)
+        // The zoom's viewport, as the centre and scale of the part of the
+        // cropped screen shown.
+        let (_, viewport) = zooms.viewport(output_time);
+        let [wx, wy, ww, wh] = viewport.window();
+        scene.scale = viewport.scale;
+        scene.focus_x = wx + ww / 2.0;
+        scene.focus_y = wy + wh / 2.0;
+        scene.effects = self.effects_with(output_time, source_time, scene.scale, zooms);
+        let pointer = zooms.cursor(self).evaluate(output_time, zooms);
+        scene.pointer = pointer.position.map(|(x, y)| {
+            let click = pointer.cursor.as_ref().and_then(|c| c.click);
+            PointerSample { x, y, clicking: click.is_some(), click_progress: click.unwrap_or(0.0) }
         });
-        self.zooms.extend(generated);
-        self.zooms.sort_by(|a, b| a.start.total_cmp(&b.start));
-        Ok(())
+                Some(scene)
+    }
+}
+
+/// Transition lengths of a timed effect, kept with its retimed clip.
+pub(crate) trait TimedEffect {
+    /// A speed change by `factor` (output time per source time).
+    fn scale_transitions(&mut self, factor: f64);
+    /// Keep the transitions within a shortened clip.
+    fn fit_transitions(&mut self);
+}
+impl TimedEffect for Zoom {
+    fn scale_transitions(&mut self, factor: f64) {
+        self.transition *= factor;
+        self.exit_duration *= factor;
+    }
+    fn fit_transitions(&mut self) {
+        self.transition = self.transition.min(self.duration);
+    }
+}
+impl TimedEffect for ScreenMotion {
+    fn scale_transitions(&mut self, factor: f64) {
+        self.transition *= factor;
+        self.return_duration *= factor;
+    }
+    fn fit_transitions(&mut self) {
+        self.transition = self.transition.min(self.duration);
+    }
+}
+impl TimedEffect for CameraMotion {
+    fn scale_transitions(&mut self, factor: f64) {
+        self.transition *= factor;
+        self.return_duration *= factor;
+    }
+    fn fit_transitions(&mut self) {
+        self.transition = self.transition.min(self.duration);
+    }
+}
+impl TimedEffect for Sticker {
+    fn scale_transitions(&mut self, factor: f64) {
+        self.enter_duration *= factor;
+        self.exit_duration *= factor;
+    }
+    // Evaluation shares a short sticker's duration between its transitions.
+    fn fit_transitions(&mut self) {}
+}
+impl TimedEffect for Redaction {
+    fn scale_transitions(&mut self, factor: f64) {
+        self.transition_in *= factor;
+        self.transition_out *= factor;
+    }
+    fn fit_transitions(&mut self) {
+        self.transition_in = self.transition_in.min(self.duration);
+        self.transition_out = self.transition_out.min(self.duration);
     }
 }
 
@@ -610,41 +615,6 @@ fn retained_range(
     } else {
         None
     }
-}
-
-/// Interpolate continuous movement, but hold position across long idle gaps.
-/// Unsorted capture input is accepted. Exact click samples retain their location.
-pub fn pointer_sample(events: &[PointerEvent], time: f64) -> Option<PointerSample> {
-    if !time.is_finite() {
-        return None;
-    }
-    let before = events
-        .iter()
-        .filter(|e| e.time <= time)
-        .max_by(|a, b| a.time.total_cmp(&b.time))?;
-    let after = events
-        .iter()
-        .filter(|e| e.time > time)
-        .min_by(|a, b| a.time.total_cmp(&b.time));
-    let (mut x, mut y) = (before.x, before.y);
-    if let Some(after) = after {
-        let gap = after.time - before.time;
-        if gap <= 0.12 || (gap <= 0.5 && (after.x - before.x).hypot(after.y - before.y) <= 0.03) {
-            let t = (time - before.time) / gap;
-            x += (after.x - x) * t;
-            y += (after.y - y) * t;
-        }
-    }
-    let click = events
-        .iter()
-        .filter(|e| e.kind.ends_with("Click") && e.time <= time && time - e.time <= 0.18)
-        .max_by(|a, b| a.time.total_cmp(&b.time));
-    Some(PointerSample {
-        x,
-        y,
-        clicking: click.is_some(),
-        click_progress: click.map(|e| (time - e.time) / 0.18).unwrap_or(0.0),
-    })
 }
 
 /// Snapshot transactions bound history memory and never commit invalid changes.

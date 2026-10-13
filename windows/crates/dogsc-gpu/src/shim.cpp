@@ -362,6 +362,8 @@ static int drain(Encoder *e) {
         int code = avcodec_receive_packet(e->codec, e->packet);
         if (code == AVERROR(EAGAIN) || code == AVERROR_EOF) return 0;
         if (code < 0) return code;
+        // One frame each (time base 1/fps): fragments end on a known duration.
+        if (e->packet->duration <= 0) e->packet->duration = 1;
         av_packet_rescale_ts(e->packet, e->codec->time_base, e->stream->time_base);
         e->packet->stream_index = e->stream->index;
         code = av_interleaved_write_frame(e->format, e->packet);
@@ -385,12 +387,14 @@ extern "C" void dg_encoder_free(Encoder *e) {
 
 // An MP4 writer encoding NV12 D3D11 frames with `codec_name` (h264_nvenc,
 // h264_amf, h264_qsv…); `options` are encoder options as "key=value:key=value".
+// `mux_options` ("key=value:…") go to the MP4 muxer, e.g. fragmented output
+// for recordings that must survive a crash.
 extern "C" Encoder *dg_encoder_open(const char *path, ID3D11Device *device, const char *codec_name,
-                                    const char *options, int width, int height, int fps,
+                                    const char *options, const char *mux_options, int width, int height, int fps,
                                     char *error, int error_size) {
     Encoder *e = (Encoder *)av_mallocz(sizeof(Encoder));
     int code = 0;
-    AVDictionary *dict = nullptr;
+    AVDictionary *dict = nullptr, *mux = nullptr;
     AVHWFramesContext *frames;
     const AVCodec *codec;
     if (!e) return nullptr;
@@ -432,13 +436,17 @@ extern "C" Encoder *dg_encoder_open(const char *path, ID3D11Device *device, cons
     avcodec_parameters_from_context(e->stream->codecpar, e->codec);
     e->stream->time_base = e->codec->time_base;
     if ((code = avio_open(&e->format->pb, path, AVIO_FLAG_WRITE)) < 0) { set_error(error, error_size, "open file", code); goto fail; }
-    if ((code = avformat_write_header(e->format, nullptr)) < 0) { set_error(error, error_size, "write header", code); goto fail; }
+    if (mux_options && *mux_options && (code = av_dict_parse_string(&mux, mux_options, "=", ":", 0)) < 0) { set_error(error, error_size, "muxer options", code); goto fail; }
+    code = avformat_write_header(e->format, &mux);
+    av_dict_free(&mux);
+    if (code < 0) { set_error(error, error_size, "write header", code); goto fail; }
     e->header = 1;
     e->frame = av_frame_alloc();
     e->packet = av_packet_alloc();
     return e;
 fail:
     av_dict_free(&dict);
+    av_dict_free(&mux);
     dg_encoder_free(e);
     return nullptr;
 }

@@ -220,9 +220,12 @@ fn different_source_sizes_fit_or_keep_pixels_without_black_padding_through_effec
     engine
         .render_project_frame(&p, 0.5, &frame, 320, 180)
         .unwrap();
+    // The focus effect darkens the whole canvas outside its clear region
+    // (macOS): the background, never black padding.
+    let dimmed = bg.map(|v| (v as f64 * 0.8).round() as u8);
     for (x, y) in [(10, 10), (20, 90), (300, 90), (160, 5)] {
-        near(pixel(&engine, &layered, 0.5, x, y), bg);
-        near(pixel(&engine, &frame, 0.0, x, y), bg);
+        near(pixel(&engine, &layered, 0.5, x, y), dimmed);
+        near(pixel(&engine, &frame, 0.0, x, y), dimmed);
     }
     let center = pixel(&engine, &layered, 0.5, 160, 90);
     assert!(

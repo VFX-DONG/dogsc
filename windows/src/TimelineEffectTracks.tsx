@@ -8,7 +8,9 @@ import {
   Scan,
   ZoomIn,
   type LucideIcon, Plus, Music, Type, Eye, EyeOff, Volume2, VolumeX } from "lucide-react";
-import type { Project } from "./model";
+import { totalDuration, type Project } from "./model";
+import { ADJACENCY, motionOf, resolveZooms } from "./motion";
+import type { MotionSettings } from "./model";
 import { effectPreviewCurve, type EffectPreviewItem, type EffectPreviewCurve } from "./effectPreviewCurve";
 import { t } from "./i18n";
 /** Shared vertical geometry for the editor, labels, and scroll contents. */
@@ -60,7 +62,10 @@ export interface EffectTrack {
   kind: EffectKind;
   label: string;
   icon: LucideIcon;
-  items: { item: TrackEffect; lane: number }[];
+  /** `shown` carries the evaluated return (none into a touching clip). */
+  items: { item: TrackEffect; lane: number; shown: TrackEffect }[];
+  /** The project's spring and default easing, for the curves. */
+  motion: MotionSettings;
   height: number;
   collapsed: boolean;
   className: string;
@@ -102,22 +107,29 @@ export function buildEffectTracks(
     { kind: "subtitles", label: "字幕", icon: Type, className: "subtitle" },
   ];
   if (order) definitions.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+  const zoomExits = new Map<string, number>();
+  if (project) for (const clip of resolveZooms(project.zooms, totalDuration(project))) zoomExits.set(project.zooms[clip.index].id, clip.exit);
   return definitions.map((track) => {
     const ends: number[] = [],
-      items = [...(project?.[track.kind] || [])]
-        .sort((a, b) => a.start - b.start)
-        .map((item) => {
+      sorted = ([...(project?.[track.kind] || [])] as TrackEffect[]).sort((a, b) => a.start - b.start),
+      items = sorted.map((item, index) => {
           let lane = ends.findIndex((end) => end <= item.start + 0.001);
           if (lane < 0) lane = ends.length;
-          const returnDuration = (track.kind === "screenMotions" || track.kind === "cameraMotions")
-            && "returnDuration" in item && Number.isFinite(item.returnDuration)
-            ? Math.max(0, item.returnDuration) : 0;
-          ends[lane] = item.start + item.duration + returnDuration;
-          return { item, lane };
+          let shown = item;
+          if (track.kind === "zooms") shown = { ...item, exitDuration: zoomExits.get(item.id) ?? 0 } as TrackEffect;
+          else if (track.kind === "screenMotions" || track.kind === "cameraMotions") {
+            const next = sorted[index + 1];
+            if (next && Math.abs(next.start - (item.start + item.duration)) <= ADJACENCY) shown = { ...item, returnDuration: 0 } as TrackEffect;
+          }
+          const tail = track.kind === "zooms" ? (shown as { exitDuration?: number }).exitDuration
+            : (track.kind === "screenMotions" || track.kind === "cameraMotions") && "returnDuration" in shown ? shown.returnDuration : 0;
+          ends[lane] = item.start + item.duration + (Number.isFinite(tail) ? Math.max(0, tail as number) : 0);
+          return { item, lane, shown };
         });
     return {
       ...track,
       items,
+      motion: motionOf(project ?? {}),
       collapsed: !!collapsed[track.kind],
       height: collapsed[track.kind]
         ? TIMELINE_LAYOUT.collapsedTrackHeight
@@ -273,15 +285,15 @@ export function EffectTrackRows({
               {track.items.length ? t("{count} 个片段", { count: track.items.length }) : t("空轨道")}
             </span>
           ) : (
-            track.items.map(({ item, lane }) => {
-              const curve = effectPreviewCurve(track.kind, item);
+            track.items.map(({ item, lane, shown }) => {
+              const curve = effectPreviewCurve(track.kind, shown, undefined, track.motion);
               const selected = selectedEffects !== undefined
                 ? selectedEffects.some(value => value.kind === track.kind && value.id === item.id)
                 : (track.kind === "zooms" ? selectedZoom : selectedEffect) === item.id;
               const moving = gesture?.items.some(value => value.kind === track.kind && value.id === item.id);
               const Icon = track.icon;
               const caption = track.kind === "zooms"
-                ? t("缩放 {scale}× · {origin}", { scale: String(item.scale?.toFixed(1)), origin: item.origin === "auto" ? t("自动") : t("手动") })
+                ? t("缩放 {scale}× · {origin}", { scale: String(item.scale?.toFixed(1)), origin: item.origin === "automatic" ? t("自动") : t("手动") })
                 : track.kind === "subtitles" ? ((item as { text?: string }).text?.trim().replace(/\s+/g, " ") || t("空字幕"))
                 : track.kind === "music" ? String((item as { name?: string }).name || t(track.label))
                 : t(track.label);

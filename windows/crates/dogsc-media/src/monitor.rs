@@ -99,9 +99,72 @@ impl Drop for MonitorScreen {
     }
 }
 pub(crate) struct Frame {
+    /// BGRA rows (CPU pictures; empty for a GPU picture).
     pub pixels: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// The picture in video memory (captures): recorded without leaving it.
+    pub gpu: Option<GpuPicture>,
+}
+
+/// A captured picture in a texture of the capture device (BGRA, the frame's size).
+#[cfg(windows)]
+pub(crate) struct GpuPicture {
+    pub texture: dogsc_gpu::ID3D11Texture2D,
+    pub context: Arc<GpuContext>,
+}
+#[cfg(not(windows))]
+pub(crate) struct GpuPicture;
+
+// The texture is only used on its device, whose calls are thread-safe
+// (multithread-protected) and whose drawing is serialized by `Gpu::lock`.
+#[cfg(windows)]
+unsafe impl Send for GpuPicture {}
+#[cfg(windows)]
+unsafe impl Sync for GpuPicture {}
+
+/// The device screen captures, conversion and recording share, and its
+/// converter (one for the process).
+#[cfg(windows)]
+pub(crate) struct GpuContext {
+    pub gpu: dogsc_gpu::Gpu,
+    pub converter: dogsc_gpu::capture::Converter,
+}
+#[cfg(windows)]
+unsafe impl Send for GpuContext {}
+#[cfg(windows)]
+unsafe impl Sync for GpuContext {}
+
+#[cfg(windows)]
+pub(crate) fn gpu_context() -> Result<Arc<GpuContext>> {
+    static CONTEXT: std::sync::OnceLock<Arc<GpuContext>> = std::sync::OnceLock::new();
+    if let Some(context) = CONTEXT.get() {
+        return Ok(context.clone());
+    }
+    let gpu = dogsc_gpu::Gpu::nvidia()?;
+    let converter = dogsc_gpu::capture::Converter::new(&gpu)?;
+    Ok(CONTEXT.get_or_init(|| Arc::new(GpuContext { gpu, converter })).clone())
+}
+
+impl Frame {
+    /// The picture as BGRA rows at most `edge` pixels on its longer side
+    /// (a GPU picture is shrunk on the GPU and read back).
+    fn cpu(&self, edge: u32) -> Result<std::borrow::Cow<'_, Frame>> {
+        #[cfg(windows)]
+        if let Some(picture) = &self.gpu {
+            let (pixels, width, height) = picture.context.converter.shrink(&picture.context.gpu, &picture.texture, edge)?;
+            return Ok(std::borrow::Cow::Owned(Frame { pixels, width, height, gpu: None }));
+        }
+        let _ = edge;
+        Ok(std::borrow::Cow::Borrowed(self))
+    }
+}
+
+impl Clone for Frame {
+    /// A CPU copy (only CPU pictures are cloned).
+    fn clone(&self) -> Self {
+        Frame { pixels: self.pixels.clone(), width: self.width, height: self.height, gpu: None }
+    }
 }
 #[derive(Default)]
 pub(crate) struct Latest {
@@ -430,7 +493,8 @@ impl MediaEngine {
                     return Err(error);
                 }
             };
-            let encoder = self.recording_encoder();
+            // Recordings encode on the GPU (NVENC), from the captured textures.
+            let encoder = String::from("h264_nvenc (GPU)");
             let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
             let token = dogsc_core::new_id();
             let url = format!(
@@ -450,7 +514,7 @@ impl MediaEngine {
                 url,
                 width: frame.width,
                 height: frame.height,
-                backend: "Windows Graphics Capture (D3D11 + CPU readback)".into(),
+                backend: "Windows Graphics Capture (GPU, zero copy)".into(),
                 encoder,
                 shared_capture: true,
                 fps: options.fps,
@@ -579,7 +643,8 @@ fn stream_client(
         }
         if count != previous {
             if let Some(frame) = frame {
-                let jpeg = preview_jpeg(&frame).map_err(std::io::Error::other)?;
+                let small = frame.cpu(PREVIEW_MAX_EDGE).map_err(std::io::Error::other)?;
+                let jpeg = preview_jpeg(&small).map_err(std::io::Error::other)?;
                 write!(
                     stream,
                     "--dogsc-frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
@@ -653,7 +718,7 @@ mod tests {
     fn preview_encode_cost() {
         for (w, h) in [(1920u32, 1080u32), (2560, 1440), (3840, 2160)] {
             let pixels: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect();
-            let frame = Frame { pixels, width: w, height: h };
+            let frame = Frame { pixels, width: w, height: h, gpu: None };
             let start = std::time::Instant::now();
             for _ in 0..10 { preview_jpeg(&frame).unwrap(); }
             println!("{w}x{h}: {:.1} ms/frame", start.elapsed().as_secs_f64() * 100.0);
@@ -670,19 +735,19 @@ mod tests {
                 pixels.extend_from_slice(&[v, v, v, 255]);
             }
         }
-        let frame = Frame { pixels, width: 4, height: 2 };
+        let frame = Frame { pixels, width: 4, height: 2, gpu: None };
         let (rgb, w, h) = preview_rgb(&frame, 2);
         assert_eq!((w, h), (2, 1));
         assert_eq!(rgb, vec![0, 0, 0, 255, 255, 255]);
         // A thin one-pixel line survives as grey instead of vanishing.
         let mut pixels = vec![0u8; 4 * 4 * 4];
         for y in 0..4 { pixels[(y * 4 + 1) * 4..(y * 4 + 1) * 4 + 3].copy_from_slice(&[255, 255, 255]); }
-        let frame = Frame { pixels, width: 4, height: 4 };
+        let frame = Frame { pixels, width: 4, height: 4, gpu: None };
         let (rgb, w, _) = preview_rgb(&frame, 2);
         assert_eq!(w, 2);
         assert_eq!(rgb[0], 128, "half of each 2×2 block is the white line");
         // Small sources are passed through unscaled; BGRA becomes RGB.
-        let frame = Frame { pixels: vec![10, 20, 30, 255], width: 1, height: 1 };
+        let frame = Frame { pixels: vec![10, 20, 30, 255], width: 1, height: 1, gpu: None };
         assert_eq!(preview_rgb(&frame, 1600), (vec![30, 20, 10], 1, 1));
     }
     #[test]
@@ -695,6 +760,7 @@ mod tests {
                 pixels: [40, 100, 220, 255].repeat(16 * 12),
                 width: 16,
                 height: 12,
+                gpu: None,
             })),
             count: 1,
             error: None,
@@ -753,111 +819,55 @@ pub(crate) fn grid_slot(origin: Instant, period: f64, now: Instant) -> i64 {
 #[cfg(windows)]
 mod wgc {
     use super::*;
-    use windows_capture::{
-        capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
-        frame::Frame as NativeFrame,
-        graphics_capture_api::InternalCaptureControl,
-        monitor::Monitor,
-        settings::*,
-        window::Window,
-    };
-    pub(super) struct Handler {
-        flags: Flags,
-        origin: Instant,
-        slot: i64,
+    use dogsc_gpu::capture::{Capture, PictureRing, Target};
+    /// A running capture: stops when stopped or dropped.
+    pub(super) struct Control {
+        capture: Option<Capture>,
+        closed: Arc<AtomicBool>,
     }
-    pub(super) type Control = CaptureControl<Handler, String>;
-    pub(super) struct Flags {
-        latest: Arc<Mutex<Latest>>,
-        crop: Option<(u32, u32, u32, u32)>,
-        window: Option<usize>,
-        fps: u32,
-    }
-    impl GraphicsCaptureApiHandler for Handler {
-        type Flags = Flags;
-        type Error = String;
-        fn new(ctx: Context<Flags>) -> Result<Self> {
-            Ok(Self {
-                flags: ctx.flags,
-                origin: Instant::now(),
-                slot: i64::MIN,
-            })
-        }
-        fn on_frame_arrived(
-            &mut self,
-            frame: &mut NativeFrame,
-            control: InternalCaptureControl,
-        ) -> Result<()> {
-            // Keep the first frame that arrives in each slot of the frame grid.
-            // A minimum-interval throttle drifts against the display's vsync
-            // and the feeder clock, repeating every other frame.
-            let now = Instant::now();
-            let (origin, period) = self.flags.latest.lock().unwrap().grid.unwrap_or((
-                self.origin,
-                1.0 / f64::from(self.flags.fps),
-            ));
-            let slot = grid_slot(origin, period, now);
-            if slot == self.slot {
-                return Ok(());
-            }
-            self.slot = slot;
-            let result: Result<()> = (|| {
-                let started = Instant::now();
-                let mut buffer = if let Some((x, y, w, h)) = self.flags.crop {
-                    frame.buffer_crop(x, y, x + w, y + h)
-                } else if let Some(window) = self.flags.window {
-                    let (x, y, w, h) =
-                        crate::sources::window_capture_crop(window, frame.width(), frame.height())?;
-                    let (vx, vy, vw, vh) = {
-                        let mut latest = self.flags.latest.lock().unwrap();
-                        match latest.view {
-                            Some(view) if latest.lock_view => view,
-                            _ => *latest.view.insert(crate::sources::window_view(window, w, h)),
-                        }
-                    };
-                    if vx + vw > w || vy + vh > h {
-                        return Err("Capture window shrank while recording; end recording and reselect the window".into());
-                    }
-                    crate::sources::set_window_view(window, (vx, vy, vw, vh));
-                    frame.buffer_crop(x + vx, y + vy, x + vx + vw, y + vy + vh)
-                } else {
-                    // Preserve the full visible window, matching source bounds
-                    // and pointer coordinates from DWMWA_EXTENDED_FRAME_BOUNDS.
-                    frame.buffer()
-                }
-                .map_err(|e| e.to_string())?;
-                let (width, height, pitch) =
-                    (buffer.width(), buffer.height(), buffer.row_pitch() as usize);
-                let bytes = buffer.as_raw_buffer();
-                let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-                for row in bytes.chunks(pitch).take(height as usize) {
-                    pixels.extend_from_slice(&row[..width as usize * 4]);
-                }
-                let mut latest = self.flags.latest.lock().unwrap();
-                latest.frame = Some(Arc::new(Frame {
-                    pixels,
-                    width,
-                    height,
-                }));
-                latest.slot = Some((origin, slot));
-                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-                latest.stats.frames += 1;
-                latest.stats.handler_ms_total += elapsed;
-                latest.stats.handler_ms_max = latest.stats.handler_ms_max.max(elapsed);
-
-                latest.count += 1;
-                Ok(())
-            })();
-            if let Err(error) = &result {
-                self.flags.latest.lock().unwrap().error = Some(error.clone());
-                control.stop();
-            }
-            result
-        }
-        fn on_closed(&mut self) -> Result<()> {
-            self.flags.latest.lock().unwrap().error = Some("Capture source was closed".into());
+    impl Control {
+        pub(super) fn stop(mut self) -> Result<()> {
+            self.capture.take();
             Ok(())
         }
+        pub(super) fn is_finished(&self) -> bool {
+            self.closed.load(Ordering::Acquire)
+        }
+    }
+    /// What one picture keeps of the captured texture: the region, the
+    /// visible part of a window, or all of it.
+    fn crop(
+        latest: &Mutex<Latest>,
+        region: Option<(u32, u32, u32, u32)>,
+        window: Option<usize>,
+        width: u32,
+        height: u32,
+    ) -> Result<(u32, u32, u32, u32)> {
+        if let Some(region) = region {
+            let (x, y, w, h) = region;
+            if x + w > width || y + h > height {
+                return Err("Capture region is outside the display".into());
+            }
+            return Ok(region);
+        }
+        if let Some(window) = window {
+            let (x, y, w, h) = crate::sources::window_capture_crop(window, width, height)?;
+            let (vx, vy, vw, vh) = {
+                let mut latest = latest.lock().unwrap();
+                match latest.view {
+                    Some(view) if latest.lock_view => view,
+                    _ => *latest.view.insert(crate::sources::window_view(window, w, h)),
+                }
+            };
+            if vx + vw > w || vy + vh > h {
+                return Err("Capture window shrank while recording; end recording and reselect the window".into());
+            }
+            crate::sources::set_window_view(window, (vx, vy, vw, vh));
+            return Ok((x + vx, y + vy, vw, vh));
+        }
+        // The full visible window or display, matching source bounds and
+        // pointer coordinates from DWMWA_EXTENDED_FRAME_BOUNDS.
+        Ok((0, 0, width, height))
     }
     pub(super) fn start(
         options: &MonitorOptions,
@@ -865,49 +875,70 @@ mod wgc {
         y: i32,
         latest: Arc<Mutex<Latest>>,
     ) -> Result<Control> {
-        let flags = Flags {
-            latest,
-            window: options
-                .source_id
-                .strip_prefix("window:")
-                .and_then(|handle| handle.parse().ok()),
-            crop: options
-                .region
-                .as_ref()
-                .map(|r| ((r.x - x) as u32, (r.y - y) as u32, r.width, r.height)),
-            fps: options.fps,
+        let context = gpu_context()?;
+        let window: Option<usize> = options.source_id.strip_prefix("window:").and_then(|handle| handle.parse().ok());
+        let region = options.region.as_ref().map(|r| ((r.x - x) as u32, (r.y - y) as u32, r.width, r.height));
+        let target = match window {
+            Some(handle) => Target::Window(handle as isize),
+            None => {
+                let index = options
+                    .source_id
+                    .strip_prefix("display:")
+                    .ok_or("Invalid display")?
+                    .parse::<usize>()
+                    .map_err(|_| "Invalid display index")?;
+                Target::Display(crate::sources::display_handle(index).ok_or("Selected display is no longer available")?)
+            }
         };
-        macro_rules! settings {
-            ($item:expr) => {
-                Settings::new(
-                    $item,
-                    CursorCaptureSettings::WithoutCursor,
-                    DrawBorderSettings::Default,
-                    SecondaryWindowSettings::Default,
-                    MinimumUpdateIntervalSettings::Default,
-                    DirtyRegionSettings::Default,
-                    ColorFormat::Bgra8,
-                    flags,
-                )
-            };
-        }
-        if let Some(handle) = options.source_id.strip_prefix("window:") {
-            let handle = handle
-                .parse::<usize>()
-                .map_err(|_| "Invalid window handle")?;
-            Handler::start_free_threaded(settings!(Window::from_raw_hwnd(
-                handle as *mut std::ffi::c_void
-            )))
-            .map_err(|e| e.to_string())
-        } else {
-            let index = options
-                .source_id
-                .strip_prefix("display:")
-                .ok_or("Invalid display")?
-                .parse::<usize>()
-                .map_err(|_| "Invalid display index")?;
-            let monitor = Monitor::from_index(index + 1).map_err(|e| e.to_string())?;
-            Handler::start_free_threaded(settings!(monitor)).map_err(|e| e.to_string())
-        }
+        let fps = options.fps;
+        let closed = Arc::new(AtomicBool::new(false));
+        let (origin, mut kept_slot, mut ring, mut failed) = (Instant::now(), i64::MIN, PictureRing::default(), false);
+        let (shared, device) = (latest.clone(), context.clone());
+        let on_closed = {
+            let (latest, closed) = (latest.clone(), closed.clone());
+            move || {
+                latest.lock().unwrap().error = Some("Capture source was closed".into());
+                closed.store(true, Ordering::Release);
+            }
+        };
+        let capture = Capture::start(
+            &context.gpu,
+            target,
+            move |texture, width, height| {
+                if failed {
+                    return;
+                }
+                // Keep the first picture that arrives in each slot of the
+                // frame grid (see Latest::grid).
+                let now = Instant::now();
+                let (origin, period) = shared.lock().unwrap().grid.unwrap_or((origin, 1.0 / f64::from(fps)));
+                let slot = grid_slot(origin, period, now);
+                if slot == kept_slot {
+                    return;
+                }
+                kept_slot = slot;
+                let started = Instant::now();
+                let kept = crop(&shared, region, window, width, height)
+                    .and_then(|(x, y, w, h)| ring.copy(&device.gpu, texture, (x, y, w, h)).map(|picture| (picture, w, h)));
+                let mut latest = shared.lock().unwrap();
+                match kept {
+                    Ok((texture, width, height)) => {
+                        latest.frame = Some(Arc::new(Frame { pixels: Vec::new(), width, height, gpu: Some(GpuPicture { texture, context: device.clone() }) }));
+                        latest.slot = Some((origin, slot));
+                        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                        latest.stats.frames += 1;
+                        latest.stats.handler_ms_total += elapsed;
+                        latest.stats.handler_ms_max = latest.stats.handler_ms_max.max(elapsed);
+                        latest.count += 1;
+                    }
+                    Err(error) => {
+                        latest.error = Some(error);
+                        failed = true;
+                    }
+                }
+            },
+            on_closed,
+        )?;
+        Ok(Control { capture: Some(capture), closed })
     }
 }

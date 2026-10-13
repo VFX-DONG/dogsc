@@ -9,6 +9,7 @@ const { outputFiles } = await build({
       "export * as layout from './src/layout/layoutConfig.ts';",
       "export * as updates from './src/settings/updates.ts';",
       "export * as cursor from './src/cursorStyles.ts';",
+      "export * as pointer from './src/pointer.ts';",
       "export { sameWallpaperPath, wallpaperLabel } from './src/WallpaperLibrary.tsx';",
       "export { placeGuideCard, GUIDE_STEPS } from './src/onboarding/FirstUseGuide.tsx';",
       "export { suppressContextMenu } from './src/CaptureFrame.tsx';",
@@ -118,34 +119,19 @@ await check("cursor sprites are valid and shared with the export rasterizer", ()
   assert.ok(readFileSync("crates/dogsc-media/src/cursor.rs", "utf8").includes('include_str!("../../../shared/cursor-styles.json")'));
   assert.equal(cursorStyleDefinition("unknown").id, DEFAULT_CURSOR_STYLE);
 });
-await check("cursor tilt matches the Rust reference vectors", () => {
-  const { cursorTiltDegrees } = m.cursor;
-  // Same vectors as dogsc-core cursor::tests::tilt_matches_shared_vectors.
-  const cases = [
-    [[0.5, 0.5], [0.5, 0.5], [0.5, 0.5], 2, 0],
-    [[0.54, 0.5], [0.5, 0.5], [0.46, 0.5], 2, -10.50053570062023],
-    [[0.5, 0.54], [0.5, 0.5], [0.5, 0.46], 3, 14.637110370561535],
-    [[0.501, 0.5], [0.5, 0.5], [0.499, 0.5], 4, -2.8169283463242336],
-    [[0.6, 0.6], [0.55, 0.55], [0.5, 0.5], 4, 0],
-    [[0.52, 0.47], [0.5, 0.5], [0.49, 0.51], 2.5, -17.550051675381415],
-  ];
-  const point = ([x, y]) => ({ x, y });
-  for (const [now, previous, earlier, strength, expected] of cases)
-    assert.ok(Math.abs(cursorTiltDegrees(point(now), point(previous), point(earlier), strength) - expected) < 1e-9, JSON.stringify(now));
-  assert.equal(cursorTiltDegrees(point([0.6, 0.5]), point([0.5, 0.5]), null, 0), 0);
-  assert.equal(cursorTiltDegrees(point([0.6, 0.5]), null, null, 3), 0);
-});
-await check("click styles follow the same equations as export", () => {
-  const { clickPrimitives, clickProgress } = m.cursor;
-  assert.deepEqual(clickPrimitives("ripple", 0.3, 24, 1), []);
-  assert.deepEqual(clickPrimitives("glow", 1, 24, 1), []);
-  const [glow] = clickPrimitives("glow", 0, 20, 0.8);
-  assert.equal(glow.kind, "glow"); assert.ok(Math.abs(glow.radius - 6) < 1e-12); assert.ok(Math.abs(glow.alpha - 0.8) < 1e-12);
-  assert.equal(clickPrimitives("pulse", 0.6, 40, 1).length, 1);
-  assert.equal(clickPrimitives("burst", 0.5, 40, 1).length, 6);
-  assert.equal(clickProgress(12, 24), 0);
-  assert.ok(Math.abs(clickProgress(30, 24) - 0.75) < 1e-12);
-  assert.equal(clickProgress(10, 0), 1);
+await check("cursor leans clockwise moving right, clicks last their macOS durations", () => {
+  const { PointerTrack, clickDuration, cursorSprite } = m.pointer;
+  const events = Array.from({ length: 40 }, (_, i) => ({ time: i / 100, x: 0.1 + i * 0.01, y: 0.5, click: false, hidden: false, asset: null }));
+  const style = { visible: true, clickEffect: true, clickStyle: "burst", tilt: 2 };
+  const rapid = new PointerTrack(events, "rapid", { mass: 2.8, stiffness: 450, damping: 66 });
+  assert.ok(rapid.evaluate(0.3, style).cursor.rotation > 1);
+  assert.deepEqual(["ripple", "glow", "pulse", "burst"].map(clickDuration), [0.36, 0.32, 0.38, 0.22]);
+  const clicked = new PointerTrack([{ time: 0, x: 0.5, y: 0.5, click: false, hidden: false, asset: null }, { time: 1, x: 0.5, y: 0.5, click: true, hidden: false, asset: "system.ibeam" }], "linear", { mass: 2.8, stiffness: 450, damping: 66 });
+  assert.ok(Math.abs(clicked.evaluate(1.11, style).cursor.click - 0.5) < 1e-9);
+  assert.equal(clicked.evaluate(1.23, style).cursor.click, null);
+  const automatic = { visible: true, style: "automatic" };
+  assert.deepEqual([null, "system.ibeam", "system.closed-hand", "system.hidden"].map((a) => cursorSprite(automatic, a)), ["arrow", "ibeam", "pointing-hand", null]);
+  assert.equal(cursorSprite({ visible: false, style: "arrow" }, null), null);
 });
 await check("wallpaper paths compare across canonical Windows forms", () => {
   assert.ok(m.sameWallpaperPath("image:\\\\?\\C:\\Windows\\Web\\Wallpaper\\Theme1\\img2.jpg", "c:\\windows\\web\\wallpaper\\theme1\\IMG2.jpg"));

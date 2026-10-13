@@ -241,7 +241,9 @@ check(
     const switched = evaluate(10);
     assert.equal(switched.sourceId, "b");
     assert.equal(switched.pointer.clicking, false);
-    near(switched.pointer.x, 0.8);
+    // As macOS: the cursor bridges the cut over 0.28 s, then follows b.
+    near(switched.pointer.x, 0.1);
+    near(evaluate(10.3).pointer.x, 0.8);
     assert.deepEqual(switched, sceneAt(next, 10));
   },
 );
@@ -342,7 +344,8 @@ check(
       for (const effect of removed[kind]) {
         assert.ok(!ids.has(effect.id));
         ids.add(effect.id);
-        assert.equal(effect.transition, kind === "zooms" ? 2.5 : 4);
+        // The enter is limited to the retained clip, not to half of it.
+        assert.equal(effect.transition, 4);
         assert.equal(effect.returnDuration, 3);
         assert.deepEqual(effect.customData, { preserved: true });
       }
@@ -517,7 +520,7 @@ check("insertion retimes all effects by contiguous blocks without fragmenting mu
     const crossing=result[kind].filter(effect=>effect.tag==="crossing");
     assert.deepEqual(crossing.map(({start,duration})=>({start,duration})),[{start:1,duration:1},{start:5,duration:3}]);
     assert.equal(crossing[0].id,`${kind}-crossing`);assert.notEqual(crossing[1].id,crossing[0].id);
-    assert.equal(crossing[0].transition,kind==="zooms"?0.5:0.8);assert.equal(crossing[1].transition,0.8);
+    assert.equal(crossing[0].transition,0.8);assert.equal(crossing[1].transition,0.8);
     const suffix=result[kind].filter(effect=>effect.tag==="suffix");assert.equal(suffix.length,1);near(suffix[0].start,5.5);near(suffix[0].duration,3);near(suffix[0].transition,0.4);
     const added=result[kind].filter(effect=>effect.tag==="incoming");assert.equal(added.length,1);near(added[0].start,2.5);near(added[0].duration,2);near(added[0].transition,0.4);
     for(const effect of result[kind]){assert.ok(!ids.has(effect.id));ids.add(effect.id);}
@@ -642,7 +645,7 @@ check("group reorder remaps every effect track once, retains source markers and 
     const pieces=next[key].filter(e=>e.id!==`${key}-whole`);assert.equal(pieces.length,2);
     assert.deepEqual(pieces.map(e=>[e.start,e.duration]),[[1.5,.5],[6,.5]]);
     assert.equal(new Set(next[key].map(e=>e.id)).size,3);
-    if(key==="zooms")for(const e of pieces)near(e.transition,.25);
+    if(key==="zooms"||key==="screenMotions"||key==="cameraMotions")for(const e of pieces)near(e.transition,.5);
   }
 });
 check("group reorder preserves effects spanning an unchanged contiguous run and is stable for all-selected/no-op",()=>{

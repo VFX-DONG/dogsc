@@ -44,7 +44,7 @@ export function TrackVisibilityPanel({project,hiddenTracks,onToggle,onClose,orde
     {tracks.map(track=><button type="button" key={track.kind} className="timeline-visibility-row" aria-pressed={track.visible} aria-label={track.visible?t("隐藏{track}轨道", { track: t(track.label) }):t("显示{track}轨道", { track: t(track.label) })} onClick={()=>onToggle(track.kind)}><span>{t(track.label)}<small>{t("{count} 个内容", { count: track.count })}</small></span><b>{track.visible?t("显示"):t("隐藏")}</b></button>)}
   </div>;
 }
-export function ZoomPhaseBar({zoom}:{zoom:Pick<Zoom,"duration"|"transition"|"scale">}) {
+export function ZoomPhaseBar({zoom}:{zoom:Pick<Zoom,"duration"|"transition"|"scale"|"exitDuration">}) {
   const phases=zoomPhaseSegments(zoom);
   if(!phases.length)return null;
   return <div className="zoom-phase-bar" role="img" aria-label={t("缩放阶段：{phases}", { phases: phases.map(p=>t("{phase} {seconds} 秒", { phase: p.label, seconds: Number(p.duration.toFixed(3)) })).join(t("，")) })}>

@@ -66,6 +66,10 @@ impl Project {
     }
     pub fn canvas_layout(&self, output_width: f64, output_height: f64) -> CoreResult<CanvasLayout> {
         self.validate()?;
+        self.layout_unchecked(output_width, output_height)
+    }
+    /// `canvas_layout` of an already validated project.
+    pub(crate) fn layout_unchecked(&self, output_width: f64, output_height: f64) -> CoreResult<CanvasLayout> {
         if !output_width.is_finite()
             || !output_height.is_finite()
             || output_width <= 0.0
@@ -74,8 +78,9 @@ impl Project {
             return Err("Invalid canvas output dimensions".into());
         }
         let c = &self.canvas;
-        let logical = output_height / 1080.0;
-        let padding = c.padding * logical;
+        // Authored against a 1080-pixel short side (macOS styleScale).
+        let logical = Project::style_scale(output_width, output_height);
+        let padding = (c.padding * logical).clamp(0.0, output_width.min(output_height) * 0.42);
         let available_w = (output_width - 2.0 * padding).max(2.0);
         let available_h = (output_height - 2.0 * padding).max(2.0);
         let aspect = self.cropped_aspect();
@@ -93,7 +98,7 @@ impl Project {
             padding,
             corner_radius: c.corner_radius * logical,
             shadow: c.shadow * logical,
-            border_width: c.border_width * logical,
+            border_width: c.border_width.min(60.0) * logical,
             border_color: c.border_color.clone(),
             frame_style: c.frame_style.clone(),
         })
@@ -107,6 +112,10 @@ impl Project {
             c.scale,
             c.border_width,
             c.background_blur,
+            c.pattern_scale,
+            c.pattern_opacity,
+            c.frame_scale,
+            c.toolbar_scale,
             r.x,
             r.y,
             r.width,
@@ -118,6 +127,11 @@ impl Project {
             || c.scale > 10.0
             || c.border_width < 0.0
             || !(0.0..=96.0).contains(&c.background_blur)
+            || !(0.1..=6.0).contains(&c.pattern_scale)
+            || !(0.0..=1.0).contains(&c.pattern_opacity)
+            || !(0.6..=1.6).contains(&c.frame_scale)
+            || !(0.65..=1.6).contains(&c.toolbar_scale)
+            || [c.frame_outer_radius, c.frame_content_radius].iter().flatten().any(|r| !(0.0..=160.0).contains(r))
             || !(0.0..=1.0).contains(&c.position_x)
             || !(0.0..=1.0).contains(&c.position_y)
             || r.x < 0.0

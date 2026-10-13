@@ -16,6 +16,8 @@ export interface GpuPreviewOptions {
   time: number;
   /** Preview volume, 0 when muted. */
   gain: number;
+  /** Fraction of the full preview size drawn: 1 (the export's), 0.5 or 0.25. */
+  quality: number;
 }
 
 /** The renderer's timings over its last second of drawing. */
@@ -116,7 +118,7 @@ function underlay(canvas: HTMLElement): () => void {
   };
 }
 
-export function useGpuPreview({ enabled, canvas, project, time, gain }: GpuPreviewOptions): GpuPreviewState {
+export function useGpuPreview({ enabled, canvas, project, time, gain, quality }: GpuPreviewOptions): GpuPreviewState {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [started, setStarted] = useState(false);
@@ -170,6 +172,10 @@ export function useGpuPreview({ enabled, canvas, project, time, gain }: GpuPrevi
   useEffect(() => {
     if (started && project) invoke("gpu_preview_time", { time }).catch(() => {});
   }, [started, project, time]);
+
+  useEffect(() => {
+    if (started) invoke("gpu_preview_quality", { scale: quality }).catch(() => {});
+  }, [started, quality]);
 
   // The renderer plays the sound; it learns the volume once it runs.
   useEffect(() => {

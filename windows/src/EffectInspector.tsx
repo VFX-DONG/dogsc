@@ -24,10 +24,15 @@ import {
   type Sticker,
   type Redaction,
   type FocusEffect,
+  type Easing,
+  type BezierCurve,
 } from "./model";
+import { CURVES, EASINGS, motionOf } from "./motion";
+import { placeCamera } from "./camera";
+import { resolveCanvasRatio } from "./canvasRatio";
 import { sourceProject } from "./projectSources";
 import { makeCameraMotion, makeRedaction, makeScreenMotion, makeSticker } from "./effectFactory";
-import { CLICK_STYLES, CURSOR_STYLES, DEFAULT_CLICK_ALPHA, DEFAULT_CURSOR_STYLE, TILT_LEVELS } from "./cursorStyles";
+import { AUTOMATIC_CURSOR, CLICK_STYLES, CURSOR_STYLES, DEFAULT_CLICK_ALPHA, DEFAULT_CURSOR_STYLE, TILT_LEVELS, cursorStyleDefinition } from "./cursorStyles";
 import { CursorGlyph } from "./CursorSprite";
 import { useEffect, useMemo, useState } from "react";
 import { t } from "./i18n";
@@ -156,13 +161,23 @@ export default function EffectInspector({
     cursor = { ...defaults.cursor, ...project?.cursor },
     intro = { ...defaults.intro, ...project?.intro },
     audio = { ...defaults.audio, ...activeProject?.audio };
+  const motionSettings = motionOf(project ?? {}),
+    cursorMotion = motionSettings.cursor ?? "smooth";
   const effectEdit = (
     kind: "camera" | "cursor" | "intro" | "audio",
     key: string,
     value: unknown,
   ) =>
     edit((p) => {
+      // An older camera takes the macOS layout before it is edited.
+      if (kind === "camera") placeCamera(p, resolveCanvasRatio(p.canvas, p.width, p.height));
       if (target) editInspectorField(p, target, kind, key, value);
+    });
+  const cameraMotionEdit = (id: string, change: (m: NonNullable<Project["cameraMotions"]>[number]) => void) =>
+    edit((p) => {
+      placeCamera(p, resolveCanvasRatio(p.canvas, p.width, p.height));
+      const m = p.cameraMotions?.find((x) => x.id === id);
+      if (m) change(m);
     });
   const motion =
     project?.screenMotions?.find((m) => m.id === selected) ||
@@ -241,11 +256,15 @@ export default function EffectInspector({
     kind: "screenMotions" | "stickers" | "redactions",
     id: string,
     key: string,
-    value: number | string,
+    value: number | string | boolean | undefined,
   ) {
     edit((p) => {
       const item = p[kind]?.find((x) => x.id === id);
-      if (item) Object.assign(item, { [key]: value });
+      if (!item) return;
+      Object.assign(item, { [key]: value });
+      // An explicit transition length replaces the one kept through edits.
+      if (kind === "screenMotions" && key === "transition") delete (item as ScreenMotion).preferredLeadInDuration;
+      if (kind === "screenMotions" && key === "returnDuration") delete (item as ScreenMotion).preferredReturnDuration;
     });
   }
   if (!project)
@@ -291,13 +310,57 @@ export default function EffectInspector({
           </div>
           <Slider
             label={t("动画时长")}
-            min={0.2}
-            max={Math.min(5, duration)}
+            min={0.4}
+            max={8}
             step={0.1}
             value={intro.duration}
             unit="s"
             onChange={(v) => effectEdit("intro", "duration", v)}
           />
+          <label className="select-row">
+            {t("动画曲线")}
+            <select value={intro.motionCurve ?? "swift"} onChange={(e) => effectEdit("intro", "motionCurve", e.target.value)}>
+              <option value="swift">{t("迅捷")}</option>
+              <option value="smooth">{t("平滑")}</option>
+              <option value="gentle">{t("轻柔")}</option>
+            </select>
+          </label>
+          <Slider
+            label={t("依次间隔")}
+            min={0}
+            max={1.2}
+            step={0.02}
+            value={intro.stagger ?? 0.16}
+            unit="s"
+            onChange={(v) => effectEdit("intro", "stagger", v)}
+          />
+          <h3>{t("参与元素")}</h3>
+          {(intro.elementOrder ?? ["screen", "camera", "stickers"]).map((element, index, order) => (
+            <div className="intro-element-row" key={element}>
+              <Toggle
+                label={t(({ screen: "屏幕", camera: "摄像头", stickers: "贴图" } as Record<string, string>)[element] ?? element)}
+                value={(intro.includedElements ?? []).includes(element)}
+                onChange={(on) => {
+                  const included = new Set(intro.includedElements ?? []);
+                  if (on) included.add(element);
+                  else included.delete(element);
+                  effectEdit("intro", "includedElements", order.filter((e) => included.has(e)));
+                }}
+              />
+              <button
+                className="text-button"
+                disabled={index === 0}
+                title={t("提前")}
+                onClick={() => {
+                  const next = [...order];
+                  [next[index - 1], next[index]] = [next[index], next[index - 1]];
+                  effectEdit("intro", "elementOrder", next);
+                }}
+              >
+                ↑
+              </button>
+            </div>
+          ))}
           <p className="fine-print">
             {t("开场动画作用于现有画面，不增加时间线时长。")}
           </p>
@@ -321,11 +384,7 @@ export default function EffectInspector({
               </p>
               <h3>{t("画面形状")}</h3>
               <div className="segmented">
-                {[
-                  { id: "circle", name: "圆形" },
-                  { id: "rounded", name: "圆角" },
-                  { id: "square", name: "方形" },
-                ].map((s) => (
+                {CAMERA_SHAPES.map((s) => (
                   <button
                     key={s.id}
                     className={camera.shape === s.id ? "selected" : ""}
@@ -356,7 +415,7 @@ export default function EffectInspector({
                 label={t("画面大小")}
                 value={camera.size * 100}
                 min={5}
-                max={60}
+                max={100}
                 step={1}
                 unit="%"
                 onChange={(v) => effectEdit("camera", "size", v / 100)}
@@ -381,6 +440,20 @@ export default function EffectInspector({
                 value={camera.mirrored}
                 onChange={(v) => effectEdit("camera", "mirrored", v)}
               />
+              <Slider label={t("缩放时大小")} min={0.3} max={1.5} step={0.05} unit="×" value={camera.scaleDuringZoom}
+                onChange={(v) => effectEdit("camera", "scaleDuringZoom", v)} />
+              <h3>{t("边框与阴影")}</h3>
+              <Slider label={t("描边宽度")} min={0} max={18} step={0.5} value={camera.borderWidth ?? 0}
+                onChange={(v) => effectEdit("camera", "borderWidth", v)} />
+              <Slider label={t("阴影")} value={camera.shadowStrength ?? 0}
+                onChange={(v) => effectEdit("camera", "shadowStrength", v)} />
+              <h3>{t("画面内容")}</h3>
+              <Slider label={t("内容水平位置")} value={camera.contentX ?? 0.5}
+                onChange={(v) => effectEdit("camera", "contentX", v)} />
+              <Slider label={t("内容垂直位置")} value={camera.contentY ?? 0.5}
+                onChange={(v) => effectEdit("camera", "contentY", v)} />
+              <Slider label={t("内容缩放")} min={1} max={4} step={0.05} unit="×" value={camera.contentScale ?? 1}
+                onChange={(v) => effectEdit("camera", "contentScale", v)} />
               <h3>{t("时间同步")}</h3>
               <Slider
                 label={t("素材偏移")} defaultValue={0}
@@ -397,6 +470,7 @@ export default function EffectInspector({
                 onClick={() => {
                   const m = makeCameraMotion(now(), duration, camera);
                   edit((p) => {
+                    placeCamera(p, resolveCanvasRatio(p.canvas, p.width, p.height));
                     p.cameraMotions = [...(p.cameraMotions || []), m];
                   });
                   setSelected(m.id);
@@ -433,17 +507,24 @@ export default function EffectInspector({
                         }
                         min={key === "size" ? 0.05 : 0}
                         value={cameraMotion[key]}
-                        onChange={(v) =>
-                          edit((p) => {
-                            const m = p.cameraMotions?.find(
-                              (x) => x.id === cameraMotion.id,
-                            );
-                            if (m) m[key] = v;
-                          })
-                        }
+                        onChange={(v) => cameraMotionEdit(cameraMotion.id, (m) => { m[key] = v; })}
                       />
                     ),
                   )}
+                  <label className="select-row">
+                    {t("目标形状")}
+                    <select value={cameraMotion.shape} onChange={(e) => cameraMotionEdit(cameraMotion.id, (m) => { m.shape = e.target.value; })}>
+                      {[...CAMERA_SHAPES, { id: "fullscreen", name: "全屏" }].map((s) => (
+                        <option key={s.id} value={s.id}>{t(s.name)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <Slider label={t("进入过渡")} min={0} max={3} step={0.05} unit="s" value={cameraMotion.transition}
+                    onChange={(v) => cameraMotionEdit(cameraMotion.id, (m) => { m.transition = v; delete m.preferredLeadInDuration; })} />
+                  <Slider label={t("回归过渡")} min={0} max={3} step={0.05} unit="s" value={cameraMotion.returnDuration}
+                    onChange={(v) => cameraMotionEdit(cameraMotion.id, (m) => { m.returnDuration = v; delete m.preferredReturnDuration; })} />
+                  <EasingControls easing={cameraMotion.easing} curve={cameraMotion.customCurve}
+                    onChange={(easing, customCurve) => cameraMotionEdit(cameraMotion.id, (m) => { Object.assign(m, { easing, customCurve }); })} />
                   <Slider
                     label={t("开始时间")}
                     max={duration}
@@ -508,6 +589,17 @@ export default function EffectInspector({
         <>
           <h3>{t("光标样式")}</h3>
           <div className="cursor-style-grid" role="radiogroup" aria-label={t("光标样式")}>
+            {(() => {
+              const selected = cursor.visible && cursor.style === AUTOMATIC_CURSOR;
+              return (
+                <button type="button" role="radio" aria-checked={selected} className={selected ? "selected" : ""}
+                  title={t("跟随录制时的系统光标")} aria-label={t("系统")}
+                  onClick={() => edit((p) => { if (target) { editInspectorField(p, target, "cursor", "style", AUTOMATIC_CURSOR); editInspectorField(p, target, "cursor", "visible", true); } })}>
+                  <CursorGlyph style={cursorStyleDefinition("arrow")} size={30} />
+                  <span>{t("系统")}</span>
+                </button>
+              );
+            })()}
             {CURSOR_STYLES.map((style) => {
               const selected = cursor.visible && (cursor.style || DEFAULT_CURSOR_STYLE) === style.id;
               return (
@@ -525,29 +617,56 @@ export default function EffectInspector({
               <span>{t("始终隐藏")}</span>
             </button>
           </div>
+          {/* macOS sizes the cursor as a multiple of its 44-pixel arrow at a
+              1080-pixel short side; the arrow fills 26.5 of 32 sprite units. */}
           <Slider
             label={t("光标大小")}
-            min={8}
-            max={96}
-            step={1}
-            value={cursor.size}
-            unit="px"
-            onChange={(v) => effectEdit("cursor", "size", v)}
+            defaultValue={1.25}
+            min={0.25}
+            max={6}
+            step={0.05}
+            value={(cursor.size * 26.5) / (44 * 32)}
+            unit="×"
+            onChange={(v) => effectEdit("cursor", "size", (v * 44 * 32) / 26.5)}
           />
-          <Toggle
-            label={t("平滑移动")}
-            value={cursor.smoothing}
-            onChange={(v) => effectEdit("cursor", "smoothing", v)}
-          />
-          <div className="property-label">{t("移动倾斜")}<span>{t("移动时光标随方向轻微倾斜")}</span></div>
-          <div className="segmented cursor-tilt" role="radiogroup" aria-label={t("移动倾斜")}>
-            {TILT_LEVELS.map((level) => (
-              <button key={level} type="button" role="radio" aria-checked={(cursor.tilt || 0) === level}
-                className={(cursor.tilt || 0) === level ? "selected" : ""} onClick={() => effectEdit("cursor", "tilt", level)}>
-                {level ? `${level * 100}%` : t("关")}
-              </button>
-            ))}
+          <div className="property-label">{t("光标运动")}</div>
+          <div className="segmented" role="radiogroup" aria-label={t("光标运动")}>
+            {CURSOR_MOTIONS.map((m) => {
+              const selected = cursor.smoothing !== false && cursorMotion === m.id;
+              return (
+                <button key={m.id} type="button" role="radio" aria-checked={selected} className={selected ? "selected" : ""}
+                  onClick={() => edit((p) => {
+                    p.motion = { ...motionOf(p), cursor: m.id };
+                    if (target) editInspectorField(p, target, "cursor", "smoothing", true);
+                  })}>
+                  {t(m.name)}
+                </button>
+              );
+            })}
           </div>
+          {cursor.smoothing !== false && cursorMotion === "smooth" && (
+            <>
+              <Slider label={t("弹簧质量")} defaultValue={2.8} min={0.2} max={8} step={0.1} value={motionSettings.cursorSpringMass ?? 2.8}
+                onChange={(v) => edit((p) => { p.motion = { ...motionOf(p), cursorSpringMass: v }; })} />
+              <Slider label={t("弹簧刚度")} defaultValue={450} min={40} max={1200} step={10} value={motionSettings.cursorSpringStiffness ?? 450}
+                onChange={(v) => edit((p) => { p.motion = { ...motionOf(p), cursorSpringStiffness: v }; })} />
+              <Slider label={t("弹簧阻尼")} defaultValue={66} min={4} max={220} step={1} value={motionSettings.cursorSpringDamping ?? 66}
+                onChange={(v) => edit((p) => { p.motion = { ...motionOf(p), cursorSpringDamping: v }; })} />
+            </>
+          )}
+          {cursor.smoothing !== false && cursorMotion !== "none" && (
+            <>
+              <div className="property-label">{t("移动倾斜")}<span>{t("移动时光标随方向轻微倾斜")}</span></div>
+              <div className="segmented cursor-tilt" role="radiogroup" aria-label={t("移动倾斜")}>
+                {TILT_LEVELS.map((level) => (
+                  <button key={level} type="button" role="radio" aria-checked={(cursor.tilt || 0) === level}
+                    className={(cursor.tilt || 0) === level ? "selected" : ""} onClick={() => effectEdit("cursor", "tilt", level)}>
+                    {level ? `${level * 100}%` : t("关")}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           <Toggle
             label={t("闲置时隐藏")}
             value={cursor.hideWhenIdle}
@@ -804,6 +923,16 @@ export default function EffectInspector({
                   updateArray("screenMotions", motion.id, "returnDuration", v)
                 }
               />
+              <EasingControls
+                easing={motion.easing}
+                curve={motion.customCurve}
+                onChange={(easing, customCurve) =>
+                  edit((p) => {
+                    const m = p.screenMotions?.find((x) => x.id === motion.id);
+                    if (m) Object.assign(m, { easing, customCurve });
+                  })
+                }
+              />
               <FocusControls
                 value={motion.focusEffect}
                 onChange={(value) =>
@@ -872,32 +1001,79 @@ export default function EffectInspector({
                   updateArray("stickers", sticker.id, "rotation", v)
                 }
               />
+              <h3>{t("动画")}</h3>
               <label className="select-row">
-                {t("动画")}
+                {t("进入")}
                 <select
                   value={sticker.animation}
-                  onChange={(e) =>
-                    updateArray(
-                      "stickers",
-                      sticker.id,
-                      "animation",
-                      e.target.value,
-                    )
-                  }
+                  onChange={(e) => updateArray("stickers", sticker.id, "animation", e.target.value)}
                 >
-                  {[
-                    { id: "none", name: "无" },
-                    { id: "pop", name: "弹出" },
-                    { id: "fade", name: "淡入淡出" },
-                    { id: "slideLeft", name: "左侧滑入" },
-                    { id: "slideUp", name: "上方滑入" },
-                  ].map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {t(a.name)}
-                    </option>
+                  {STICKER_ANIMATIONS.map((a) => (
+                    <option key={a.id} value={a.id}>{t(a.name)}</option>
                   ))}
                 </select>
               </label>
+              <label className="select-row">
+                {t("退出")}
+                <select
+                  value={sticker.exitAnimation ?? ""}
+                  onChange={(e) => updateArray("stickers", sticker.id, "exitAnimation", e.target.value || undefined)}
+                >
+                  <option value="">{t("自动（反向）")}</option>
+                  {STICKER_ANIMATIONS.map((a) => (
+                    <option key={a.id} value={a.id}>{t(a.name)}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="select-row">
+                {t("动画曲线")}
+                <select
+                  value={sticker.animationCurve ?? "swift"}
+                  onChange={(e) => updateArray("stickers", sticker.id, "animationCurve", e.target.value)}
+                >
+                  <option value="swift">{t("迅捷")}</option>
+                  <option value="smooth">{t("平滑")}</option>
+                  <option value="gentle">{t("轻柔")}</option>
+                </select>
+              </label>
+              <Slider label={t("进入时长")} min={0} max={3} step={0.05} unit="s" value={sticker.enterDuration}
+                onChange={(v) => updateArray("stickers", sticker.id, "enterDuration", v)} />
+              <Slider label={t("退出时长")} min={0} max={3} step={0.05} unit="s" value={sticker.exitDuration}
+                onChange={(v) => updateArray("stickers", sticker.id, "exitDuration", v)} />
+              <h3>{t("卡片")}</h3>
+              <Slider label={t("圆角")} min={0} max={160} step={1} value={sticker.cornerRadius}
+                onChange={(v) => updateArray("stickers", sticker.id, "cornerRadius", v)} />
+              <Slider label={t("描边宽度")} min={0} max={40} step={1} value={sticker.borderWidth}
+                onChange={(v) => updateArray("stickers", sticker.id, "borderWidth", v)} />
+              {sticker.borderWidth > 0 && (
+                <label className="select-row">
+                  {t("描边颜色")}
+                  <ColorField label={t("描边颜色")} value={sticker.borderColor}
+                    onLive={(value) => (editLive ? (fn: (p: Project) => void) => editLive(fn, false) : edit)((p) => { const s = p.stickers?.find((x) => x.id === sticker.id); if (s) s.borderColor = value; })}
+                    onCommit={(value) => (editLive ? (fn: (p: Project) => void) => editLive(fn, true) : edit)((p) => { const s = p.stickers?.find((x) => x.id === sticker.id); if (s) s.borderColor = value; })} />
+                </label>
+              )}
+              <Slider label={t("阴影")} value={sticker.shadowOpacity}
+                onChange={(v) => updateArray("stickers", sticker.id, "shadowOpacity", v)} />
+              {sticker.shadowOpacity > 0 && (
+                <>
+                  <Slider label={t("阴影柔和")} min={0} max={120} step={1} value={sticker.shadowRadius}
+                    onChange={(v) => updateArray("stickers", sticker.id, "shadowRadius", v)} />
+                  <Slider label={t("阴影水平偏移")} min={-80} max={80} step={1} value={sticker.shadowOffsetX}
+                    onChange={(v) => updateArray("stickers", sticker.id, "shadowOffsetX", v)} />
+                  <Slider label={t("阴影垂直偏移")} min={-80} max={80} step={1} value={sticker.shadowOffsetY}
+                    onChange={(v) => updateArray("stickers", sticker.id, "shadowOffsetY", v)} />
+                </>
+              )}
+              <h3>{t("背景处理")}</h3>
+              <Slider label={t("背景模糊")} min={0} max={80} step={1} value={sticker.backdropBlur}
+                onChange={(v) => updateArray("stickers", sticker.id, "backdropBlur", v)} />
+              <Toggle label={t("同时模糊摄像头")} value={!!sticker.backdropBlurIncludesCamera}
+                onChange={(v) => updateArray("stickers", sticker.id, "backdropBlurIncludesCamera", v)} />
+              <Toggle label={t("隐藏录屏画面")} value={!!sticker.hidesScreen}
+                onChange={(v) => updateArray("stickers", sticker.id, "hidesScreen", v)} />
+              <Toggle label={t("隐藏摄像头")} value={!!sticker.hidesCamera}
+                onChange={(v) => updateArray("stickers", sticker.id, "hidesCamera", v)} />
               <Slider
                 label={t("开始时间")}
                 max={duration}
@@ -957,6 +1133,7 @@ export default function EffectInspector({
               <div className="segmented">
                 {[
                   { id: "blur", name: "模糊" },
+                  { id: "spotlight", name: "聚光" },
                   { id: "mosaic", name: "马赛克" },
                   { id: "solid", name: "纯黑" },
                 ].map((s) => (
@@ -995,6 +1172,36 @@ export default function EffectInspector({
                     }
                   />
                 ),
+              )}
+              <Slider label={t("圆角")} min={0} max={0.5} value={redaction.cornerRadius ?? 0}
+                onChange={(v) => updateArray("redactions", redaction.id, "cornerRadius", v)} />
+              {redaction.style === "spotlight" && (
+                <Slider label={t("周围暗化")} value={redaction.spotlightDimming ?? 0.22}
+                  onChange={(v) => updateArray("redactions", redaction.id, "spotlightDimming", v)} />
+              )}
+              <h3>{t("过渡")}</h3>
+              <div className="segmented">
+                {[
+                  { id: "none", name: "无" },
+                  { id: "linear", name: "线性" },
+                  { id: "smooth", name: "平滑" },
+                ].map((s) => (
+                  <button
+                    key={s.id}
+                    className={(redaction.transitionStyle || "none") === s.id ? "selected" : ""}
+                    onClick={() => updateArray("redactions", redaction.id, "transitionStyle", s.id)}
+                  >
+                    {t(s.name)}
+                  </button>
+                ))}
+              </div>
+              {(redaction.transitionStyle || "none") !== "none" && (
+                <>
+                  <Slider label={t("进入时长")} min={0} max={2} step={0.05} unit="s" value={redaction.transitionIn}
+                    onChange={(v) => updateArray("redactions", redaction.id, "transitionIn", v)} />
+                  <Slider label={t("退出时长")} min={0} max={2} step={0.05} unit="s" value={redaction.transitionOut}
+                    onChange={(v) => updateArray("redactions", redaction.id, "transitionOut", v)} />
+                </>
               )}
               <Slider
                 label={t("开始时间")}
@@ -1035,6 +1242,80 @@ export default function EffectInspector({
         </>
       )}
     </div>
+  );
+}
+/** The macOS sticker presets. */
+/** How the cursor follows the pointer (macOS 光标运动). */
+const CURSOR_MOTIONS = [
+  { id: "smooth", name: "平滑" },
+  { id: "medium", name: "适中" },
+  { id: "rapid", name: "快速" },
+  { id: "none", name: "线性" },
+] as const;
+/** The macOS camera shapes. */
+const CAMERA_SHAPES = [
+  { id: "square", name: "方形" },
+  { id: "circle", name: "圆形" },
+  { id: "horizontal", name: "横向" },
+  { id: "vertical", name: "纵向" },
+  { id: "original", name: "原始比例" },
+];
+const STICKER_ANIMATIONS = [
+  { id: "none", name: "无" },
+  { id: "fade", name: "淡入淡出" },
+  { id: "pop", name: "弹出" },
+  { id: "slideLeft", name: "从左侧滑入" },
+  { id: "slideRight", name: "从右侧滑入" },
+  { id: "slideUp", name: "从上方滑入" },
+  { id: "slideDown", name: "从下方滑入" },
+  { id: "slideTopLeft", name: "从左上滑入" },
+  { id: "slideTopRight", name: "从右上滑入" },
+  { id: "slideBottomLeft", name: "从左下滑入" },
+  { id: "slideBottomRight", name: "从右下滑入" },
+];
+const EASING_NAMES: Record<Easing, string> = {
+  linear: "线性",
+  quadratic: "二次方缓动",
+  cubic: "三次方缓动",
+  quintic: "五次平滑",
+  spring: "弹簧",
+  custom: "自定义曲线",
+};
+/** The ease of a clip's transitions; a custom curve shows its handles. */
+export function EasingControls({
+  easing,
+  curve,
+  onChange,
+}: {
+  easing?: Easing;
+  curve?: BezierCurve;
+  onChange: (easing: Easing, curve: BezierCurve) => void;
+}) {
+  const value = easing ?? "cubic",
+    handles = curve ?? CURVES.cubic;
+  const names = [t("控制点 1 X"), t("控制点 1 Y"), t("控制点 2 X"), t("控制点 2 Y")];
+  return (
+    <>
+      <label className="select-row">
+        {t("缓动曲线")}
+        <select value={value} onChange={(e) => onChange(e.target.value as Easing, handles)}>
+          {EASINGS.map((id) => (
+            <option key={id} value={id}>
+              {t(EASING_NAMES[id])}
+            </option>
+          ))}
+        </select>
+      </label>
+      {value === "custom" &&
+        (["x1", "y1", "x2", "y2"] as const).map((key, i) => (
+          <Slider
+            key={key}
+            label={names[i]}
+            value={handles[key]}
+            onChange={(v) => onChange("custom", { ...handles, [key]: v })}
+          />
+        ))}
+    </>
   );
 }
 export function FocusControls({

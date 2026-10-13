@@ -1,8 +1,10 @@
 //! The GPU export against the editor's timeline (every output frame of every
-//! screen shows the source frame the timeline puts there) and against what
-//! the retired FFmpeg export made of the same effects (tests/golden). Runs
-//! only with the bundled FFmpeg runtime (DOGSC_FFMPEG) on an NVIDIA GPU;
-//! otherwise it is skipped.
+//! screen shows the source frame the timeline puts there) and against
+//! reviewed exports of the same effects (tests/golden; first made by the
+//! retired FFmpeg export, animated scenes renewed with the macOS-parity
+//! timing). DOGSC_UPDATE_GOLDEN=<names, comma separated> rewrites those from
+//! this export after a reviewed, intended change. Runs only with the bundled FFmpeg runtime
+//! (DOGSC_FFMPEG) on an NVIDIA GPU; otherwise it is skipped.
 use dogsc_core::{layout_screens, CapturedScreen, Project, Segment};
 use dogsc_media::{ExportOptions, MediaEngine};
 use std::{
@@ -191,9 +193,13 @@ fn gpu_export_matches_golden_effects() {
         rotation,
         opacity: 0.9,
         animation: animation.into(),
-        transition: 0.4,
+        enter_duration: 0.4,
+        exit_duration: 0.4,
+        // A border on the bottom layer; macOS card styling otherwise.
+        border_width: if layer == 0 { 6.0 } else { 0.0 },
+        border_color: "#FF8800".into(),
         layer,
-        extra: Default::default(),
+        ..Default::default()
     };
     for (name, style, intro) in [("motion+windowDark", "windowDark", false), ("intro+browserLight", "browserLight", true), ("motion+devicePhone", "devicePhone", false), ("stickers", "none", false), ("focus", "none", false), ("subtitles", "none", false), ("redactions", "none", false), ("camera", "none", false)] {
         let mut p = Project::new("motion", source.to_string_lossy(), 3.0, 1280, 720, 30.0);
@@ -238,6 +244,7 @@ fn gpu_export_matches_golden_effects() {
                 opacity: 0.8,
                 shape: "rounded".into(),
                 extra: Default::default(),
+                ..Default::default()
             });
         } else if name == "redactions" {
             let redaction = |start: f64, x: f64, y: f64, style: &str, intensity: f64| dogsc_core::Redaction {
@@ -250,10 +257,12 @@ fn gpu_export_matches_golden_effects() {
                 height: 0.25,
                 intensity,
                 style: style.into(),
-                transition: 0.3,
-                extra: Default::default(),
+                transition_style: "smooth".into(),
+                transition_in: 0.3,
+                transition_out: 0.3,
+                ..Default::default()
             };
-            p.redactions = vec![redaction(0.1, 0.05, 0.1, "blur", 0.5), redaction(0.5, 0.4, 0.3, "pixelate", 0.6), redaction(1.2, 0.6, 0.6, "black", 1.0)];
+            p.redactions = vec![redaction(0.1, 0.05, 0.1, "blur", 0.5), redaction(0.5, 0.4, 0.3, "pixelate", 0.6), redaction(1.2, 0.6, 0.6, "black", 1.0), redaction(1.0, 0.2, 0.55, "spotlight", 0.5)];
         } else if name == "subtitles" {
             // A subtitle manifest (as prepare_subtitle_track writes it) with
             // frame-sized pictures; the golden reference drew the same ones.
@@ -282,15 +291,10 @@ fn gpu_export_matches_golden_effects() {
             };
             let zoom = |start: f64, scale: f64, focus: dogsc_core::FocusEffect| dogsc_core::Zoom {
                 id: format!("z{start}"),
-                start,
-                duration: 1.3,
-                scale,
-                x: 0.4,
-                y: 0.45,
                 transition: 0.4,
-                origin: "manual".into(),
+                exit_duration: 0.4,
                 focus_effect: Some(focus),
-                extra: Default::default(),
+                ..dogsc_core::Zoom::new(start, 0.9, scale, 0.4, 0.45)
             };
             p.zooms = vec![zoom(0.1, 1.5, effect("radial", 0.3, 0.0)), zoom(1.6, 1.0, effect("linear", 0.0, 30.0))];
         } else if name == "stickers" {
@@ -316,6 +320,7 @@ fn gpu_export_matches_golden_effects() {
                 perspective: 0.65,
                 focus_effect: None,
                 extra: Default::default(),
+                ..Default::default()
             });
         }
         p.validate().unwrap();
@@ -329,6 +334,9 @@ fn gpu_export_matches_golden_effects() {
         engine.export_project(&p, &options, Arc::new(AtomicBool::new(false)), |m| messages.lock().unwrap().push(m.message)).unwrap();
         let messages = messages.into_inner().unwrap();
         assert!(messages.iter().any(|m| m.contains("(GPU)")) && !messages.iter().any(|m| m.starts_with("GPU export unavailable")), "{name}: the GPU path ran: {messages:?}");
+        if std::env::var("DOGSC_UPDATE_GOLDEN").is_ok_and(|names| names.split(',').any(|n| n.trim() == slug)) {
+            std::fs::copy(&gpu, &golden).unwrap();
+        }
         let scores = ssim(&engine, &golden, &gpu, &dir.join(format!("{slug}.ssim")));
         assert_eq!(scores.len(), 90, "{name}: frame count");
         // The camera starts exactly on frame 9 (0.3 s): the editor's rule shows
@@ -433,9 +441,14 @@ fn many_stickers_and_redactions_draw() {
             rotation: 0.0,
             opacity: 1.0,
             animation: "none".into(),
-            transition: 0.0,
+            enter_duration: 0.0,
+            exit_duration: 0.0,
+            // Plain pictures: no card styling, nothing blurred behind.
+            corner_radius: 0.0,
+            shadow_opacity: 0.0,
+            backdrop_blur: 0.0,
             layer: k as i32,
-            extra: Default::default(),
+            ..Default::default()
         })
         .collect();
     p.redactions = (0..16)
@@ -449,8 +462,7 @@ fn many_stickers_and_redactions_draw() {
             height: 0.05,
             intensity: 1.0,
             style: if k % 2 == 0 { "blur" } else { "pixelate" }.into(),
-            transition: 0.0,
-            extra: Default::default(),
+            ..Default::default()
         })
         .collect();
     p.validate().unwrap();

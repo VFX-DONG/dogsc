@@ -84,6 +84,11 @@ impl crate::MediaEngine {
         }
     }
 }
+/// The native handle (HMONITOR) of display `display:{index}`.
+#[cfg(windows)]
+pub(crate) fn display_handle(index: usize) -> Option<isize> {
+    native::display_handle(index)
+}
 /// Displays with refresh rates, for recording diagnostics.
 #[cfg(windows)]
 pub(crate) fn display_modes() -> Vec<serde_json::Value> {
@@ -431,6 +436,22 @@ mod native {
         }
         out
     }
+    /// The HMONITOR of `display:{index}` (the same enumeration as `monitor`).
+    pub(super) fn display_handle(index: usize) -> Option<isize> {
+        unsafe extern "system" fn collect(h: Handle, _: Handle, _: *mut Rect, data: isize) -> i32 {
+            let out = &mut *(data as *mut Vec<isize>);
+            let mut i = MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, monitor: Rect::default(), work: Rect::default(), flags: 0, device: [0; 32] };
+            if GetMonitorInfoW(h, &mut i) != 0 {
+                out.push(h as isize);
+            }
+            1
+        }
+        let mut out: Vec<isize> = Vec::new();
+        unsafe {
+            EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), collect, &mut out as *mut _ as isize);
+        }
+        out.get(index).copied()
+    }
     pub(super) fn displays() -> Vec<CaptureSource> {
         let mut out = Vec::new();
         unsafe {
@@ -573,7 +594,6 @@ mod tests {
     #[test]
     #[ignore = "Opt-in Windows desktop check creates capture items for existing visible windows; does not record"]
     fn window_capture_items_match_physical_frame_bounds() {
-        use windows_capture::{settings::GraphicsCaptureItemType, window::Window};
         #[link(name = "runtimeobject")]
         unsafe extern "system" {
             fn RoInitialize(kind: u32) -> i32;
@@ -605,34 +625,17 @@ mod tests {
                 .unwrap()
                 .parse::<usize>()
                 .unwrap();
-            let item: std::result::Result<GraphicsCaptureItemType, _> =
-                Window::from_raw_hwnd(handle as *mut std::ffi::c_void).try_into();
-            let Ok(item) = item else {
+            let Ok((width, height)) = dogsc_gpu::capture::target_size(dogsc_gpu::capture::Target::Window(handle as isize)) else {
                 eprintln!(
                     "{} rejected by WGC (protected or disappearing window)",
                     source.id
                 );
                 continue;
             };
-            let GraphicsCaptureItemType::Window((item, _)) = item else {
-                unreachable!()
-            };
-            let size = item.Size().unwrap();
             let current = engine.window_source(&source.id).unwrap();
             let _physical = crate::dpi::PhysicalCoordinates::enter();
-            let raw = Window::from_raw_hwnd(handle as *mut std::ffi::c_void)
-                .rect()
-                .unwrap();
-            eprintln!(
-                "RAW {}x{} DWM {}x{} WGC {}x{}",
-                raw.right - raw.left,
-                raw.bottom - raw.top,
-                current.width,
-                current.height,
-                size.Width,
-                size.Height
-            );
-            let crop = window_capture_crop(handle, size.Width as u32, size.Height as u32).unwrap();
+            eprintln!("DWM {}x{} WGC {width}x{height}", current.width, current.height);
+            let crop = window_capture_crop(handle, width, height).unwrap();
             assert_eq!((crop.2, crop.3), (current.width, current.height));
             assert_eq!(
                 window_bounds(handle),
@@ -645,8 +648,8 @@ mod tests {
                 current.y,
                 current.width,
                 current.height,
-                size.Width,
-                size.Height
+                width,
+                height
             );
             checked += 1;
             if capture_candidate

@@ -53,6 +53,17 @@
       ]
     },
     {
+      "id": "not-allowed",
+      "name": "禁止",
+      "hotspot": [16, 16],
+      "shadow": { "dx": 0, "dy": 0.6, "blur": 1.4, "color": "#00000044" },
+      "shapes": [
+        { "type": "ellipse", "cx": 16, "cy": 16, "rx": 10, "ry": 10, "fill": "#00000000", "stroke": "#FFFFFF", "strokeWidth": 5.6 },
+        { "type": "ellipse", "cx": 16, "cy": 16, "rx": 10, "ry": 10, "fill": "#00000000", "stroke": "#E5383B", "strokeWidth": 3.4 },
+        { "type": "polygon", "points": [[8.399, 10.873], [10.873, 8.399], [23.601, 21.127], [21.127, 23.601]], "fill": "#E5383B", "stroke": "#FFFFFF", "strokeWidth": 0.8 }
+      ]
+    },
+    {
       "id": "touch-dot",
       "name": "触控圆点",
       "hotspot": [16, 16],

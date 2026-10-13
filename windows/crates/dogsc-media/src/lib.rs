@@ -1,5 +1,7 @@
 //! Windows media services. Commands are invoked without a shell.
 mod capture;
+pub mod chrome;
+pub mod background;
 pub mod cursor;
 #[cfg(windows)]
 mod dpi;
@@ -164,7 +166,7 @@ impl MediaEngine {
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false);
-        Capabilities{ffmpeg,ffprobe,screen_recording:cfg!(windows)&&ffmpeg,system_audio:cfg!(windows)&&ffmpeg,microphone:cfg!(windows)&&ffmpeg,camera:cfg!(windows)&&ffmpeg,backend:"Windows Graphics Capture + shared native MJPEG preview + hardware-preferred FFmpeg + WASAPI".into(),limitations:vec!["WGC GPU capture uses CPU readback for shared preview/encoder delivery; this is not a GPU zero-copy pipeline. HDR is not preserved.".into(),"Camera/microphone require DirectShow devices; source and device changes require pause, and recording FPS/output geometry remain fixed.".into(),"System audio captures the current default playback endpoint per segment. Minimized/protected/closed sources may not produce frames.".into()]}
+        Capabilities{ffmpeg,ffprobe,screen_recording:cfg!(windows)&&ffmpeg,system_audio:cfg!(windows)&&ffmpeg,microphone:cfg!(windows)&&ffmpeg,camera:cfg!(windows)&&ffmpeg,backend:"Windows Graphics Capture to NVENC in video memory (GPU zero copy) + native MJPEG preview + WASAPI".into(),limitations:vec!["Recording needs an NVIDIA GPU (NVENC); only the live preview reads back a small copy. HDR is not preserved.".into(),"Camera/microphone require DirectShow devices; source and device changes require pause, and recording FPS/output geometry remain fixed.".into(),"System audio captures the current default playback endpoint per segment. Minimized/protected/closed sources may not produce frames.".into()]}
     }
     pub fn list_sources(&self) -> Result<Vec<CaptureSource>> {
         sources::list_sources()
