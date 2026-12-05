@@ -233,6 +233,7 @@ export interface ZoomClip {
   scale: number;
   focus: [number, number];
   automatic: boolean;
+  centered: boolean;
   easing: Easing;
   curve: BezierCurve;
   enter: number;
@@ -261,6 +262,7 @@ export function resolveZooms(zooms: readonly Zoom[], outputDuration: number): Zo
       scale: Math.max(z.scale, 1),
       focus: [z.x, z.y],
       automatic: z.origin === "automatic",
+      centered: z.framing === "screen",
       easing: z.easing ?? "cubic",
       curve: z.customCurve ?? CURVES.cubic,
       enter: clamp(z.transition, 0, 5),
@@ -287,6 +289,8 @@ export function resolveZooms(zooms: readonly Zoom[], outputDuration: number): Zo
 }
 
 export interface ViewportTransition {
+  fromCentered?: boolean;
+  toCentered?: boolean;
   fromScale: number;
   fromFocus: [number, number];
   toScale: number;
@@ -294,6 +298,7 @@ export interface ViewportTransition {
   progress: number;
 }
 export interface ZoomSample {
+  centered?: boolean;
   scale: number;
   focus: [number, number];
   framingProgress: number;
@@ -328,7 +333,7 @@ export function sampleZoom(
   const target = zoomTargetFocus(clip, automaticFocus);
   const previous = index > 0 ? clips[index - 1] : null;
   const inherited = previous && Math.abs(previous.end - clip.start) <= ADJACENCY
-    ? { scale: previous.scale, focus: zoomTargetFocus(previous, inheritedAutomaticFocus) }
+    ? { scale: previous.scale, focus: zoomTargetFocus(previous, inheritedAutomaticFocus), centered: previous.centered }
     : null;
   const wantedEnter = inherited && clip.enter <= 0.001 ? motion.defaultZoomTransitionDuration : clip.enter;
   const enterDuration = Math.min(wantedEnter, clipDuration(clip));
@@ -345,15 +350,16 @@ export function sampleZoom(
   if (inherited && time <= clip.end) {
     const scale = mix(inherited.scale, clip.scale, progress);
     return {
+      centered: clip.centered,
       scale,
       focus: [mix(inherited.focus[0], target[0], progress), mix(inherited.focus[1], target[1], progress)],
       framingProgress: 1,
       targetScale: scale,
-      manualTransition: clip.automatic ? null : { fromScale: inherited.scale, fromFocus: inherited.focus, toScale: clip.scale, toFocus: clip.focus, progress },
+      manualTransition: clip.automatic && !clip.centered && !inherited.centered ? null : { fromCentered: inherited.centered, toCentered: clip.centered, fromScale: inherited.scale, fromFocus: inherited.focus, toScale: clip.scale, toFocus: clip.focus, progress },
       progress,
     };
   }
-  return { scale: mix(1, clip.scale, progress), focus: target, framingProgress: progress, targetScale: clip.scale, manualTransition: null, progress };
+  return { centered: clip.centered, scale: mix(1, clip.scale, progress), focus: target, framingProgress: progress, targetScale: clip.scale, manualTransition: null, progress };
 }
 
 export interface ZoomViewport {
@@ -373,9 +379,9 @@ export function makeViewport(
 ): ZoomViewport {
   const t = sample.manualTransition;
   if (t) {
-    const framed = (scale: number, focus: [number, number]) =>
-      makeViewport({ ...noZoom(), scale, focus, framingProgress: 1 }, crop, covering);
-    const from = framed(t.fromScale, t.fromFocus), to = framed(t.toScale, t.toFocus), p = clamp(t.progress, 0, 1);
+    const framed = (scale: number, focus: [number, number], centered?: boolean) =>
+      makeViewport({ ...noZoom(), scale, focus, centered, framingProgress: 1 }, crop, covering);
+    const from = framed(t.fromScale, t.fromFocus, t.fromCentered), to = framed(t.toScale, t.toFocus, t.toCentered), p = clamp(t.progress, 0, 1);
     return {
       scale: mix(from.scale, to.scale, p),
       translation: [mix(from.translation[0], to.translation[0], p), mix(from.translation[1], to.translation[1], p)],
@@ -384,12 +390,12 @@ export function makeViewport(
   const scale = clamp(sample.scale, 1, 6);
   const [cx, cy, cw, ch] = crop;
   const local: [number, number] = [clamp((sample.focus[0] - cx) / cw, 0, 1), clamp((sample.focus[1] - cy) / ch, 0, 1)];
-  const destination = [clamp(local[0], FRAMING_INSET, 1 - FRAMING_INSET), clamp(local[1], FRAMING_INSET, 1 - FRAMING_INSET)];
+  const destination = sample.centered ? [0.5, 0.5] : [clamp(local[0], FRAMING_INSET, 1 - FRAMING_INSET), clamp(local[1], FRAMING_INSET, 1 - FRAMING_INSET)];
   const progress = clamp(sample.framingProgress, 0, 1);
   const desired = [mix(local[0], destination[0], progress), mix(local[1], destination[1], progress)];
   const scaled = [0.5 + scale * (local[0] - 0.5), 0.5 + scale * (local[1] - 0.5)];
   const translation: [number, number] = [desired[0] - scaled[0], desired[1] - scaled[1]];
-  if (covering) {
+  if (covering && !sample.centered) {
     const [vx, vy, vw, vh] = covering;
     translation[0] = Math.min(Math.max(translation[0], vx + vw - 0.5 - scale / 2), vx - 0.5 + scale / 2);
     translation[1] = Math.min(Math.max(translation[1], vy + vh - 0.5 - scale / 2), vy - 0.5 + scale / 2);

@@ -44,7 +44,6 @@ fn effect_ranges(p: &Project) -> Vec<Vec<(f64, f64)>> {
             .iter()
             .map(|e| (e.start, e.duration))
             .collect(),
-        p.stickers.iter().map(|e| (e.start, e.duration)).collect(),
         p.redactions.iter().map(|e| (e.start, e.duration)).collect(),
     ]
 }
@@ -123,6 +122,7 @@ fn extending_middle_clip_does_not_copy_any_neighbor_effect_track() {
     p.trim_segment(&p.segments[1].id.clone(), 2.0, 8.0).unwrap();
     close(p.output_duration(), 7.0);
     assert_ranges(&p, &[(0.5, 1.0), (3.1, 0.7), (5.2, 1.0)]);
+    assert_eq!(p.stickers.iter().map(|s| (s.start, s.duration)).collect::<Vec<_>>(), vec![(0.5, 1.0), (2.1, 0.7), (3.2, 1.0)]);
 }
 
 #[test]

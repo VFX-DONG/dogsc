@@ -13,7 +13,7 @@ fn main() -> Result<(), String> {
             let display = args.get(2).cloned().unwrap_or_else(|| "display:0".into());
             media.start_monitor(MonitorOptions { source_id: display.clone(), source_kind: "display".into(), region: None, fps: 60, screens: vec![] })?;
             let output = std::env::temp_dir().join(format!("dogsc-crash-check-{}.mp4", std::process::id()));
-            media.start_recording(RecordingOptions { source_id: display, source_kind: "display".into(), output_path: output.to_string_lossy().into_owned(), fps: 60, system_audio: true, microphone: None, camera: None, region: None, screens: vec![] })?;
+            media.start_recording(RecordingOptions { window_corner_radius: None, source_id: display, source_kind: "display".into(), output_path: output.to_string_lossy().into_owned(), fps: 60, system_audio: true, microphone: None, camera: None, region: None, screens: vec![] })?;
             println!("PID {}", std::process::id());
             std::thread::sleep(Duration::from_secs(3));
             std::process::abort();

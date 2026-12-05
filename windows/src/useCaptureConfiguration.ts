@@ -13,6 +13,7 @@ export interface CaptureSettings {
   region?: { x: number; y: number; width: number; height: number };
   /** Extra displays recorded together with `sourceId` (screen group). */
   screens?: string[];
+  windowCornerRadius?: number | null;
 }
 export const emptyCapture: CaptureSettings = {
   sourceId: "", sourceKind: "display", fps: 30, systemAudio: true,

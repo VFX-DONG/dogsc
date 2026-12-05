@@ -83,6 +83,10 @@ impl SourceAsset {
         extra.remove("packageRoot");
         extra.remove("workspaceProjectPath");
         extra.remove("workspaceMain");
+        extra.remove("timelineLibrary");
+        // This has a typed SourceAsset field; keeping the flattened copy
+        // would write duplicate JSON keys and prevent package reload.
+        extra.remove("hasAudio");
         if let Some(legacy) = &project.legacy_document {
             extra.insert("legacyDocument".into(), legacy.clone());
         }
@@ -227,7 +231,7 @@ impl Project {
         next.promote_sources();
         let mut take = recording.clone();
         take.promote_sources();
-        let offset = next.output_duration();
+        let offset = next.video_duration();
         let mut source_map = std::collections::HashMap::new();
         let had_camera = next
             .sources
@@ -260,8 +264,17 @@ impl Project {
         if !next.sources.is_empty() {
             next.extra.remove("libraryEmpty");
         }
+        let segment_map: std::collections::HashMap<_,_> = take.segments.iter().map(|s| (s.id.clone(),new_id())).collect();
         for mut segment in take.segments {
-            segment.id = new_id();
+            if let Some(start) = segment.extra.get("start").and_then(Value::as_f64) {
+                segment.extra.insert("start".into(), (offset + start).into());
+            }
+            segment.id = segment_map[&segment.id].clone();
+            if let Some(transition) = segment.extra.get_mut("transition") {
+                if let Some(next) = transition.get("nextId").and_then(Value::as_str).and_then(|id| segment_map.get(id)) {
+                    transition["nextId"] = next.clone().into();
+                } else { segment.extra.remove("transition"); }
+            }
             segment.source_id = segment
                 .source_id
                 .and_then(|id| source_map.get(&id).cloned());

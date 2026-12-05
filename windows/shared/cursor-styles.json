@@ -18,7 +18,7 @@
       "hotspot": [4, 3],
       "shadow": { "dx": 0, "dy": 0.9, "blur": 1.8, "color": "#00000066" },
       "shapes": [
-        { "type": "polygon", "points": [[4, 3], [4, 26], [9.6, 20.6], [13.4, 29.2], [17.4, 27.4], [13.7, 19], [21.4, 19]], "fill": "#111214", "stroke": "#FFFFFF", "strokeWidth": 1.8 }
+        { "type": "polygon", "points": [[4, 3], [5.5, 25], [21, 18]], "fill": "#17191D", "stroke": "#FFFFFF", "strokeWidth": 1.5 }
       ]
     },
     {
@@ -70,6 +70,24 @@
       "shadow": { "dx": 0, "dy": 0.9, "blur": 3.2, "color": "#00000061" },
       "shapes": [
         { "type": "ellipse", "cx": 16, "cy": 16, "rx": 12.3, "ry": 12.3, "fill": "#B8B8B8E0", "stroke": "#FFFFFFB8", "strokeWidth": 1.4 }
+      ]
+    },
+    {
+      "id": "touch-glass",
+      "name": "玻璃触控",
+      "hotspot": [16, 16],
+      "shadow": { "dx": 0, "dy": 1.5, "blur": 3.2, "color": "#17243828" },
+      "shapes": [
+        { "type": "ellipse", "cx": 16, "cy": 16, "rx": 12.3, "ry": 12.3, "fill": "#DAE6F252", "stroke": "#273C5552", "strokeWidth": 0.7,
+          "fillGradient": { "cx": 10, "cy": 7, "radius": 25, "stops": [
+            { "offset": 0, "color": "#FFFFFFB8" }, { "offset": 0.38, "color": "#E6F2FF60" },
+            { "offset": 0.7, "color": "#C4D8EF30" }, { "offset": 1, "color": "#6C8AAE70" }
+          ] } },
+        { "type": "ellipse", "cx": 16, "cy": 16, "rx": 11.7, "ry": 11.7, "fill": "#00000000", "stroke": "#FFFFFFBA", "strokeWidth": 0.8 },
+        { "type": "ellipse", "cx": 12.5, "cy": 9, "rx": 6, "ry": 3.6, "fill": "#FFFFFF00", "stroke": "#00000000", "strokeWidth": 0,
+          "fillGradient": { "cx": 11.5, "cy": 8.2, "radius": 6, "stops": [
+            { "offset": 0, "color": "#FFFFFF70" }, { "offset": 1, "color": "#FFFFFF00" }
+          ] } }
       ]
     },
     {

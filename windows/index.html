@@ -1,1 +1,20 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><meta name="color-scheme" content="light dark"/><title>DogSC · 录屏与剪辑</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>
+<!doctype html>
+<html lang="zh-CN" data-theme="dark"><head>
+  <meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+  <meta name="color-scheme" content="dark"/><title>DogSC · 录屏与剪辑</title>
+  <style>
+    html,body { margin:0; background:var(--canvas,#191a1f); color:var(--text,#e3e3e3); }
+    .startup-cover { position:fixed; inset:0; z-index:10000; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; background:radial-gradient(ellipse at 50% 40%,#292d38,#191a1f 68%); color:#e3e3e3; font:14px system-ui,sans-serif; }
+    .startup-cover img { width:76px; height:76px; border-radius:18px; }
+    .startup-cover strong { font-size:28px; font-weight:600; letter-spacing:2px; }
+    .startup-cover p { margin:0; color:#a6adbb; font-size:12px; }
+    .startup-cover button { padding:8px 20px; border:1px solid #50586b; border-radius:5px; background:#333b4b; color:inherit; cursor:pointer; }
+    .startup-progress { width:120px; height:2px; overflow:hidden; background:#393f4d; }
+    .startup-progress::after { content:""; display:block; width:40%; height:100%; background:#90acd9; animation:startup-slide 1.5s ease-in-out infinite alternate; }
+    @keyframes startup-slide { to { transform:translateX(150%); } }
+    @media(prefers-reduced-motion:reduce) { .startup-progress::after { animation:none; width:100%; } }
+  </style>
+</head><body>
+  <div id="root"><div class="startup-cover" role="status"><header style="position:absolute;inset:0 0 auto;height:54px;display:flex;align-items:center;padding-left:18px;border-bottom:1px solid #3b424e"><strong style="font-size:14px;letter-spacing:0">DogSC · 项目管理</strong></header><p>正在加载项目列表…</p></div></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body></html>

@@ -482,12 +482,29 @@ pub struct Source {
     /// How to read the pictures: BT.709 (else BT.601), full range (else limited).
     pub bt709: bool,
     pub full_range: bool,
+    pub rgba: Option<ID3D11ShaderResourceView>,
+    pub clip: [f32; 4],
+    pub corner_radius: f32,
+    pub rotation: f32,
 }
 
 impl Source {
+    /// A child compositor's premultiplied texture; no readback or movie encoding.
+    pub fn from_render_texture(gpu: &Gpu, image: &ID3D11Texture2D, width: u32, height: u32) -> Result<Self> {
+        let mut source = Self::new(gpu, width, height)?;
+        source.rgba = Some(view(gpu, image, DXGI_FORMAT_R8G8B8A8_UNORM)?);
+        Ok(source)
+    }
+    pub fn from_rgba(gpu: &Gpu, width:u32, height:u32, pixels:&[u8]) -> Result<Self> {
+        let mut source=Self::new(gpu,width,height)?;
+        let image=texture(gpu,width,height,DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_SHADER_RESOURCE,Some((&premultiply(pixels),width*4)))?;
+        source.rgba=Some(view(gpu,&image,DXGI_FORMAT_R8G8B8A8_UNORM)?);
+        Ok(source)
+    }
+
     pub fn new(gpu: &Gpu, width: u32, height: u32) -> Result<Self> {
         let texture = texture(gpu, width, height, DXGI_FORMAT_NV12, D3D11_BIND_SHADER_RESOURCE, None)?;
-        Ok(Self { luma: view(gpu, &texture, DXGI_FORMAT_R8_UNORM)?, chroma: view(gpu, &texture, DXGI_FORMAT_R8G8_UNORM)?, texture, width, height, bt709: true, full_range: false })
+        Ok(Self { luma: view(gpu, &texture, DXGI_FORMAT_R8_UNORM)?, chroma: view(gpu, &texture, DXGI_FORMAT_R8G8_UNORM)?, texture, width, height, bt709: true, full_range: false, rgba: None, clip: [0.0,0.0,1.0,1.0], rotation: 0.0, corner_radius: 0.0 })
     }
 
     /// Take the decoded frame (a GPU copy).
@@ -511,10 +528,14 @@ struct Constants {
     shadow: [f32; 4],
     misc: [f32; 4],
     cursor_rect: [f32; 4],
+    cursor_frost: [f32; 4],
+    cursor_tint: [f32; 4],
     layers: [[f32; 4]; MAX_LAYERS],
     layer_texels: [[f32; 4]; MAX_LAYERS],
     /// Per layer: BT.709 matrix, full range.
     layer_colors: [[f32; 4]; MAX_LAYERS],
+    layer_clip: [[f32; 4]; MAX_LAYERS],
+    layer_shape: [[f32; 4]; MAX_LAYERS],
     blur: [f32; 4],
     /// Output pixel → pixel before the screen motion (rows of a homography).
     warp: [[f32; 4]; 3],
@@ -543,6 +564,7 @@ struct Constants {
     sprite_border: [[f32; 4]; SPRITES_PER_PASS],
     /// Screen hidden, camera hidden, blurred canvas ready, blurred camera ready.
     backdrop: [f32; 4],
+    backdrop_tone: [f32; 4],
     camera_content: [f32; 4],
     /// Border width, shadow opacity, sigma, offset y.
     camera_style: [f32; 4],
@@ -560,6 +582,7 @@ struct Constants {
 /// What is under the screen (macOS canvas backgrounds).
 #[derive(Clone, Copy)]
 pub enum Background<'a> {
+    Transparent { checkerboard: bool },
     /// The picture set with `Renderer::set_background`.
     Picture,
     /// The tile set with `set_pattern_tile`, `tile` output pixels large,
@@ -621,6 +644,7 @@ pub struct Backdrop {
     pub camera_hidden: f32,
     pub screen_blur: f32,
     pub camera_blur: f32,
+    pub dimming: f32,
 }
 
 /// A styled sticker card: the picture in a rounded rectangle with a border
@@ -729,6 +753,8 @@ pub struct Frame<'a> {
     /// Cursor sprite rectangle in output pixels before the screen motion,
     /// over the screen and its chrome (sprite set with `set_cursor`).
     pub cursor: Option<[f32; 4]>,
+    pub cursor_frost: [f32; 4],
+    pub cursor_tint: [f32; 4],
     /// Draw the frame chrome set with `set_chrome` under the screen content,
     /// across the framed card.
     pub chrome: bool,
@@ -749,6 +775,16 @@ pub struct Frame<'a> {
     /// Over the canvas, under the sprites.
     pub camera: Option<(&'a Source, Camera)>,
     pub backdrop: Backdrop,
+}
+impl<'a> Frame<'a> {
+    /// An undecorated video plane, used before parent effects and overlays.
+    pub fn video_plane(layers: Vec<(&'a Source, [f32; 4])>, plane: (u32,u32), output: (u32,u32)) -> Self {
+        Self { layers, screen:[0.0,0.0,output.0 as f32,output.1 as f32],
+            crop:[0.0,0.0,plane.0 as f32,plane.1 as f32], window:[0.0,0.0,plane.0 as f32,plane.1 as f32],
+            radius:0.0,border_width:0.0,border_color:[0.0;4],shadow:None,cursor:None,cursor_frost:[0.0;4],cursor_tint:[0.0;4],
+            chrome:false,insets:[0.0;4],outer_radius:0.0,background:Background::Transparent{checkerboard:false},
+            motion:None,sprites:Vec::new(),focus:None,redactions:Vec::new(),camera:None,backdrop:Backdrop::default() }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -793,7 +829,8 @@ fn motion_warp(rect: [f32; 4], corners: [[f64; 2]; 4]) -> Option<[[f64; 3]; 3]> 
 const SHADER: &str = include_str!("composite.hlsl");
 
 /// Every shader of `SHADER`: entry point and profile.
-const SHADERS: [(&str, &str); 14] = [
+const SHADERS: [(&str, &str); 15] = [
+    ("ps_transition", "ps_5_0"),
     ("vs_main", "vs_5_0"),
     ("ps_mask", "ps_5_0"),
     ("ps_blur", "ps_5_0"),
@@ -901,6 +938,7 @@ pub enum Output<'a> {
 
 /// Renders frames into encoder textures or onto the screen.
 pub struct Renderer {
+    transition: ID3D11PixelShader,
     width: u32,
     height: u32,
     vertex: ID3D11VertexShader,
@@ -1067,6 +1105,7 @@ impl Renderer {
             redaction_planes: Default::default(),
             region: pixel("ps_region")?,
             scale: pixel("ps_scale")?,
+            transition: pixel("ps_transition")?,
             sprite_pass: pixel("ps_sprites")?,
             over: {
                 let mut desc = D3D11_BLEND_DESC::default();
@@ -1153,6 +1192,8 @@ impl Renderer {
         self.targets.retain(|(key, _), _| *key != raw);
         self.blit_sources.remove(&raw);
     }
+    /// A mixed video plane changes its alpha silhouette without changing layout.
+    pub fn invalidate_shadow(&mut self) { self.shadow_for = None; }
 
     /// Draw the finished frame `from` (an R8G8B8A8 render target) into `to`
     /// (R8G8B8A8, any size), scaled to fit at its own shape, black around it.
@@ -1197,6 +1238,27 @@ impl Renderer {
             context.PSSetShaderResources(slot::SCALE, Some(&[None]));
             context.OMSetRenderTargets(None, None);
         }
+        Ok(())
+    }
+
+    /// Mix two premultiplied video planes entirely on the GPU. Both preview
+    /// and all export formats feed the result into the ordinary compositor.
+    pub fn transition(&mut self, gpu: &Gpu, a: &Source, b: &Source, to: &ID3D11Texture2D, progress: f32, kind: f32, direction: [f32;2]) -> Result<()> {
+        let key = (to.as_raw() as usize,u32::MAX);
+        if !self.targets.contains_key(&key) {
+            let rgba=target(gpu,to,DXGI_FORMAT_R8G8B8A8_UNORM,0)?;
+            self.targets.insert(key,(rgba.clone(),rgba));
+        }
+        let constants=Constants{region:[progress,kind,direction[0],direction[1]],..Default::default()};
+        self.upload_constants(gpu,&constants)?;
+        unsafe {
+            gpu.context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            gpu.context.IASetInputLayout(None);gpu.context.VSSetShader(&self.vertex,None);
+            gpu.context.PSSetConstantBuffers(0,Some(&[Some(self.constants.clone())]));
+            gpu.context.PSSetSamplers(0,Some(&[Some(self.sampler.clone()),Some(self.border_sampler.clone())]));
+        }
+        self.pass(gpu,&self.transition,&self.targets[&key].0,(self.width,self.height),
+            &[(slot::SCALE,a.rgba.clone()),(slot::COMPOSED,b.rgba.clone())]);
         Ok(())
     }
 
@@ -1332,12 +1394,14 @@ impl Renderer {
             border_color: frame.border_color,
             misc: [frame.radius, frame.border_width, frame.layers.len() as f32, frame.cursor.is_some() as u8 as f32],
             cursor_rect: frame.cursor.unwrap_or_default(),
+            cursor_frost: frame.cursor_frost, cursor_tint: frame.cursor_tint,
             extra: [1.0, (frame.chrome && self.chrome.is_some()) as u8 as f32, 0.0, 0.0],
             frame_insets: frame.insets,
             frame_shape: [frame.outer_radius, 0.0, 0.0, 0.0],
             ..Default::default()
         };
         match frame.background {
+            Background::Transparent { checkerboard } => c.background_kind[0] = if checkerboard { 4.0 } else { 3.0 },
             Background::Pattern { color, tile, offset } if self.pattern.is_some() => {
                 c.background_kind = [1.0, tile.max(1.0), offset[0], offset[1]];
                 c.background_extra = [color[0], color[1], color[2], 0.0];
@@ -1364,7 +1428,9 @@ impl Renderer {
         for (i, (source, rect)) in frame.layers.iter().enumerate() {
             c.layers[i] = *rect;
             c.layer_texels[i] = [source.width as f32, source.height as f32, 1.0 / source.width as f32, 1.0 / source.height as f32];
-            c.layer_colors[i] = [source.bt709 as u8 as f32, source.full_range as u8 as f32, 0.0, 0.0];
+            c.layer_colors[i] = [source.bt709 as u8 as f32, source.full_range as u8 as f32, source.rgba.is_some() as u8 as f32, source.rotation];
+            c.layer_clip[i] = source.clip;
+            c.layer_shape[i] = [source.corner_radius,0.0,0.0,0.0];
         }
         for (i, r) in frame.redactions.iter().enumerate() {
             c.redactions[i] = r.rect;
@@ -1372,10 +1438,11 @@ impl Renderer {
                 RedactionStyle::Black => [1.0, r.opacity, 0.0, r.radius],
                 RedactionStyle::Pixelate { columns, rows } => [2.0, r.opacity, columns.max(1) as f32, rows.max(1) as f32],
                 RedactionStyle::Blur(_) => [3.0, r.opacity, 0.0, r.radius],
-                RedactionStyle::Spotlight { dimming } => [4.0, dimming * r.opacity, 0.0, r.radius],
+                RedactionStyle::Spotlight { dimming } => [4.0, dimming * r.opacity, r.opacity, r.radius],
             };
         }
         c.region[3] = frame.redactions.len() as f32;
+        c.backdrop_tone[0] = frame.backdrop.dimming.clamp(0.0, 1.0);
         c.backdrop = [frame.backdrop.screen_hidden.clamp(0.0, 1.0), frame.backdrop.camera_hidden.clamp(0.0, 1.0), 0.0, 0.0];
         if let Some((source, camera)) = &frame.camera {
             c.camera_rect = camera.rect;
@@ -1412,6 +1479,7 @@ impl Renderer {
         }
         let mut layer_views: Vec<(u32, Option<ID3D11ShaderResourceView>)> = Vec::new();
         for (i, (source, _)) in frame.layers.iter().enumerate() {
+            layer_views.push((72 + i as u32, source.rgba.clone()));
             layer_views.push((slot::LUMA + i as u32, Some(source.luma.clone())));
             layer_views.push((slot::CHROMA + i as u32, Some(source.chroma.clone())));
         }
@@ -1435,6 +1503,7 @@ impl Renderer {
             (shape.camera_rect, shape.camera_params, shape.camera_texels, shape.camera_colors) = Default::default();
             (shape.camera_content, shape.camera_style) = Default::default();
             shape.backdrop = [0.0; 4];
+            shape.backdrop_tone = [0.0; 4];
             if self.shadow_for != Some(shape) {
                 self.upload_constants(gpu, &shape)?;
                 let half = (self.shadow_mask.width, self.shadow_mask.height);

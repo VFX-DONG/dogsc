@@ -7,17 +7,19 @@ export function libraryInsertion(segments: readonly Segment[], time: number) {
   if (!Number.isFinite(time)) throw Error(t("无效的插入位置"));
   let clock = 0;
   for (const segment of segments) {
+    if (time >= clock && time < (segment.start ?? 0)) return { beforeSegmentId: segment.id, time };
+    clock = Math.max(clock, segment.start ?? 0);
     const duration = segment.sourceDuration / segment.playbackRate;
     if (!Number.isFinite(duration) || duration <= 0) throw Error(t("片段时长无效"));
     if (time < clock + duration / 2) return { beforeSegmentId: segment.id, time: clock };
     clock += duration;
   }
-  return { beforeSegmentId: undefined, time: clock };
+  return { beforeSegmentId: undefined, time: !segments.length || time === Number.MAX_VALUE ? clock : Math.max(clock,time) };
 }
 
 export default function useLibraryDrop(
   segments: readonly Segment[], pps: number, viewport: RefObject<HTMLDivElement | null>, busy: boolean,
-  insert: (id: string, beforeSegmentId?: string) => Promise<void>, onError: (error: unknown) => void,
+  insert: (id: string, beforeSegmentId?: string, at?: number) => Promise<void>, onError: (error: unknown) => void,
   previewRef?: RefObject<HTMLElement | null>,
   onFolderDrop?: (id: string, folderId: string | null) => void,
 ) {
@@ -73,7 +75,7 @@ export default function useLibraryDrop(
   }
   function submit(id: string, target: ReturnType<typeof libraryInsertion> | null) {
     if (!id || id.length >= 256 || !target || current.current.busy) return;
-    try { void current.current.insert(id, target.beforeSegmentId).catch(current.current.onError); }
+    try { void current.current.insert(id, target.beforeSegmentId, target.time).catch(current.current.onError); }
     catch (error) { current.current.onError(error); }
   }
   function tick() {

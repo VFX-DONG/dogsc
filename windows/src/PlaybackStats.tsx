@@ -1,11 +1,22 @@
 // Playback diagnostics overlay (Ctrl+Shift+D): the GPU preview renderer's
 // timings over its last second, and whether it keeps up with the project.
 import { t } from "./i18n";
+import { useRef } from "react";
 import type { GpuPreviewStats } from "./useGpuPreview";
 
 /** Frames drawn per second in a stats sample. */
 export function statsFps(stats: GpuPreviewStats) {
   return stats.seconds > 0 ? stats.frames / stats.seconds : 0;
+}
+
+/** Mounted only during playback; ignore the sample left over from before play. */
+export function LowFrameRateBadge({ stats, expectedFps }: { stats: GpuPreviewStats | null; expectedFps: number }) {
+  const beforePlayback = useRef(stats);
+  if (!stats || stats === beforePlayback.current || stats.playing === false || stats.seconds < 0.5) return null;
+  const fps = statsFps(stats);
+  // Half-frame tolerance avoids flickering from the one-second sample boundary.
+  if (!Number.isFinite(fps) || fps >= expectedFps - 0.5) return null;
+  return <div className="preview-fps-badge" title={t("预览帧率")} role="status">{fps.toFixed(1)} / {expectedFps} fps</div>;
 }
 
 /** Plain-language verdict for a sample. */

@@ -1,4 +1,4 @@
-import type { Project } from "./model";
+import { isContentTrack, type Project } from "./model";
 import type { EffectKind, TrackEffect } from "./TimelineEffectTracks";
 import { t } from "./i18n";
 
@@ -62,7 +62,8 @@ export function moveSelectedEffects(
   if (items.some(item => !Number.isFinite(item.start) || !Number.isFinite(item.duration) || item.duration <= 0))
     throw Error(t("效果时间范围无效"));
   const min = Math.min(...items.map(item => item.start));
-  const max = Math.max(...items.map(item => item.start + item.duration));
+  const bounded = selectedItems(project, selection.filter(item => !isContentTrack(item.kind)));
+  const max = Math.max(-Infinity, ...bounded.map(item => item.start + item.duration));
   const lower = -min, upper = totalDuration - max;
   if (lower > upper) throw Error(t("选中效果的整体范围超出时间轴，无法整组移动"));
   const applied = Math.max(lower, Math.min(upper, delta));

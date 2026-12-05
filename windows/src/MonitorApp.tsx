@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
-import type { Project } from "./model";
-import { resolveCanvasRatio } from "./canvasRatio";
+import { getCurrentWindow, PhysicalSize } from "@tauri-apps/api/window";
+import type { MonitorSnapshot } from "./monitorSnapshot";
+import { createMonitorSizer } from "./monitorSizing";
 import { t } from "./i18n";
 import "./monitor.css";
 
@@ -16,49 +16,65 @@ const CLICK_SLOP = 4;
  * picture's ratio.
  */
 export default function MonitorApp() {
-  const [project, setProject] = useState<Project | null>(null);
+  const [project, setProject] = useState<MonitorSnapshot | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [hint, setHint] = useState(true);
   const press = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
-  const ratio = project ? resolveCanvasRatio(project.canvas, project.width, project.height) : 16 / 9;
+  const ratio = project?.ratio || 16 / 9;
   const ratioRef = useRef(ratio);
   ratioRef.current = ratio;
   // The editor's GPU preview draws this window's picture: the very frame the
   // viewer shows.
   const [gpu, setGpu] = useState(false);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
-    const physical = () => ({ width: Math.round(window.innerWidth * devicePixelRatio), height: Math.round(window.innerHeight * devicePixelRatio) });
-    let attached = false;
-    invoke("gpu_preview_monitor", physical()).then(() => { attached = true; setGpu(true); }).catch(() => setGpu(false));
-    const resized = () => { if (attached) void invoke("gpu_preview_monitor_size", physical()).catch(() => {}); };
-    window.addEventListener("resize", resized);
-    return () => window.removeEventListener("resize", resized);
-  }, []);
-  useEffect(() => { document.documentElement.classList.toggle("gpu-monitor", gpu); }, [gpu]);
+    let alive = true;
+    setGpu(false); setError("");
+    const failed = (error: unknown) => { if (alive) { setGpu(false); setError(String(error)); } };
+    const connect = () => { if (alive) void invoke("gpu_preview_monitor").catch(failed); };
+    // Register first: an already paused frame can be presented immediately.
+    const subscriptions = [
+      listen("gpu-monitor-ready", () => { if (alive) { setGpu(true); setError(""); } }),
+      listen<string>("gpu-monitor-error", event => failed(event.payload)),
+      listen<string>("gpu-preview-error", event => failed(event.payload)),
+      listen("gpu-preview-ready", connect),
+    ];
+    void Promise.all(subscriptions).then(connect).catch(failed);
+    return () => { alive = false; subscriptions.forEach(p => void p.then(stop => stop()).catch(() => {})); };
+  }, [retry]);
+  // Empty/closed projects have no native surface; keep their waiting view black.
+  const hasPicture = gpu && (project?.duration || 0) > 0;
+  useEffect(() => {
+    document.documentElement.classList.toggle("gpu-monitor", hasPicture);
+    return () => document.documentElement.classList.remove("gpu-monitor");
+  }, [hasPicture]);
   useEffect(() => {
     document.documentElement.classList.add("monitor-view");
     const subscriptions = [
-      listen<Project | null>("monitor-project", event => setProject(event.payload)),
+      listen<MonitorSnapshot | null>("monitor-project", event => setProject(event.payload)),
     ];
     void Promise.all(subscriptions).then(() => emitTo("main", "monitor-ready", {}));
     const timer = setTimeout(() => setHint(false), 3500);
     const closing = getCurrentWindow().onCloseRequested(() => { void emitTo("main", "monitor-closed", {}); });
-    return () => { clearTimeout(timer); subscriptions.forEach(p => void p.then(stop => stop())); void closing.then(stop => stop()); };
+    return () => { document.documentElement.classList.remove("monitor-view"); clearTimeout(timer); subscriptions.forEach(p => void p.then(stop => stop()).catch(() => {})); void closing.then(stop => stop()).catch(() => {}); };
   }, []);
   // Window size follows the picture ratio (never letterboxed) unless fullscreen.
   useEffect(() => {
     const win = getCurrentWindow();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const settle = async () => {
-      const full = await win.isFullscreen();
-      setFullscreen(full);
-      if (full) return;
-      const w = window.innerWidth, h = window.innerHeight, wanted = Math.round(w / ratioRef.current);
-      if (Math.abs(wanted - h) > 2) await win.setSize(new LogicalSize(w, wanted));
-    };
-    const unlisten = win.onResized(() => { if (timer) clearTimeout(timer); timer = setTimeout(() => void settle(), 120); });
-    void settle();
-    return () => { if (timer) clearTimeout(timer); void unlisten.then(stop => stop()); };
+    const sizer = createMonitorSizer({
+      read: async () => {
+        const [size, scale, fullscreen] = await Promise.all([win.innerSize(), win.scaleFactor(), win.isFullscreen()]);
+        return { width: size.width, height: size.height, scale, fullscreen };
+      },
+      resize: (width, height) => win.setSize(new PhysicalSize(width, height)),
+      ratio: () => ratioRef.current,
+      fullscreen: setFullscreen,
+      error: error => console.warn("Monitor size:", error),
+    });
+    const subscriptions = [win.onResized(sizer.request), win.onMoved(sizer.request)];
+    void Promise.all(subscriptions).then(sizer.request).catch(error => console.warn("Monitor size:", error));
+    return () => { sizer.dispose(); subscriptions.forEach(p => void p.then(stop => stop()).catch(() => {})); };
   }, [ratio]);
   const closeMonitor = async () => {
     await emitTo("main", "monitor-closed", {});
@@ -77,7 +93,7 @@ export default function MonitorApp() {
         if (fullscreen) void getCurrentWindow().setFullscreen(false).then(() => setFullscreen(false));
         else void closeMonitor();
       }
-      if (event.code === "Space") { event.preventDefault(); void emitTo("main", "monitor-toggle-play", {}); }
+      if (event.code === "Space") { event.preventDefault(); if (!event.repeat) void emitTo("main", "monitor-toggle-play", {}); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "u") { event.preventDefault(); void closeMonitor(); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") { event.preventDefault(); void toggleFullscreen(); }
     };
@@ -88,7 +104,7 @@ export default function MonitorApp() {
     <div className={`monitor-app ${fullscreen ? "is-fullscreen" : ""}`}
       onContextMenu={event => event.preventDefault()}
       onPointerDown={event => {
-        if (event.button !== 0 || (event.target as Element).closest(".monitor-resize, .monitor-close")) return;
+        if (event.button !== 0 || (event.target as Element).closest(".monitor-resize, .monitor-close, .monitor-connection")) return;
         press.current = { x: event.clientX, y: event.clientY, dragged: false };
       }}
       onPointerMove={event => {
@@ -104,8 +120,11 @@ export default function MonitorApp() {
         if (p && !p.dragged) void emitTo("main", "monitor-toggle-play", {});
       }}
       onDoubleClick={() => void toggleFullscreen()}>
-      {gpu && project?.segments.length ? null
-        : <p className="monitor-waiting">{!project ? t("正在连接编辑器…") : project.segments.length ? t("正在连接 GPU 预览…") : t("暂无可播放的画面")}</p>}
+      {!hasPicture && <div className="monitor-connection" role={error ? "alert" : "status"}>
+        <p>{error ? t("监视器连接失败") : !project ? t("正在连接编辑器…") : project.duration > 0 ? t("正在连接 GPU 预览…") : t("暂无可播放的画面")}</p>
+        {error && <p>{error}</p>}
+        {(error || !gpu) && <button type="button" onClick={() => { setRetry(value => value + 1); void emitTo("main", "monitor-ready", {}); }}>{t("重新连接")}</button>}
+      </div>}
       <button type="button" className="monitor-close" aria-label={t("关闭监视器 Ctrl+U")} title={t("关闭监视器 Ctrl+U")}
         onPointerDown={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
         onClick={event => { event.stopPropagation(); void closeMonitor(); }}>×</button>

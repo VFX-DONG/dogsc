@@ -47,6 +47,7 @@ fn main() -> Result<(), String> {
             }),
             fps,
             screens: vec![],
+
         };
         let monitor = media.start_monitor(options.clone())?;
         println!("MONITOR {}", serde_json::to_string(&monitor).unwrap());
@@ -79,6 +80,7 @@ fn main() -> Result<(), String> {
             source_kind: options.source_kind,
             region: options.region,
             screens: vec![],
+            window_corner_radius: None,
             fps,
             output_path: output.to_string_lossy().into_owned(),
             system_audio: false,

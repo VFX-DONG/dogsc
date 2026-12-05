@@ -44,6 +44,7 @@ pub struct FrameState {
     pub locked: bool,
     pub recording_state: String,
     pub border_width: u32,
+    pub corner_radius: f64,
 }
 fn rect(source: &CaptureSource) -> Region {
     Region {
@@ -267,6 +268,7 @@ fn drag_preview(
         Some(target) => Ok(snapped_settings(settings, target)),
         None => recognize_adjustment(settings, bounds.clone(), sources, scale, direction),
     };
+    let corner_radius=candidate.as_ref().map(|v|v.resolved_corner_radius()).unwrap_or(0.0);
     let (source_id, source_kind, source_name) = match candidate {
         Ok(candidate) => {
             let name = if candidate.source_kind == "region" {
@@ -294,6 +296,7 @@ fn drag_preview(
         locked: false,
         recording_state: "idle".into(),
         border_width: 8,
+        corner_radius,
     }
 }
 
@@ -380,6 +383,7 @@ pub fn start(
                                 },
                             ),
                             border_width: 8,
+        corner_radius: settings.resolved_corner_radius(),
                         };
                         let key = serde_json::to_string(&frame).unwrap_or_default();
                         // Recording a whole display: the frame lies inside the
@@ -432,6 +436,7 @@ fn hidden_while_recording(frame: &FrameState) -> bool {
     frame.recording_state != "idle" && frame.source_kind == "display"
 }
 /// Whether the frame currently surrounds the region from outside (no label).
+static CORNER_RADIUS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static OUTSIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Physical window bounds: the region itself, or the region grown by one border width.
 fn frame_window_bounds(rect: &Region, outside: bool, scale: f64) -> [i32; 4] {
@@ -444,6 +449,7 @@ fn frame_window_bounds(rect: &Region, outside: bool, scale: f64) -> [i32; 4] {
     ]
 }
 fn show(app: &AppHandle, frame: &FrameState) -> Result<()> {
+    CORNER_RADIUS.store(frame.corner_radius.round() as u32, Ordering::Relaxed);
     let window = if let Some(window) = app.get_webview_window("capture-frame") {
         window
     } else {
@@ -641,6 +647,7 @@ fn hollow_hwnd(hwnd: *mut std::ffi::c_void) -> Result<()> {
     #[link(name = "gdi32")]
     unsafe extern "system" {
         fn CreateRectRgn(a: i32, b: i32, c: i32, d: i32) -> *mut c_void;
+        fn CreateRoundRectRgn(left:i32,top:i32,right:i32,bottom:i32,width:i32,height:i32)->*mut c_void;
         fn CombineRgn(dest: *mut c_void, a: *mut c_void, b: *mut c_void, mode: i32) -> i32;
         fn DeleteObject(object: *mut c_void) -> i32;
     }
@@ -651,9 +658,11 @@ fn hollow_hwnd(hwnd: *mut std::ffi::c_void) -> Result<()> {
     let geometry = native_ring_geometry(hwnd)?;
     unsafe {
         let [left, top, right, bottom] = geometry.outer;
-        let outer = CreateRectRgn(left, top, right, bottom);
+        let radius=CORNER_RADIUS.load(Ordering::Relaxed) as i32;
+        let outer = if radius>0 {CreateRoundRectRgn(left,top,right+1,bottom+1,2*radius,2*radius)}else{CreateRectRgn(left, top, right, bottom)};
         let [left, top, right, bottom] = geometry.inner;
-        let inner = CreateRectRgn(left, top, right, bottom);
+        let r=(radius-(left-geometry.outer[0])).max(0);
+        let inner = if r>0 {CreateRoundRectRgn(left,top,right+1,bottom+1,2*r,2*r)}else{CreateRectRgn(left, top, right, bottom)};
         let [left, top, right, bottom] = geometry.label;
         let label = CreateRectRgn(left, top, right, bottom);
         if outer.is_null() || inner.is_null() || label.is_null() {
@@ -831,7 +840,10 @@ pub fn begin_drag(
                 if point != last_point {
                     let scale = window.scale_factor().map_err(|e| e.to_string())?;
                     // Moving the frame snaps dynamically to a display top edge or a window title bar.
-                    let target = if direction == "Move" { snap_target(&preview_sources, point.x, point.y, scale).cloned() } else { None };
+                    let free=gesture::adjusted(&free_initial,cursor,point,&direction)?;
+                    let target = if gesture::alt_pressed() {None} else if direction == "Move" { snap_target(&preview_sources, point.x, point.y, scale).cloned() } else {
+                        preview_sources.iter().find(|s|s.kind=="window" && matches(&free,&rect(s),(12.0*scale).ceil() as i64)).cloned()
+                    };
                     let next = match &target {
                         Some(source) => rect(source),
                         None => gesture::adjusted(&free_initial, cursor, point, &direction)?,
@@ -840,6 +852,7 @@ pub fn begin_drag(
                         trace_gesture(&format!("snap {:?}", target.as_ref().map(|s| (&s.kind, &s.name))));
                         last_preview = std::time::Instant::now() - std::time::Duration::from_millis(100);
                     }
+                    CORNER_RADIUS.store(target.as_ref().map(|s|snapped_settings(&baseline,s).resolved_corner_radius()).unwrap_or(baseline.window_corner_radius.unwrap_or(0.0)).round() as u32,Ordering::Relaxed);
                     snapped = target;
                     on_window_thread(&window, move |window| { gesture::apply(hwnd, &next)?; hollow(window) })?;
                     last_point = point;
@@ -935,6 +948,7 @@ mod tests {
             locked: true,
             recording_state: "recording".into(),
             border_width: 8,
+        corner_radius: 0.0,
         };
         assert!(hidden_while_recording(&frame));
         frame.recording_state = "paused".into();
@@ -978,7 +992,8 @@ mod tests {
         #[link(name = "gdi32")]
         unsafe extern "system" {
             fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> *mut c_void;
-            fn CombineRgn(dest: *mut c_void, a: *mut c_void, b: *mut c_void, mode: i32) -> i32;
+    
+        fn CombineRgn(dest: *mut c_void, a: *mut c_void, b: *mut c_void, mode: i32) -> i32;
             fn PtInRegion(region: *mut c_void, x: i32, y: i32) -> i32;
             fn DeleteObject(object: *mut c_void) -> i32;
         }
@@ -1037,6 +1052,7 @@ mod tests {
             camera: None,
             region: None,
             screens: vec![],
+            window_corner_radius: None,
         }
     }
     #[test]

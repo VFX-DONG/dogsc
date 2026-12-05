@@ -151,3 +151,15 @@ The live monitor stream is area-averaged instead of nearest-neighbour sampled, u
 - Drop files on the library (library only), a folder, the timeline (placed at the drop point) or the viewer. Files are copied into the project's `media/` folder once. Library folders are logical groups; files never move on disk.
 - Music track: clips with volume, fades, source in-point and mute; previewed in the editor and mixed on export.
 - Subtitle track (T): type on the canvas, drag to place, style per track or per subtitle, SRT import/export. Preview and export use the same canvas renderer; export overlays a pre-rendered image sequence (`exportSubtitleTrack`).
+
+## Editable timeline objects
+
+The library includes built-in **屏幕录制** (Screen recordings) and **时间轨道** (Timelines) folders. New recordings enter Screen recordings; custom folders and manual moves remain available.
+
+Use **保存为时间轨道** above the timeline to name and save the current edit, including audio and effects. Double-click the object's thumbnail or choose **编辑时间轨道** to reopen its internal clips. Dragging the object onto a timeline inserts one linked video clip. **保存并更新引用**, Ctrl+S, or **返回主时间轴** saves edits and refreshes every affected parent in dependency order. Rendering can take time; cancellation leaves the previous published references intact. Circular references are rejected.
+
+Authored timeline contents and the main timeline are stored in the project, sharing the source catalog. Rendered videos are replaceable caches. Full-length references follow duration changes; trimmed references stay within the new source bounds. Saved objects and the media they reference are protected from unused-media cleanup.
+
+The export dialog supports an individual saved timeline or **批量导出轨道** with checkboxes. Each selected timeline uses its own format and exports as `项目名称_轨道名称.mp4` (or `.m4a` for audio-only); existing files receive the next version. Cancel or an error stops the remaining queue while keeping completed outputs.
+
+Regression checks: `node tests/timeline-objects.mjs`, `node tests/graphite-interactions.mjs`, the core `editable_timeline_media_survives_save_as_and_reopen` test, and the native project-resource tests. Native GPU recording/export acceptance remains a desktop check.

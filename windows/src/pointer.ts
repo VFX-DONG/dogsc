@@ -290,7 +290,8 @@ export class CursorTrack {
     const shift = this.style.timeOffset;
     let output = 0;
     for (const segment of project.segments) {
-      const duration = segment.sourceDuration / segment.playbackRate;
+      output = Math.max(output, segment.start ?? 0);
+    const duration = segment.sourceDuration / segment.playbackRate;
       const start = output, end = output + duration;
       output = end;
       let source;

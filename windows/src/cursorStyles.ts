@@ -3,9 +3,10 @@
 // timing are src/pointer.ts (mirroring dogsc-core/src/pointer.rs).
 import library from "../shared/cursor-styles.json";
 
-export type CursorShape =
+export interface CursorGradient { cx: number; cy: number; radius: number; stops: { offset: number; color: string }[] }
+export type CursorShape = (
   | { type: "polygon"; points: number[][]; fill: string; stroke: string; strokeWidth: number }
-  | { type: "ellipse"; cx: number; cy: number; rx: number; ry: number; fill: string; stroke: string; strokeWidth: number };
+  | { type: "ellipse"; cx: number; cy: number; rx: number; ry: number; fill: string; stroke: string; strokeWidth: number }) & { fillGradient?: CursorGradient };
 export interface CursorStyleDefinition {
   id: string;
   name: string;

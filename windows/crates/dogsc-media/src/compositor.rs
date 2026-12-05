@@ -7,7 +7,7 @@ use crate::{
     export::segment_frames,
     MediaEngine, Result,
 };
-use dogsc_core::Project;
+use dogsc_core::{OpeningSample, Project};
 use dogsc_gpu::{Backdrop, Camera, Decoder, Focus, Frame, Gpu, Motion, Output, Redaction, RedactionStyle, Renderer, Shadow, Source, Sprite, SpriteCard};
 use std::{
     collections::HashMap,
@@ -65,6 +65,8 @@ fn background(engine: &MediaEngine, p: &Project, w: u32, h: u32, dir: &Path) -> 
 /// loop for an animation, which plays from the start of the export.
 struct StickerImage {
     frames: Vec<Vec<u8>>,
+    original_size: [u32; 2],
+    crop: [f64; 4],
     width: u32,
     height: u32,
 }
@@ -89,8 +91,25 @@ fn sticker_image(engine: &MediaEngine, s: &dogsc_core::Sticker, output_width: u3
     if !output.status.success() || output.stdout.len() < size {
         return Err(format!("Sticker {}: {}", s.source_path, String::from_utf8_lossy(&output.stderr).trim()));
     }
-    let frames = output.stdout.chunks_exact(size).map(<[u8]>::to_vec).collect();
-    Ok(StickerImage { frames, width, height })
+    let mut frames:Vec<Vec<u8>> = output.stdout.chunks_exact(size).map(<[u8]>::to_vec).collect();
+    let original_size=[width,height];
+    let mut crop=[0.0,0.0,1.0,1.0];
+    let (mut width,mut height)=(width,height);
+    if let Some(c)=s.extra.get("crop") {
+        let get=|k:&str,d:f64|c.get(k).and_then(|v|v.as_f64()).unwrap_or(d).clamp(0.0,1.0);
+        let x=((get("x",0.0)*width as f64).round() as u32).min(width-1);
+        let y=((get("y",0.0)*height as f64).round() as u32).min(height-1);
+        let right=(((get("x",0.0)+get("width",1.0))*width as f64).round() as u32).clamp(x+1,width);
+        let bottom=(((get("y",0.0)+get("height",1.0))*height as f64).round() as u32).clamp(y+1,height);
+        for frame in &mut frames {
+            let mut cut=Vec::with_capacity(((right-x)*(bottom-y)*4) as usize);
+            for row in y..bottom {cut.extend_from_slice(&frame[((row*width+x)*4) as usize..((row*width+right)*4) as usize]);}
+            *frame=cut;
+        }
+        crop=[x as f64/width as f64,y as f64/height as f64,(right-x) as f64/width as f64,(bottom-y) as f64/height as f64];
+        width=right-x;height=bottom-y;
+    }
+    Ok(StickerImage { frames, width, height, original_size, crop })
 }
 
 /// Where sticker `s` is drawn at output time `t`, as the FFmpeg export draws it.
@@ -99,12 +118,17 @@ fn sticker_image(engine: &MediaEngine, s: &dogsc_core::Sticker, output_width: u3
 /// macOS card (sizes in pixels of a 1920-wide canvas).
 fn sticker_sprite(s: &dogsc_core::StickerScene, slot: usize, image: &StickerImage, w: f64, h: f64) -> Sprite {
     let width = (w * s.width * s.scale).max(2.0);
-    let height = width * image.height as f64 / image.width.max(1) as f64;
+    let height = width * image.original_size[1] as f64 / image.original_size[0].max(1) as f64;
+    let [x,y,cw,ch]=image.crop;
+    let dx=(x+cw/2.0-0.5)*width;let dy=(y+ch/2.0-0.5)*height;
+    let angle=s.rotation.to_radians();
+    let center=[(w*s.x+dx*angle.cos()-dy*angle.sin()) as f32,(h*s.y+dx*angle.sin()+dy*angle.cos()) as f32];
+    let (width,height)=(width*cw,height*ch);
     let unit = w / 1920.0;
     let color = hex_color(&s.border_color).unwrap_or([255, 255, 255, 255]).map(|v| v as f32 / 255.0);
     Sprite {
         slot,
-        center: [(w * s.x) as f32, (h * s.y) as f32],
+        center,
         size: [width as f32, height as f32],
         rotation: s.rotation.to_radians() as f32,
         opacity: s.opacity as f32,
@@ -255,7 +279,7 @@ fn redactions_at(p: &dogsc_core::Project, t: f64) -> Result<Vec<Redaction>> {
         let radius = (w.min(h) * r.corner_radius.clamp(0.0, 0.5)) as f32;
         let (style, opacity) = match r.style.as_str() {
             "blur" => (RedactionStyle::Blur(((4.0 + 44.0 * r.intensity) * amount).max(0.05) as f32), 1.0),
-            "spotlight" => (RedactionStyle::Spotlight { dimming: (r.spotlight_dimming * amount) as f32 }, 1.0),
+            "spotlight" => (RedactionStyle::Spotlight { dimming: r.spotlight_dimming as f32 }, amount),
             "pixelate" | "mosaic" => {
                 let block = (r.intensity * 30.0).max(2.0);
                 (RedactionStyle::Pixelate { columns: (w / block).max(1.0) as u32, rows: (h / block).max(1.0) as u32 }, amount)
@@ -274,7 +298,10 @@ fn redactions_at(p: &dogsc_core::Project, t: f64) -> Result<Vec<Redaction>> {
 /// Pictures are asked for in any order: playing forward decodes on, going back
 /// before what is kept or far ahead seeks (to the keyframe before) first.
 struct Track {
-    decoder: Decoder,
+    decoder: Option<Decoder>,
+    alpha: Option<AlphaReader>,
+    width: u32, height: u32, duration: f64,
+
     /// The track's own decoding device and the way to the drawing one;
     /// back to `pool` when the track closes.
     link: Option<dogsc_gpu::Link>,
@@ -290,12 +317,22 @@ struct Track {
     shown: Option<usize>,
     /// Time of the last picture read from the decoder.
     position: Option<f64>,
+    /// Pending long-GOP seek; retain decoder progress across preview budgets.
+    seek_target: Option<f64>,
     /// A picture read but not yet kept (its texture lives until the next read).
     pending: Option<dogsc_gpu::DecodedFrame>,
     ended: bool,
     /// Bytes of one picture.
     frame_bytes: u64,
 }
+
+struct AlphaReader { ffmpeg:PathBuf,path:PathBuf,child:Option<std::process::Child>,next:u64,fps:f64 }
+impl AlphaReader {
+    fn reset(&mut self) { if let Some(mut child)=self.child.take(){let _=child.kill();let _=child.wait();} }
+    fn open(&mut self,index:u64)->Result<()> {self.reset();self.next=index;
+        self.child=Some(command(&self.ffmpeg).args(["-hide_banner","-loglevel","error","-ss",&(index as f64/self.fps).to_string(),"-i"]).arg(&self.path).args(["-an","-sn","-vf",&format!("fps={}",self.fps),"-pix_fmt","rgba","-f","rawvideo","pipe:1"]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map_err(|e|e.to_string())?);Ok(())}
+}
+impl Drop for AlphaReader {fn drop(&mut self){self.reset();}}
 
 struct Cached {
     seconds: f64,
@@ -361,12 +398,17 @@ impl Drop for Track {
 impl Track {
     /// Open `path` for pictures drawn on `gpu`, decoded on a device of the
     /// track's own (from `pool`).
-    fn open(gpu: &Gpu, pool: &DevicePool, path: &Path) -> Result<Self> {
+    fn open(gpu: &Gpu, pool: &DevicePool, path: &Path, engine: Option<&MediaEngine>) -> Result<Self> {
+        if path.extension().is_some_and(|e|e.eq_ignore_ascii_case("mov")) {
+            let engine=engine.ok_or("Alpha track must be opened on the rendering thread")?;
+            let info=engine.probe(path)?;
+            return Ok(Self {decoder:None,alpha:Some(AlphaReader {ffmpeg:engine.ffmpeg.clone(),path:path.into(),child:None,next:0,fps:info.fps.max(1.0)}),width:info.width,height:info.height,duration:info.duration,link:None,pool:pool.clone(),period:1.0/info.fps.max(1.0),cache:Vec::new(),spare:Vec::new(),shown:None,position:None,seek_target:None,pending:None,ended:false,frame_bytes:info.width as u64*info.height as u64*6});
+        }
         let link = dogsc_gpu::Link::new(gpu, pool.take()?)?;
         let decoder = Decoder::open(link.decode_gpu(), path)?;
         let period = 1.0 / decoder.fps.max(1.0);
         let frame_bytes = decoder.width as u64 * decoder.height as u64 * 3 / 2;
-        Ok(Self { decoder, link: Some(link), pool: pool.clone(), period, cache: Vec::new(), spare: Vec::new(), shown: None, position: None, pending: None, ended: false, frame_bytes })
+        Ok(Self { width:decoder.width,height:decoder.height,duration:decoder.duration, decoder:Some(decoder),alpha:None, link: Some(link), pool: pool.clone(), period, cache: Vec::new(), spare: Vec::new(), shown: None, position: None, seek_target: None, pending: None, ended: false, frame_bytes })
     }
 
 
@@ -376,8 +418,9 @@ impl Track {
 
     fn seek(&mut self, target: f64) -> Result<()> {
         self.pending = None;
-        self.decoder.seek(target)?;
+        if let Some(alpha)=&mut self.alpha { alpha.reset(); } else { self.decoder.as_mut().unwrap().seek(target)?; }
         self.position = None;
+        self.seek_target = Some(target);
         self.ended = false;
         Ok(())
     }
@@ -392,9 +435,9 @@ impl Track {
         let link = self.link.as_mut().ok_or("Track closed")?;
         let mut source = match self.spare.pop() {
             Some(source) => source,
-            None => Source::new(gpu, self.decoder.width, self.decoder.height)?,
+            None => Source::new(gpu, self.width, self.height)?,
         };
-        (source.bt709, source.full_range) = (self.decoder.bt709, self.decoder.full_range);
+        (source.bt709, source.full_range) = (self.decoder.as_ref().unwrap().bt709, self.decoder.as_ref().unwrap().full_range);
         link.upload(gpu, &source, frame)?;
         self.cache.push(Cached { seconds: frame.seconds, source, used: tick });
         Ok(self.cache.len() - 1)
@@ -406,6 +449,19 @@ impl Track {
     /// With a budget, stops decoding when it is spent, showing the nearest
     /// picture there is: returns whether the shown picture is the right one.
     fn show(&mut self, gpu: &Gpu, start: f64, time: f64, budget: Budget) -> Result<bool> {
+        if let Some(alpha)=&mut self.alpha {
+            use std::io::Read;
+            let index=(time.max(start)/self.period).round().max(0.0).min((self.duration/self.period).ceil().max(1.0)-1.0) as u64;
+            if let Some(i)=self.cache.iter().position(|c|(c.seconds-index as f64*self.period).abs()<1e-6) {self.shown=Some(i);self.cache[i].used=budget.tick;return Ok(true);}
+            if alpha.child.is_none() || index<alpha.next || index-alpha.next>alpha.fps.ceil() as u64 {alpha.open(index)?;}
+            let mut bytes=vec![0u8;(self.width*self.height*4) as usize];
+            while alpha.next<=index {
+                alpha.child.as_mut().unwrap().stdout.as_mut().ok_or("Alpha decoder output missing")?.read_exact(&mut bytes).map_err(|e|format!("Alpha decode {}: {e}",alpha.path.display()))?;
+                alpha.next+=1;
+            }
+            let source=Source::from_rgba(gpu,self.width,self.height,&bytes)?;
+            self.cache.push(Cached {seconds:index as f64*self.period,source,used:budget.tick});self.shown=Some(self.cache.len()-1);self.position=Some(index as f64*self.period);return Ok(true);
+        }
         let limit = time + self.period / 2.0 + 1e-6;
         let lower = start - 1e-6;
         // Already decoded: the picture covering `time`, or the clip's first
@@ -417,7 +473,12 @@ impl Track {
             self.shown = Some(i);
             return Ok(true);
         }
-        let reachable = self.position.is_some_and(|p| p < limit && time - p <= SEEK_AHEAD);
+        // A seek may land several seconds before the requested frame. Restarting
+        // it after every decode-budget slice would decode that keyframe forever.
+        // Cached reads of the other transition side must not cancel this work.
+        let continuing = self.seek_target.is_some_and(|target| (time-target).abs() <= SEEK_AHEAD)
+            && self.position.is_none_or(|position| position < limit);
+        let reachable = continuing || self.position.is_some_and(|p| p < limit && time - p <= SEEK_AHEAD);
         if !reachable {
             self.seek(time.max(start))?;
         }
@@ -431,7 +492,7 @@ impl Track {
                     self.show_nearest(time, best, budget.tick);
                     return Ok(false);
                 }
-                self.pending = self.decoder.next()?;
+                self.pending = self.decoder.as_mut().unwrap().next()?;
                 self.ended = self.pending.is_none();
                 decoded += 1;
                 if let Some(frame) = &self.pending {
@@ -443,6 +504,7 @@ impl Track {
                 if best.is_some() {
                     self.shown = best;
                 }
+                self.seek_target = None;
                 return Ok(true);
             };
             let seconds = frame.seconds;
@@ -450,6 +512,7 @@ impl Track {
                 let first = best.is_none() && self.shown.is_none_or(|i| self.cache[i].seconds < start - self.period / 2.0);
                 if seconds > limit && !first {
                     self.shown = best.or(self.shown);
+                    self.seek_target = None;
                     return Ok(true);
                 }
                 let i = self.keep(gpu, budget.tick)?;
@@ -457,6 +520,7 @@ impl Track {
                 self.pending = None;
                 if seconds > limit {
                     self.shown = best;
+                    self.seek_target = None;
                     return Ok(true);
                 }
             } else {
@@ -477,6 +541,7 @@ impl Track {
     /// While nothing else is asked: decode on to `until`, keeping the pictures.
     /// Returns whether there is more to do.
     fn prefetch(&mut self, gpu: &Gpu, until: f64, budget: Budget) -> Result<bool> {
+        if self.alpha.is_some() {return Ok(false);}
         loop {
             if self.ended || self.position.is_some_and(|p| p >= until) {
                 return Ok(false);
@@ -485,7 +550,7 @@ impl Track {
                 return Ok(true);
             }
             if self.pending.is_none() {
-                self.pending = self.decoder.next()?;
+                self.pending = self.decoder.as_mut().unwrap().next()?;
                 self.ended = self.pending.is_none();
                 match &self.pending {
                     Some(frame) => self.position = Some(frame.seconds),
@@ -561,7 +626,7 @@ impl Preparer {
                 match job {
                     Job::Prepare(file, start) => {
                         let prepared = (|| -> Result<Track> {
-                            let mut track = Track::open(&gpu.0, &pool, &file)?;
+                            let mut track = Track::open(&gpu.0, &pool, &file, None)?;
                             if start > 0.0 {
                                 track.seek(start)?;
                             }
@@ -596,6 +661,7 @@ impl Preparer {
     }
 
     fn ask(&mut self, file: &Path, start: f64) {
+        if file.extension().is_some_and(|e|e.eq_ignore_ascii_case("mov")){return;}
         let key = (file.to_path_buf(), start.to_bits());
         if self.asked.contains(&key) || self.ready.iter().any(|(f, s, _)| *f == key.0 && *s == key.1) {
             return;
@@ -608,7 +674,11 @@ impl Preparer {
     /// The prepared track of `file` for the clip starting at `start`, if it
     /// reaches `time`.
     fn take(&mut self, file: &Path, start: f64, time: f64) -> Option<Track> {
-        let i = self.ready.iter().position(|(f, s, t)| f == file && *s == start.to_bits() && t.reaches(time))?;
+        self.collect();
+        // A trimmed parent may enter halfway through this child clip. Its
+        // prepared decoder is keyed by that entry point, not the clip origin.
+        let i = self.ready.iter().position(|(f, s, t)| f == file && *s == start.to_bits() && t.reaches(time))
+            .or_else(|| self.ready.iter().position(|(f, _, t)| f == file && t.reaches(time)))?;
         Some(self.ready.remove(i).2)
     }
 
@@ -623,6 +693,7 @@ unsafe impl Send for SendGpu {}
 /// The files a clip's pictures come from: its recording, or every display of
 /// a screen group.
 fn segment_files(p: &Project, s: &dogsc_core::Segment) -> Vec<PathBuf> {
+    if s.source_id.as_deref().is_some_and(|id| p.is_timeline_object(id)) { return vec![]; }
     let asset = p.source_for_segment(s);
     let path = PathBuf::from(asset.map(|v| v.source_path.as_str()).unwrap_or(&p.source_path));
     let tiles = asset.map(|v| &v.screens).unwrap_or(&p.screens);
@@ -642,6 +713,32 @@ pub struct Timings {
     pub prepare: f64,
     pub draw: f64,
     pub evict: f64,
+}
+
+/// Source-clock intervals backed by decoded GPU pictures, not rendered effects.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedSourceRanges {
+    pub path: String,
+    pub source_start: Option<f64>,
+    pub ranges: Vec<[f64; 2]>,
+}
+
+fn cached_ranges(path: &Path, track: &Track, source_start: Option<f64>) -> CachedSourceRanges {
+    let half = track.period / 2.0;
+    let mut times: Vec<f64> = track.cache.iter().map(|frame| frame.seconds).collect();
+    times.sort_by(f64::total_cmp);
+    let mut ranges: Vec<[f64; 2]> = Vec::new();
+    for time in times {
+        let start = (time - half).max(0.0);
+        let end = time + half;
+        if let Some(last) = ranges.last_mut().filter(|last| start <= last[1] + 1e-6) {
+            last[1] = last[1].max(end);
+        } else {
+            ranges.push([start, end]);
+        }
+    }
+    CachedSourceRanges { path: path.to_string_lossy().into_owned(), source_start, ranges }
 }
 
 /// Everything derived from one project at one output size.
@@ -672,7 +769,7 @@ struct Scene {
     zooms: dogsc_core::ZoomTrack,
     cursor: Option<crate::effects::CursorFrames>,
     /// The first output frame of each clip, then the total.
-    starts: Vec<u64>,
+    starts: Vec<(u64, u64)>,
 }
 
 /// What the canvas background draws each frame.
@@ -694,7 +791,31 @@ enum FrameBackground {
 
 /// Draws projects with the GPU renderer. Keeps the compiled renderer and the
 /// open decoders across `configure` calls, so editing and resizing are cheap.
+struct NestedFrame {
+    document: String,
+    compositor: Box<Compositor>,
+    texture: dogsc_gpu::ID3D11Texture2D,
+    source: Source,
+}
+struct TransitionPlanes {
+    size: (u32,u32),
+    a: dogsc_gpu::ID3D11Texture2D, b: dogsc_gpu::ID3D11Texture2D, mixed: dogsc_gpu::ID3D11Texture2D,
+    source_a: Source, source_b: Source, source: Source,
+}
+impl TransitionPlanes {
+    fn new(gpu: &Gpu, width: u32, height: u32) -> Result<Self> {
+        let a=gpu.render_target(width,height)?; let b=gpu.render_target(width,height)?; let mixed=gpu.render_target(width,height)?;
+        Ok(Self {size:(width,height),source_a:Source::from_render_texture(gpu,&a,width,height)?,
+            source_b:Source::from_render_texture(gpu,&b,width,height)?,source:Source::from_render_texture(gpu,&mixed,width,height)?,a,b,mixed})
+    }
+}
+fn sequence_key(id: &str) -> PathBuf { PathBuf::from(format!("sequence:{id}")) }
 pub struct Compositor {
+    transition_was_active: bool,
+    transition_planes: Option<TransitionPlanes>,
+    nested: HashMap<PathBuf, NestedFrame>,
+    active_children: Vec<PathBuf>,
+    engine: Option<MediaEngine>,
     gpu: Gpu,
     renderer: Option<Renderer>,
     tracks: HashMap<PathBuf, Track>,
@@ -713,12 +834,23 @@ pub struct Compositor {
 impl Compositor {
     pub fn new(gpu: Gpu) -> Self {
         let pool = DevicePool::default();
-        Self { gpu: gpu.clone(), renderer: None, tracks: HashMap::new(), scene: None, backgrounds: HashMap::new(), sticker_images: HashMap::new(), tick: 0, wanted: Vec::new(), timings: Timings::default(), preparer: Preparer::new(gpu.clone(), pool.clone()), pool }
+        Self { transition_was_active: false, transition_planes: None, nested: HashMap::new(), active_children: Vec::new(), engine:None, gpu: gpu.clone(), renderer: None, tracks: HashMap::new(), scene: None, backgrounds: HashMap::new(), sticker_images: HashMap::new(), tick: 0, wanted: Vec::new(), timings: Timings::default(), preparer: Preparer::new(gpu.clone(), pool.clone()), pool }
     }
 
     /// Where the last `render` spent its time.
     pub fn timings(&self) -> Timings {
         self.timings
+    }
+
+    pub fn cached_sources(&mut self) -> Vec<CachedSourceRanges> {
+        self.preparer.collect();
+        let mut ranges: Vec<_> = self.tracks.iter().map(|(path, track)| cached_ranges(path, track, None)).collect();
+        ranges.extend(self.preparer.ready.iter().map(|(path, start, track)| cached_ranges(path, track, Some(f64::from_bits(*start)))));
+        ranges
+    }
+
+    pub fn preparing_sources(&self) -> bool {
+        !self.preparer.asked.is_empty()
     }
 
     pub fn gpu(&self) -> &Gpu {
@@ -744,13 +876,33 @@ impl Compositor {
 
     /// The number of output frames at the configured frame rate.
     pub fn frame_count(&self) -> u64 {
-        self.scene.as_ref().map(|s| *s.starts.last().unwrap()).unwrap_or(0)
+        self.scene.as_ref().map(|s| (s.project.output_duration() * s.fps as f64).round() as u64).unwrap_or(0)
     }
 
     /// Draw `p` at `width` × `height` from now on. Decoders of files the
     /// project still uses stay open; `scratch` holds temporary files.
     pub fn configure(&mut self, engine: &MediaEngine, p: &Project, width: u32, height: u32, fps: u32, scratch: &Path) -> Result<()> {
         p.validate()?;
+        p.validate_timeline_graph()?;
+        let mut keys = Vec::new();
+        for id in p.segments.iter().filter_map(|s| s.source_id.as_deref()).filter(|id| p.is_timeline_object(id)) {
+            let key = sequence_key(id);
+            if keys.contains(&key) { continue; }
+            keys.push(key.clone());
+            let child = p.timeline_object(id)?;
+            let document = serde_json::to_string(&child).map_err(|e| e.to_string())?;
+            let cw = (child.width + 1) & !1; let ch = (child.height + 1) & !1;
+            if self.nested.get(&key).is_some_and(|n| n.document == document && n.compositor.scene.as_ref().is_some_and(|s| s.fps == fps)) { continue; }
+            let mut nested = if let Some(n) = self.nested.remove(&key).filter(|n| n.compositor.size() == Some((cw, ch))) { n } else { NestedFrame {
+                document: String::new(), compositor: Box::new(Compositor::new(self.gpu.clone())),
+                texture: self.gpu.render_target(cw, ch)?, source: Source::new(&self.gpu, cw, ch)?,
+            } };
+            nested.compositor.configure(engine, &child, cw, ch, fps, scratch)?;
+            nested.source = Source::from_render_texture(&self.gpu, &nested.texture, cw, ch)?;
+            nested.document = document;
+            self.nested.insert(key, nested);
+        }
+        self.nested.retain(|key, _| keys.contains(key));
         // Layout, exactly as the FFmpeg graph rounds it.
         let layout = p.canvas_layout(width as f64, height as f64)?;
         let cropw = (layout.source_width.round() as u32 & !1).max(2);
@@ -771,8 +923,9 @@ impl Compositor {
         // image is a picture drawn once (videos and patterns start from the
         // macOS placeholder colour).
         use crate::background::{background_kind, pattern_spec, pattern_tile, tile_size, BackgroundKind};
+        self.engine=Some(MediaEngine::new(engine.ffmpeg.clone(),engine.ffprobe.clone()));
         let kind = background_kind(&p.canvas.background);
-        let picture = if kind == BackgroundKind::Picture { p.canvas.background.clone() } else { "#2D3342".into() };
+        let picture = if p.canvas.background == "transparent" { "#000000".into() } else if kind == BackgroundKind::Picture { p.canvas.background.clone() } else { "#2D3342".into() };
         let blur = (crate::export::background_blur_sigma(p, width, height) * 1000.0).round() as u64;
         let key = (picture.clone(), blur, width, height);
         let background = match self.backgrounds.get(&key) {
@@ -826,7 +979,7 @@ impl Compositor {
         };
         let mut stickers = Vec::new();
         for s in &p.stickers {
-            let key = (s.source_path.clone(), ((s.width * width as f64) as u32).max(2), fps);
+            let key = (format!("{}|{}",s.source_path,s.extra.get("crop").unwrap_or(&serde_json::Value::Null)), ((s.width * width as f64) as u32).max(2), fps);
             let image = match self.sticker_images.get(&key) {
                 Some(i) => i.clone(),
                 None => {
@@ -852,10 +1005,7 @@ impl Compositor {
         // The focus effect as the FFmpeg export drew it: its mask grid, and
         // the blur measured in plane pixels.
         let focused = p.zooms.iter().any(|z| z.focus_effect.is_some()) || p.screen_motions.iter().any(|m| m.focus_effect.is_some());
-        let mut starts = vec![0u64];
-        for frames in segment_frames(p, fps) {
-            starts.push(starts.last().unwrap() + frames);
-        }
+        let starts = segment_frames(p, fps);
         // Decoders of files no clip uses any more are closed.
         let mut used: Vec<PathBuf> = Vec::new();
         for s in &p.segments {
@@ -871,6 +1021,12 @@ impl Compositor {
             used.push(file.clone());
         }
         self.tracks.retain(|path, _| used.contains(path));
+        let mut cursor = if crate::effects::CursorFrames::wanted(p) {
+            Some(crate::effects::CursorFrames::new(p, width, height)?)
+        } else { None };
+        if let (Some(next), Some(previous)) = (&mut cursor, self.scene.as_mut().and_then(|s| s.cursor.as_mut())) {
+            next.reuse_sprites(previous);
+        }
         self.scene = Some(Scene {
             project: p.clone(),
             width,
@@ -891,10 +1047,37 @@ impl Compositor {
             subtitle_slots: Vec::new(),
             focus: if focused { Some(dogsc_core::PreparedScene::new(p)?) } else { None },
             zooms: dogsc_core::ZoomTrack::new(p),
-            cursor: if crate::effects::CursorFrames::wanted(p) { Some(crate::effects::CursorFrames::new(p, width, height)?) } else { None },
+            cursor,
             starts,
         });
         Ok(())
+    }
+
+    // Prepare the real decoders behind an upcoming sequence without drawing
+    // into its texture. Each level maps the lookahead through its own cuts.
+    fn prepare_range(&mut self, from: f64, until: f64) {
+        let Some(scene) = &self.scene else { return };
+        let fps = scene.fps as f64;
+        self.preparer.collect();
+        let first = scene.starts.partition_point(|&(_, end)| end as f64 <= from * fps);
+        for index in first..scene.starts.len() {
+            let (a,b) = scene.starts[index];
+            let start = a as f64 / fps;
+            if start > until { break; }
+            if a == b { continue; }
+            let clip = &scene.project.segments[index];
+            let source = clip.source_start + (from-start).max(0.0)*clip.playback_rate;
+            if let Some(child) = clip.source_id.as_deref().and_then(|id| self.nested.get_mut(&sequence_key(id))) {
+                let end = clip.source_start + (until.min(b as f64/fps)-start)*clip.playback_rate;
+                child.compositor.prepare_range(source,end);
+            } else {
+                for file in segment_files(&scene.project,clip) {
+                    if !self.tracks.get(&file).is_some_and(|track| track.reaches(source)) {
+                        self.preparer.ask(&file,source);
+                    }
+                }
+            }
+        }
     }
 
     /// Draw output time `t` (seconds, clamped to the timeline) into `output`.
@@ -907,72 +1090,151 @@ impl Compositor {
         let budget = Budget { until: budget.map(|b| Instant::now() + b), tick: self.tick };
         let mut exact = true;
         self.wanted.clear();
+        self.active_children.clear();
         let scene = self.scene.as_mut().ok_or("Compositor not configured")?;
         let renderer = self.renderer.as_mut().ok_or("Compositor not configured")?;
         let gpu = &self.gpu;
         let p = &scene.project;
         let fps = scene.fps as f64;
-        let total = *scene.starts.last().unwrap();
+        let total = (p.output_duration() * fps).round() as u64;
         if total == 0 {
             return Err("Empty timeline".into());
         }
         // The clip under t, cut on whole frames as the export cuts.
         let t = t.clamp(0.0, (total - 1) as f64 / fps);
         let position = t * fps + 1e-6;
-        let i = (0..p.segments.len()).rev().find(|&i| scene.starts[i] as f64 <= position && scene.starts[i] < scene.starts[i + 1]).unwrap_or(0);
+        let i = scene.starts.partition_point(|&(_, end)| end as f64 <= position);
         let n = (t * fps).round() as u64;
-        let s = &p.segments[i];
-        let source_time = s.source_start + (t - scene.starts[i] as f64 / fps) * s.playback_rate;
-
-        let asset = p.source_for_segment(s);
-        let path = PathBuf::from(asset.map(|v| v.source_path.as_str()).unwrap_or(&p.source_path));
-        let tiles = asset.map(|v| &v.screens).unwrap_or(&p.screens);
-        let group = asset.map(|v| (v.width, v.height)).unwrap_or((p.width, p.height));
-        let place = p.segment_layout(s)?;
-        // Each layer: its file and its rectangle on the plane.
-        let layers: Vec<(PathBuf, [f32; 4])> = if tiles.len() > 1 {
-            let (kx, ky) = (place.width / group.0 as f64, place.height / group.1 as f64);
-            tiles
-                .iter()
-                .enumerate()
-                .map(|(k, t)| {
-                    let file = if k == 0 { path.clone() } else { PathBuf::from(&t.source_path) };
-                    (file, [(place.left + t.x * kx) as f32, (place.top + t.y * ky) as f32, (t.w * kx) as f32, (t.h * ky) as f32])
-                })
-                .collect()
-        } else {
-            vec![(path.clone(), [place.left as f32, place.top as f32, place.width as f32, place.height as f32])]
-        };
-        if layers.len() > dogsc_gpu::MAX_LAYERS {
-            return Err(format!("More than {} screens", dogsc_gpu::MAX_LAYERS));
+        let has_video = scene.starts.get(i).is_some_and(|&(start, _)| start as f64 <= position);
+        let segment = has_video.then(|| &p.segments[i]);
+        let source_time = segment.map_or(0.0, |s| s.source_start + (t-scene.starts[i].0 as f64/fps)*s.playback_rate);
+        let transition = has_video.then(|| p.video_transition(t,fps)).flatten();
+        if transition.is_some() || self.transition_was_active {renderer.invalidate_shadow();}
+        self.transition_was_active=transition.is_some();
+        if transition.is_some() && self.transition_planes.as_ref().is_none_or(|planes| planes.size != (scene.width,scene.height)) {
+            if let Some(old)=self.transition_planes.take() {
+                for texture in [&old.a,&old.b,&old.mixed] {renderer.release_output(texture);}
+            }
+            self.transition_planes=Some(TransitionPlanes::new(gpu,scene.width,scene.height)?);
         }
+        let samples: Vec<(usize,f64)> = match &transition {
+            Some(sample) => vec![(sample.left,sample.left_time),(sample.right,sample.right_time)],
+            None if has_video => vec![(i,source_time)], None => vec![],
+        };
+        let mut layers = Vec::new();
         // Clips coming up: prepared on the side (see Preparer); a prepared
         // track takes over when the one there would have to seek.
         self.preparer.collect();
-        for k in i + 1..p.segments.len() {
-            if scene.starts[k] as f64 / fps - t > PREPARE_AHEAD {
+        for k in (i + usize::from(has_video))..p.segments.len() {
+            if scene.starts[k].0 as f64 / fps - t > PREPARE_AHEAD {
                 break;
             }
             let next = &p.segments[k];
+            if let Some(child) = next.source_id.as_deref().and_then(|id| self.nested.get_mut(&sequence_key(id))) {
+                let start = scene.starts[k].0 as f64 / fps;
+                let span = (t + PREPARE_AHEAD - start).min(next.output_duration());
+                child.compositor.prepare_range(next.source_start, next.source_start + span * next.playback_rate);
+                continue;
+            }
             for file in segment_files(p, next) {
                 if !self.tracks.get(&file).is_some_and(|track| track.reaches(next.source_start)) {
                     self.preparer.ask(&file, next.source_start);
                 }
             }
         }
-        for (file, _) in &layers {
-            if !self.tracks.get(file).is_some_and(|track| track.reaches(source_time)) {
-                if let Some(prepared) = self.preparer.take(file, s.source_start, source_time) {
-                    if let Some(old) = self.tracks.insert(file.clone(), prepared) {
-                        self.preparer.close(old);
+        let mut prepared_sides=0;
+        for (side,(index,source_time)) in samples.into_iter().enumerate() {
+            let s=&p.segments[index];
+            let asset = p.source_for_segment(s);
+            let path = s.source_id.as_deref().filter(|id| p.is_timeline_object(id)).map(sequence_key)
+                .unwrap_or_else(|| PathBuf::from(asset.map(|v| v.source_path.as_str()).unwrap_or(&p.source_path)));
+            let tiles = asset.map(|v| &v.screens).unwrap_or(&p.screens);
+            let group = asset.map(|v| (v.width, v.height)).unwrap_or((p.width, p.height));
+            let place = p.segment_layout(s)?;
+            let angle = s.placement.as_ref().and_then(|v| v.extra.get("rotation"))
+                .and_then(|v| v.as_f64()).unwrap_or(0.0).to_radians();
+            let crop = s.extra.get("crop");
+            let edge = |key: &str, default: f64| crop.and_then(|v| v.get(key)).and_then(|v| v.as_f64()).unwrap_or(default);
+            let clip = [edge("x", 0.0), edge("y", 0.0), edge("width", 1.0), edge("height", 1.0)];
+            // Each layer: its file and its rectangle on the plane.
+            layers = if tiles.len() > 1 {
+                let (kx, ky) = (place.width / group.0 as f64, place.height / group.1 as f64);
+                tiles
+                    .iter()
+                    .enumerate()
+                    .map(|(k, t)| {
+                    let file = if k == 0 { path.clone() } else { PathBuf::from(&t.source_path) };
+                    let (w, h) = (t.w * kx, t.h * ky);
+                    let dx = t.x * kx + w / 2.0 - place.width / 2.0;
+                    let dy = t.y * ky + h / 2.0 - place.height / 2.0;
+                    let (sin, cos) = angle.sin_cos();
+                    let x = place.left + place.width / 2.0 + dx * cos - dy * sin - w / 2.0;
+                    let y = place.top + place.height / 2.0 + dx * sin + dy * cos - h / 2.0;
+                    (file, [x as f32, y as f32, w as f32, h as f32])
+                    })
+                    .collect()
+            } else {
+                vec![(path.clone(), [place.left as f32, place.top as f32, place.width as f32, place.height as f32])]
+            };
+
+            if layers.len() > dogsc_gpu::MAX_LAYERS {return Err("Too many video layers".into());}
+            let mut side_exact=true;
+            for (k, (file, _)) in layers.iter().enumerate() {
+                // Crop coordinates belong to the entire recording. Each tile
+                // samples only the portion of that rectangle in its own UVs.
+                let local_clip = if tiles.len() > 1 {
+                    let tile = &tiles[k];
+                    let (w, h) = (group.0 as f64, group.1 as f64);
+                    [(clip[0]*w-tile.x)/tile.w, (clip[1]*h-tile.y)/tile.h, clip[2]*w/tile.w, clip[3]*h/tile.h]
+                } else { clip }.map(|v| v as f32);
+                if let Some(child) = self.nested.get_mut(file) {
+                    self.active_children.push(file.clone());
+                    let remaining = budget.until.map(|end| end.saturating_duration_since(Instant::now()));
+                    side_exact &= child.compositor.render(source_time, Output::Rgba(&child.texture), remaining)?;
+                    child.source.clip = local_clip;
+                    child.source.rotation = angle as f32;
+                    continue;
+                }
+                if !self.tracks.get(file).is_some_and(|track| track.reaches(source_time)) {
+                    if let Some(prepared) = self.preparer.take(file, s.source_start, source_time) {
+                        if let Some(old) = self.tracks.insert(file.clone(), prepared) {
+                            self.preparer.close(old);
+                        }
                     }
                 }
+                if !self.tracks.contains_key(file) {
+                    self.tracks.insert(file.clone(), Track::open(gpu, &self.pool, file, self.engine.as_ref())?);
+                }
+                side_exact &= self.tracks.get_mut(file).unwrap().show(gpu, if transition.is_some() {0.0} else {s.source_start}, source_time, budget)?;
+                if let Some(track)=self.tracks.get_mut(file) {if let Some(shown)=track.shown {
+                    let source_extra=s.source_id.as_ref().and_then(|id|p.sources.iter().find(|v|&v.id==id)).map(|v|&v.extra).unwrap_or(&p.extra);
+                    track.cache[shown].source.corner_radius=source_extra.get("captureCornerRadius").and_then(|v|v.as_f64()).unwrap_or(0.0).clamp(0.0,256.0) as f32;
+                    track.cache[shown].source.clip=local_clip;
+                    track.cache[shown].source.rotation=angle as f32;
+                }}
+                self.wanted.push((file.clone(), s.source_start, source_time));
             }
-            if !self.tracks.contains_key(file) {
-                self.tracks.insert(file.clone(), Track::open(gpu, &self.pool, file)?);
+
+            if transition.is_some() {
+                let planes=self.transition_planes.as_ref().unwrap();
+                let frame=Frame::video_plane(layers.iter().filter_map(|(file,rect)|
+                    Some((self.nested.get(file).map(|n| &n.source).or_else(|| self.tracks.get(file).and_then(Track::source))?,*rect))).collect(),
+                    (p.width,p.height),(scene.width,scene.height));
+                renderer.render(gpu,&frame,Output::Rgba(if side==0 {&planes.a} else {&planes.b}))?;
+                prepared_sides+=1;
             }
-            exact &= self.tracks.get_mut(file).unwrap().show(gpu, s.source_start, source_time, budget)?;
-            self.wanted.push((file.clone(), s.source_start, source_time));
+            exact &= side_exact;
+            // Finish the first target before seeking the same decoder elsewhere.
+            // This guarantees progress with tiny preview decode budgets.
+            if !side_exact {break;}
+        }
+        if let Some(sample)=&transition {
+            use dogsc_core::{VideoTransitionKind as Kind, PushDirection as Direction};
+            let planes=self.transition_planes.as_ref().unwrap();
+            let kind=match sample.kind {Kind::Dissolve=>0.0,Kind::FadeBlack=>1.0,Kind::Push=>2.0};
+            let direction=match sample.direction {Direction::Left=>[1.0,0.0],Direction::Right=>[-1.0,0.0],Direction::Up=>[0.0,1.0],Direction::Down=>[0.0,-1.0]};
+            renderer.transition(gpu,&planes.source_a,if prepared_sides==2 {&planes.source_b} else {&planes.source_a},&planes.mixed,
+                if prepared_sides==2 {sample.progress as f32} else {0.0},kind,direction)?;
         }
         let decoded = Instant::now();
         let [_, _, cropw, croph] = scene.crop.map(|v| v as f64);
@@ -982,7 +1244,11 @@ impl Compositor {
         let geometry = p.screen_geometry(t, scene.width as f64, scene.height as f64, &scene.zooms)?;
         let z = geometry.zoom.scale;
         // A card at rest sits on whole pixels: crisp edges and border.
-        let at_rest = (z - 1.0).abs() < 1e-9 && geometry.opacity >= 1.0 && !p.screen_motion_active(t);
+        // The opening becomes opaque before its scale and perspective settle.
+        // Keep its projection and subpixel placement until the whole transform ends.
+        let at_rest = (z - 1.0).abs() < 1e-9
+            && p.opening_sample("screen", t) == OpeningSample::IDENTITY
+            && !p.screen_motion_active(t);
         let zoomed_screen = if at_rest {
             // As the export always placed it: position rounded, size even.
             let [x, y, w, h] = geometry.card;
@@ -993,7 +1259,7 @@ impl Compositor {
         // The cursor as macOS places it: over the card's content where its
         // point of the cropped plane is (none outside the crop), sized by the
         // canvas, not the zoom; moved with the card by its 3D motion.
-        let cursor = match scene.cursor.as_mut() {
+        let cursor = match scene.cursor.as_mut().filter(|_| has_video) {
             Some(c) => {
                 let size = c.size;
                 let (sprite, cursor) = c.at(t);
@@ -1014,21 +1280,23 @@ impl Compositor {
         };
         // The camera recording of this clip's source, placed as the editor
         // places it now, while the recording lasts (effects::camera's timing).
-        let timing = &p.resolve_source(s.source_id.as_deref())?.camera;
-        let camera_file = (p.camera.enabled && !timing.source_path.is_empty()).then(|| PathBuf::from(&timing.source_path));
-        let camera_start = ((s.source_start - timing.start_offset) * timing.time_scale + timing.source_start_time).max(0.0);
+        let (camera_file, camera_start) = if let Some(s) = segment {
+            let timing = &p.resolve_source(s.source_id.as_deref())?.camera;
+            ((p.camera.enabled && !timing.source_path.is_empty()).then(|| PathBuf::from(&timing.source_path)),
+             ((s.source_start - timing.start_offset) * timing.time_scale + timing.source_start_time).max(0.0))
+        } else { (None, 0.0) };
         let camera = match &camera_file {
             Some(file) => match p.effects_at(t, source_time, z).camera {
                 Some(c) if c.opacity > 0.0 && c.source_time >= 0.0 => {
                     if !self.tracks.contains_key(file) {
-                        self.tracks.insert(file.clone(), Track::open(gpu, &self.pool, file)?);
+                        self.tracks.insert(file.clone(), Track::open(gpu, &self.pool, file, self.engine.as_ref())?);
                     }
                     let track = self.tracks.get_mut(file).unwrap();
-                    if c.source_time < track.decoder.duration {
+                    if c.source_time < track.duration {
                         exact &= track.show(gpu, camera_start, c.source_time, budget)?;
                         self.wanted.push((file.clone(), camera_start, c.source_time));
                         // Placed as the editor places it (dogsc_core::camera_geometry).
-                        let aspect = track.decoder.width.max(1) as f64 / track.decoder.height.max(1) as f64;
+                        let aspect = track.width.max(1) as f64 / track.height.max(1) as f64;
                         let g = p.camera_geometry(t, scene.width as f64, scene.height as f64, z, aspect);
                         let opacity = if c.opacity > 0.0 { g.opacity } else { 0.0 };
                         Some((file, Camera {
@@ -1094,7 +1362,7 @@ impl Compositor {
         }
         // The focus effect as macOS draws it: sized by the zoomed screen's
         // short edge, blurred by the canvas' short edge.
-        let focus = scene.focus.as_ref().and_then(|prepared| prepared.sample(t)).and_then(|f| f.effects.focus).map(|f| {
+        let focus = scene.focus.as_ref().filter(|_| has_video).and_then(|prepared| prepared.sample(t)).and_then(|f| f.effects.focus).map(|f| {
             let short = (zoomed_screen[2].min(zoomed_screen[3]) as f64).max(1.0);
             let radius = short * f.size / 2.0;
             let linear = f.shape == "linear";
@@ -1110,7 +1378,7 @@ impl Compositor {
                 blur: (f.blur_radius * width.min(height) / 1080.0) as f32,
             }
         });
-        let redactions = redactions_at(p, t)?;
+        let redactions = if has_video { redactions_at(p, t)? } else { vec![] };
         if redactions.len() > dogsc_gpu::MAX_REDACTIONS {
             return Err(format!("More than {} redactions at once", dogsc_gpu::MAX_REDACTIONS));
         }
@@ -1127,13 +1395,13 @@ impl Compositor {
             SceneBackground::Aurora { scale, opacity } => Some(FrameBackground::Ready(dogsc_gpu::Background::Aurora { time: t as f32, scale: *scale, opacity: *opacity })),
             SceneBackground::Video { file, blur } => {
                 if !self.tracks.contains_key(file) {
-                    self.tracks.insert(file.clone(), Track::open(gpu, &self.pool, file)?);
+                    self.tracks.insert(file.clone(), Track::open(gpu, &self.pool, file, self.engine.as_ref())?);
                 }
                 let track = self.tracks.get_mut(file).unwrap();
-                let duration = track.decoder.duration.max(0.001);
+                let duration = track.duration.max(0.001);
                 let local = t.rem_euclid(duration);
                 exact &= track.show(gpu, 0.0, local, budget)?;
-                let (w, h) = (track.decoder.width.max(1) as f64, track.decoder.height.max(1) as f64);
+                let (w, h) = (track.width.max(1) as f64, track.height.max(1) as f64);
                 let k = (width / w).max(height / h);
                 let (vw, vh) = (width / k / w, height / k / h);
                 let fill = [((1.0 - vw) / 2.0) as f32, ((1.0 - vh) / 2.0) as f32, vw as f32, vh as f32];
@@ -1160,19 +1428,26 @@ impl Compositor {
             border_width: (scene.border_width as f64 * geometry.card_scale) as f32,
             border_color: scene.border_color,
             shadow,
-            layers: layers.iter().filter_map(|(file, rect)| Some((tracks[file].source()?, *rect))).collect(),
+            layers: if transition.is_some() {vec![(&self.transition_planes.as_ref().unwrap().source,[0.0,0.0,p.width as f32,p.height as f32])]}
+                else {layers.iter().filter_map(|(file, rect)| Some((self.nested.get(file).map(|n| &n.source).or_else(|| tracks.get(file).and_then(Track::source))?, *rect))).collect()},
             cursor,
-            chrome: scene.chrome,
+            cursor_frost: [
+                (p.cursor.size * width.min(height) / 1080.0 * 12.3 / 32.0) as f32,
+                (p.cursor.extra.get("frost").and_then(|v|v.as_f64()).unwrap_or(8.0).clamp(0.0,24.0)*width.min(height)/1080.0) as f32,
+                if p.cursor.style == "touch-glass" {2.0} else if p.cursor.style == "touch-dot" {1.0} else {0.0},
+                p.cursor.extra.get("opacity").and_then(|v|v.as_f64()).unwrap_or(0.55).clamp(0.0,1.0) as f32],
+            cursor_tint: hex_color(p.cursor.extra.get("color").and_then(|v|v.as_str()).unwrap_or("#E5EDF2")).unwrap_or([229,237,242,255]).map(|v|v as f32/255.0),
+            chrome: scene.chrome && has_video,
             insets,
             outer_radius,
-            background: match &background {
+            background: if p.canvas.background == "transparent" { dogsc_gpu::Background::Transparent { checkerboard: p.extra.get("previewCheckerboard").and_then(serde_json::Value::as_bool).unwrap_or(false) } } else { match &background {
                 Some(FrameBackground::Ready(b)) => *b,
                 Some(FrameBackground::Video { file, fill, blur }) => match tracks[file].source() {
                     Some(source) => dogsc_gpu::Background::Video { source, fill: *fill, blur: *blur },
                     None => dogsc_gpu::Background::Picture,
                 },
                 None => dogsc_gpu::Background::Picture,
-            },
+            } },
             motion,
             sprites,
             focus,
@@ -1180,7 +1455,8 @@ impl Compositor {
             camera: camera.and_then(|(file, c)| Some((tracks[file].source()?, c))),
             // Blur behind stickers in pixels of a 1080-pixel short edge.
             backdrop: Backdrop {
-                screen_hidden: sticker_backdrop.screen_suppression as f32,
+                dimming: sticker_backdrop.dimming as f32,
+                screen_hidden: if has_video { sticker_backdrop.screen_suppression as f32 } else { 1.0 },
                 camera_hidden: sticker_backdrop.camera_suppression as f32,
                 screen_blur: (sticker_backdrop.screen_blur * width.min(height) / 1080.0) as f32,
                 camera_blur: (sticker_backdrop.camera_blur * width.min(height) / 1080.0) as f32,
@@ -1234,6 +1510,13 @@ impl Compositor {
             }
             if budget.spent() {
                 return Ok(true);
+            }
+        }
+        for key in &self.active_children {
+            if let Some(child) = self.nested.get_mut(key) {
+                let remaining = budget.until.unwrap().saturating_duration_since(Instant::now());
+                if remaining.is_zero() { return Ok(true); }
+                more |= child.compositor.prefetch(remaining)?;
             }
         }
         // Prefetched pictures count against the memory too.

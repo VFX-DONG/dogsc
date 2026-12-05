@@ -2,9 +2,6 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <title>DogSC · 项目管理原型参考</title>
-    <link rel="stylesheet" href="./reference.css" />
-    <script defer src="./reference.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -22,12 +19,15 @@
         margin: 0;
       }
     </style>
+    <title>DogSC · 项目管理设计</title>
+    <link rel="stylesheet" href="reference.css" />
+    <script src="reference.js" defer></script>
   </head>
-  <body style="background-color: #212228">
+  <body style="background-color: #1f1f1fff">
     <div
       data-pencil-id="IQ8OM"
       data-pencil-name="04 · 项目管理窗口 / Graphite"
-      style="align-items: flex-start; background-color: #212228; border-radius: 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 0px; height: 472px; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #484D59; overflow: hidden; width: 900px"
+      style="align-items: flex-start; background-color: #1f1f1fff; border-radius: 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 0px; height: 608px; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #484D59; overflow: hidden; width: 900px"
     >
       <div
         data-pencil-id="WTXoJ"
@@ -64,7 +64,7 @@
         <div
           data-pencil-id="FQJlQ"
           data-pencil-name="搜索项目"
-          style="align-items: center; background-color: #1A1C22; border-radius: 5px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 8px; height: 28px; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #3D4553; padding: 0px 10px; width: 200px"
+          style="align-items: center; background-color: #1f2021ff; border-radius: 5px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 8px; height: 28px; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #3D4553; padding: 0px 10px; width: 200px"
         >
           <svg
             data-pencil-id="sC6rl"
@@ -121,22 +121,22 @@
       <div
         data-pencil-id="dY23x"
         data-pencil-name="项目工作区"
-        style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 12px; justify-content: flex-start; padding: 16px; width: 100%"
+        style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 12px; justify-content: flex-start; overflow: hidden; padding: 16px; position: relative; width: 100%"
       >
         <div
           data-pencil-id="FBh37"
           data-pencil-name="开始新工作"
-          style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 12px; height: 56px; justify-content: flex-start; width: 100%"
+          style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 12px; height: 56px; justify-content: flex-start; position: relative; width: 100%; z-index: 0"
         >
           <div
             data-pencil-id="KPjSX"
             data-pencil-name="新建项目"
-            style="align-items: center; background-color: #292D36; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 8px; height: 100%; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #3C4452; padding: 8px 10px"
+            style="align-items: center; background-color: #282a2eff; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 8px; height: 100%; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #4a4e54ff; padding: 8px 10px"
           >
             <div
               data-pencil-id="fmTxr"
               data-pencil-name="新建项目入口"
-              style="align-items: center; background-color: #314665; border-radius: 5px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 30px; justify-content: center; width: 30px"
+              style="align-items: center; background-color: #1b1d22; border-radius: 5px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 30px; justify-content: center; outline-offset: -0.5px; outline: 1px solid #4a4e545c; width: 30px"
             >
               <svg
                 data-pencil-id="WvEKD"
@@ -150,7 +150,7 @@
               >
                 <path
                   d="M6.90088 2.35156q-0.0957 0.01367-0.17432 0.05127-0.0752 0.03418-0.15381 0.12647-0.0752 0.08887-0.11279 0.16748-0.03418 0.0752-0.03418 0.32812l0 3.40088-3.66748 0-0.08545 0.04102q-0.22217 0.11279-0.30078 0.33838-0.0752 0.22217 0.00684 0.43408 0.05811 0.0957 0.14013 0.18115 0.08545 0.08203 0.16748 0.11963 0.08545 0.03418 0.33838 0.03418l3.40088 0 0 3.40088q0 0.25293 0.03418 0.33838 0.0376 0.08203 0.11963 0.16748 0.08545 0.08203 0.18799 0.1333 0.10596 0.04785 0.23242 0.04785 0.12646 0 0.229-0.04785 0.10596-0.05127 0.18799-0.1333 0.08545-0.08545 0.11963-0.16748 0.0376-0.08545 0.0376-0.33838l0-3.40088 3.40088 0q0.25293 0 0.33496-0.03418 0.08545-0.0376 0.16748-0.11963 0.08545-0.08545 0.1333-0.18799 0.05127-0.10596 0.05127-0.23242 0-0.12646-0.04102-0.23926-0.09912-0.19482-0.29394-0.29394l-0.08545-0.04102-3.66748 0 0-3.38721q0-0.2666-0.02734-0.32128-0.07178-0.19824-0.25293-0.30079-0.18115-0.10596-0.39307-0.06494z"
-                  fill="#BDD1F2"
+                  fill="#aeb5bfff"
                 ></path>
               </svg>
             </div>
@@ -178,12 +178,12 @@
           <div
             data-pencil-id="NaPqN"
             data-pencil-name="临时录制"
-            style="align-items: center; background-color: #292D36; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 8px; height: 100%; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #3C4452; padding: 8px 10px"
+            style="align-items: center; background-color: #282a2e; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 8px; height: 100%; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #4a4e54; padding: 8px 10px"
           >
             <div
               data-pencil-id="iwNuU"
               data-pencil-name="临时录制入口"
-              style="align-items: center; background-color: #1B1D22; border-radius: 5px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 30px; justify-content: center; outline-offset: -0.5px; outline: 1px solid #4E5059; width: 30px"
+              style="align-items: center; background-color: #1B1D22; border-radius: 5px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 30px; justify-content: center; outline-offset: -0.5px; outline: 1px solid #4f51595d; width: 30px"
             >
               <div
                 data-pencil-id="by8Jk"
@@ -215,12 +215,12 @@
           <div
             data-pencil-id="J8iHCZ"
             data-pencil-name="打开其他位置"
-            style="align-items: center; background-color: #292D36; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 8px; height: 100%; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #3C4452; padding: 8px 10px; width: 281px"
+            style="align-items: center; background-color: #282a2e; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 8px; height: 100%; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #4a4e54; padding: 8px 10px; width: 281px"
           >
             <div
               data-pencil-id="DjGwc"
               data-pencil-name="打开其他位置入口"
-              style="align-items: center; background-color: #1B1D22; border-radius: 5px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 30px; justify-content: center; width: 30px"
+              style="align-items: center; background-color: #222224ff; border-radius: 5px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 30px; justify-content: center; outline-offset: -0.5px; outline: 1px solid #4f51595c; width: 30px"
             >
               <svg
                 data-pencil-id="oFeo9"
@@ -263,7 +263,7 @@
         <div
           data-pencil-id="vLL8Q"
           data-pencil-name="项目列表工具栏"
-          style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 22px; justify-content: flex-start; width: 100%"
+          style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 22px; justify-content: flex-start; position: relative; width: 100%; z-index: 1"
         >
           <div
             data-pencil-id="tq6G5"
@@ -277,7 +277,7 @@
             data-pencil-name="6"
             style="box-sizing: border-box; color: #8290A5; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
           >
-            6
+            11
           </div>
           <div
             data-pencil-id="VMqxz"
@@ -286,390 +286,713 @@
           ></div>
         </div>
         <div
-          data-pencil-id="Ev2hv"
-          data-pencil-name="最近项目网格"
-          style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 10px; height: fit-content; justify-content: flex-start; width: 100%"
+          data-pencil-id="QvqSi"
+          data-pencil-name="项目列表视口 · 垂直滚动"
+          style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; justify-content: flex-start; overflow: hidden; position: relative; width: 100%; z-index: 2"
         >
           <div
-            data-pencil-id="m5lIDN"
-            data-pencil-name="项目行 1"
-            style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 138px; justify-content: flex-start; width: 100%"
+            data-pencil-id="Ev2hv"
+            data-pencil-name="最近项目网格"
+            style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 10px; height: fit-content; justify-content: flex-start; padding: 4px; width: 100%"
           >
             <div
-              data-pencil-id="o5RvW"
-              data-pencil-name="产品功能演示"
-              style="align-items: flex-start; background-color: #283247; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #789CCC; overflow: hidden"
+              data-pencil-id="m5lIDN"
+              data-pencil-name="项目行 1"
+              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 138px; justify-content: flex-start; width: 100%"
             >
               <div
-                data-pencil-id="SMQS6"
-                data-pencil-name="产品功能演示封面"
-                style="background-color: #171A20; background-image: url('images/thumbs/u1JfP6.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 93px; width: 100%"
-              ></div>
-              <div
-                data-pencil-id="AyKIt"
-                data-pencil-name="封面下方 · 名称时间与操作"
-                style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 4px; justify-content: flex-start; padding: 5px 7px; width: 100%"
+                data-pencil-id="o5RvW"
+                data-pencil-name="产品功能演示"
+                style="align-items: flex-start; background-color: #292929ff; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start; outline: 2px solid #AEBED4; overflow: hidden"
               >
                 <div
-                  data-pencil-id="H70DgG"
-                  data-pencil-name="名称与时间"
-                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 3px; height: fit-content; justify-content: flex-start"
+                  data-pencil-id="SMQS6"
+                  data-pencil-name="产品功能演示封面"
+                  style="background-color: #171A20; background-image: url('images/thumbs/u1JfP6.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 92.25px; width: 100%"
+                ></div>
+                <div
+                  data-pencil-id="AyKIt"
+                  data-pencil-name="封面下方 · 名称时间与操作"
+                  style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: 34px; justify-content: flex-start; padding: 4px 7px; width: 100%"
                 >
                   <div
-                    data-pencil-id="t8nMb"
-                    data-pencil-name="产品功能演示"
-                    style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 16px; text-align: left; width: 100%'
+                    data-pencil-id="H70DgG"
+                    data-pencil-name="名称与时间"
+                    style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 1px; height: fit-content; justify-content: flex-start"
                   >
-                    产品功能演示
+                    <div
+                      data-pencil-id="t8nMb"
+                      data-pencil-name="产品功能演示"
+                      style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 13px; text-align: left; width: 100%'
+                    >
+                      产品功能演示
+                    </div>
+                    <div
+                      data-pencil-id="cmOLY"
+                      data-pencil-name="今天 14:32"
+                      style='box-sizing: border-box; color: #96999F; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
+                    >
+                      今天 14:32 · 00:32
+                    </div>
                   </div>
                   <div
-                    data-pencil-id="cmOLY"
-                    data-pencil-name="今天 14:32"
-                    style='box-sizing: border-box; color: #94A2B8; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
+                    data-pencil-id="K9pdE"
+                    data-pencil-name="项目更多操作"
+                    style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 22px; justify-content: center; width: 20px"
                   >
-                    今天 14:32 · 00:32
+                    <svg
+                      data-pencil-id="b2vD5"
+                      data-pencil-name="ellipsis"
+                      data-icon-name="ellipsis"
+                      data-icon-set="lucide"
+                      viewBox="0 0 13.99993896484375 14"
+                      preserveAspectRatio="xMidYMid meet"
+                      xmlns="http://www.w3.org/2000/svg"
+                      style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                    >
+                      <path
+                        d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
+                        fill="#787C82"
+                      ></path>
+                    </svg>
                   </div>
                 </div>
+              </div>
+              <div
+                data-pencil-id="aWeOB"
+                data-pencil-name="产品功能演示"
+                style="align-items: flex-start; background-color: #292929ff; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start; outline: 1px solid #343940; overflow: hidden"
+              >
                 <div
-                  data-pencil-id="K9pdE"
-                  data-pencil-name="项目更多操作"
-                  style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 26px; justify-content: center; width: 22px"
+                  data-pencil-id="u602OI"
+                  data-pencil-name="产品功能演示封面"
+                  style="background-color: #171A20; background-image: url('images/thumbs/u1JfP6.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 92.25px; width: 100%"
+                ></div>
+                <div
+                  data-pencil-id="LUbNj"
+                  data-pencil-name="封面下方 · 名称时间与操作"
+                  style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: 34px; justify-content: flex-start; padding: 4px 7px; width: 100%"
                 >
-                  <svg
-                    data-pencil-id="b2vD5"
-                    data-pencil-name="ellipsis"
-                    data-icon-name="ellipsis"
-                    data-icon-set="lucide"
-                    viewBox="0 0 13.99993896484375 14"
-                    preserveAspectRatio="xMidYMid meet"
-                    xmlns="http://www.w3.org/2000/svg"
-                    style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                  <div
+                    data-pencil-id="CuDZo"
+                    data-pencil-name="名称与时间"
+                    style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 1px; height: fit-content; justify-content: flex-start"
                   >
-                    <path
-                      d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
-                      fill="#A7B6CD"
-                    ></path>
-                  </svg>
+                    <div
+                      data-pencil-id="dIXIW"
+                      data-pencil-name="产品功能演示"
+                      style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 13px; text-align: left; width: 100%'
+                    >
+                      产品功能演示
+                    </div>
+                    <div
+                      data-pencil-id="dxTgK"
+                      data-pencil-name="今天 14:32"
+                      style='box-sizing: border-box; color: #96999F; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
+                    >
+                      今天 14:32 · 00:32
+                    </div>
+                  </div>
+                  <div
+                    data-pencil-id="w5iX16"
+                    data-pencil-name="项目更多操作"
+                    style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 22px; justify-content: center; width: 20px"
+                  >
+                    <svg
+                      data-pencil-id="Isiwy"
+                      data-pencil-name="ellipsis"
+                      data-icon-name="ellipsis"
+                      data-icon-set="lucide"
+                      viewBox="0 0 13.99993896484375 14"
+                      preserveAspectRatio="xMidYMid meet"
+                      xmlns="http://www.w3.org/2000/svg"
+                      style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                    >
+                      <path
+                        d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
+                        fill="#787C82"
+                      ></path>
+                    </svg>
+                  </div>
+                </div>
+              </div>
+              <div
+                data-pencil-id="w3bTG"
+                data-pencil-name="产品功能演示"
+                style="align-items: flex-start; background-color: #292929ff; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start; outline: 1px solid #343940; overflow: hidden"
+              >
+                <div
+                  data-pencil-id="TG4OY"
+                  data-pencil-name="产品功能演示封面"
+                  style="background-color: #171A20; background-image: url('images/thumbs/u1JfP6.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 92.25px; width: 100%"
+                ></div>
+                <div
+                  data-pencil-id="z76D5"
+                  data-pencil-name="封面下方 · 名称时间与操作"
+                  style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: 34px; justify-content: flex-start; padding: 4px 7px; width: 100%"
+                >
+                  <div
+                    data-pencil-id="X9T85"
+                    data-pencil-name="名称与时间"
+                    style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 1px; height: fit-content; justify-content: flex-start"
+                  >
+                    <div
+                      data-pencil-id="jGBqa"
+                      data-pencil-name="产品功能演示"
+                      style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 13px; text-align: left; width: 100%'
+                    >
+                      产品功能演示
+                    </div>
+                    <div
+                      data-pencil-id="B70bc"
+                      data-pencil-name="今天 14:32"
+                      style='box-sizing: border-box; color: #96999F; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
+                    >
+                      今天 14:32 · 00:32
+                    </div>
+                  </div>
+                  <div
+                    data-pencil-id="hIw0w"
+                    data-pencil-name="项目更多操作"
+                    style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 22px; justify-content: center; width: 20px"
+                  >
+                    <svg
+                      data-pencil-id="DtIdt"
+                      data-pencil-name="ellipsis"
+                      data-icon-name="ellipsis"
+                      data-icon-set="lucide"
+                      viewBox="0 0 13.99993896484375 14"
+                      preserveAspectRatio="xMidYMid meet"
+                      xmlns="http://www.w3.org/2000/svg"
+                      style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                    >
+                      <path
+                        d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
+                        fill="#787C82"
+                      ></path>
+                    </svg>
+                  </div>
+                </div>
+              </div>
+              <div
+                data-pencil-id="Q2Mv3W"
+                data-pencil-name="产品功能演示"
+                style="align-items: flex-start; background-color: #292929ff; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start; outline: 1px solid #343940; overflow: hidden"
+              >
+                <div
+                  data-pencil-id="WmG0C"
+                  data-pencil-name="产品功能演示封面"
+                  style="background-color: #171A20; background-image: url('images/thumbs/u1JfP6.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 92.25px; width: 100%"
+                ></div>
+                <div
+                  data-pencil-id="S30Sp"
+                  data-pencil-name="封面下方 · 名称时间与操作"
+                  style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: 34px; justify-content: flex-start; padding: 4px 7px; width: 100%"
+                >
+                  <div
+                    data-pencil-id="H6cBd"
+                    data-pencil-name="名称与时间"
+                    style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 1px; height: fit-content; justify-content: flex-start"
+                  >
+                    <div
+                      data-pencil-id="BNubz"
+                      data-pencil-name="产品功能演示"
+                      style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 13px; text-align: left; width: 100%'
+                    >
+                      产品功能演示
+                    </div>
+                    <div
+                      data-pencil-id="cryDI"
+                      data-pencil-name="今天 14:32"
+                      style='box-sizing: border-box; color: #96999F; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
+                    >
+                      今天 14:32 · 00:32
+                    </div>
+                  </div>
+                  <div
+                    data-pencil-id="U5q41"
+                    data-pencil-name="项目更多操作"
+                    style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 22px; justify-content: center; width: 20px"
+                  >
+                    <svg
+                      data-pencil-id="rUliD"
+                      data-pencil-name="ellipsis"
+                      data-icon-name="ellipsis"
+                      data-icon-set="lucide"
+                      viewBox="0 0 13.99993896484375 14"
+                      preserveAspectRatio="xMidYMid meet"
+                      xmlns="http://www.w3.org/2000/svg"
+                      style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                    >
+                      <path
+                        d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
+                        fill="#787C82"
+                      ></path>
+                    </svg>
+                  </div>
+                </div>
+              </div>
+              <div
+                data-pencil-id="IzFv2"
+                data-pencil-name="产品功能演示"
+                style="align-items: flex-start; background-color: #292929ff; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start; outline: 1px solid #343940; overflow: hidden"
+              >
+                <div
+                  data-pencil-id="omx8d"
+                  data-pencil-name="产品功能演示封面"
+                  style="background-color: #171A20; background-image: url('images/thumbs/u1JfP6.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 92.25px; width: 100%"
+                ></div>
+                <div
+                  data-pencil-id="OYNNx"
+                  data-pencil-name="封面下方 · 名称时间与操作"
+                  style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: 34px; justify-content: flex-start; padding: 4px 7px; width: 100%"
+                >
+                  <div
+                    data-pencil-id="tws4r"
+                    data-pencil-name="名称与时间"
+                    style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 1px; height: fit-content; justify-content: flex-start"
+                  >
+                    <div
+                      data-pencil-id="QsxAI"
+                      data-pencil-name="产品功能演示"
+                      style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 13px; text-align: left; width: 100%'
+                    >
+                      产品功能演示
+                    </div>
+                    <div
+                      data-pencil-id="C0uCl"
+                      data-pencil-name="今天 14:32"
+                      style='box-sizing: border-box; color: #96999F; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
+                    >
+                      今天 14:32 · 00:32
+                    </div>
+                  </div>
+                  <div
+                    data-pencil-id="o3q3k"
+                    data-pencil-name="项目更多操作"
+                    style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 22px; justify-content: center; width: 20px"
+                  >
+                    <svg
+                      data-pencil-id="K0mIeI"
+                      data-pencil-name="ellipsis"
+                      data-icon-name="ellipsis"
+                      data-icon-set="lucide"
+                      viewBox="0 0 13.99993896484375 14"
+                      preserveAspectRatio="xMidYMid meet"
+                      xmlns="http://www.w3.org/2000/svg"
+                      style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                    >
+                      <path
+                        d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
+                        fill="#787C82"
+                      ></path>
+                    </svg>
+                  </div>
                 </div>
               </div>
             </div>
             <div
-              data-pencil-id="KuDh1"
-              data-pencil-name="新手上手教程"
-              style="align-items: flex-start; background-color: #272A32; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #3A404C; overflow: hidden"
+              data-pencil-id="QsJk7"
+              data-pencil-name="项目行 1"
+              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 138px; justify-content: flex-start; width: 100%"
             >
               <div
-                data-pencil-id="LgNWn"
-                data-pencil-name="新手上手教程封面"
-                style="background-color: #171A20; background-image: url('images/thumbs/tefDK.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 93px; width: 100%"
-              ></div>
-              <div
-                data-pencil-id="DiEBz"
-                data-pencil-name="封面下方 · 名称时间与操作"
-                style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 4px; justify-content: flex-start; padding: 5px 7px; width: 100%"
+                data-pencil-id="lvBvQ"
+                data-pencil-name="产品功能演示"
+                style="align-items: flex-start; background-color: #292929ff; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start; outline: 1px solid #343940; overflow: hidden"
               >
                 <div
-                  data-pencil-id="q9iS3"
-                  data-pencil-name="名称与时间"
-                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 3px; height: fit-content; justify-content: flex-start"
+                  data-pencil-id="a42M7M"
+                  data-pencil-name="产品功能演示封面"
+                  style="background-color: #171A20; background-image: url('images/thumbs/u1JfP6.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 92.25px; width: 100%"
+                ></div>
+                <div
+                  data-pencil-id="DJ7Fw"
+                  data-pencil-name="封面下方 · 名称时间与操作"
+                  style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: 34px; justify-content: flex-start; padding: 4px 7px; width: 100%"
                 >
                   <div
-                    data-pencil-id="eWsDv"
-                    data-pencil-name="新手上手教程"
-                    style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 16px; text-align: left; width: 100%'
+                    data-pencil-id="kRxC6"
+                    data-pencil-name="名称与时间"
+                    style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 1px; height: fit-content; justify-content: flex-start"
                   >
-                    新手上手教程
+                    <div
+                      data-pencil-id="V3Me4G"
+                      data-pencil-name="产品功能演示"
+                      style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 13px; text-align: left; width: 100%'
+                    >
+                      产品功能演示
+                    </div>
+                    <div
+                      data-pencil-id="KPOz0"
+                      data-pencil-name="今天 14:32"
+                      style='box-sizing: border-box; color: #96999F; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
+                    >
+                      今天 14:32 · 00:32
+                    </div>
                   </div>
                   <div
-                    data-pencil-id="bhCbC"
-                    data-pencil-name="昨天 18:06"
-                    style='box-sizing: border-box; color: #94A2B8; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
+                    data-pencil-id="rrbaP"
+                    data-pencil-name="项目更多操作"
+                    style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 22px; justify-content: center; width: 20px"
                   >
-                    昨天 18:06 · 02:18
+                    <svg
+                      data-pencil-id="bhbd1"
+                      data-pencil-name="ellipsis"
+                      data-icon-name="ellipsis"
+                      data-icon-set="lucide"
+                      viewBox="0 0 13.99993896484375 14"
+                      preserveAspectRatio="xMidYMid meet"
+                      xmlns="http://www.w3.org/2000/svg"
+                      style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                    >
+                      <path
+                        d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
+                        fill="#787C82"
+                      ></path>
+                    </svg>
                   </div>
                 </div>
+              </div>
+              <div
+                data-pencil-id="PGZYh"
+                data-pencil-name="新手上手教程"
+                style="align-items: flex-start; background-color: #292929ff; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start; outline: 1px solid #343940; overflow: hidden"
+              >
                 <div
-                  data-pencil-id="npw8Q"
-                  data-pencil-name="项目更多操作"
-                  style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 26px; justify-content: center; width: 22px"
+                  data-pencil-id="aF6UI"
+                  data-pencil-name="新手上手教程封面"
+                  style="background-color: #171A20; background-image: url('images/thumbs/tefDK.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 92.25px; width: 100%"
+                ></div>
+                <div
+                  data-pencil-id="PCcEL"
+                  data-pencil-name="封面下方 · 名称时间与操作"
+                  style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: 34px; justify-content: flex-start; padding: 4px 7px; width: 100%"
                 >
-                  <svg
-                    data-pencil-id="VRzgF"
-                    data-pencil-name="ellipsis"
-                    data-icon-name="ellipsis"
-                    data-icon-set="lucide"
-                    viewBox="0 0 13.99993896484375 14"
-                    preserveAspectRatio="xMidYMid meet"
-                    xmlns="http://www.w3.org/2000/svg"
-                    style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                  <div
+                    data-pencil-id="Jrm9t"
+                    data-pencil-name="名称与时间"
+                    style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 1px; height: fit-content; justify-content: flex-start"
                   >
-                    <path
-                      d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
-                      fill="#A7B6CD"
-                    ></path>
-                  </svg>
+                    <div
+                      data-pencil-id="IzetZ"
+                      data-pencil-name="新手上手教程"
+                      style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 13px; text-align: left; width: 100%'
+                    >
+                      新手上手教程
+                    </div>
+                    <div
+                      data-pencil-id="UY0z4"
+                      data-pencil-name="昨天 18:06"
+                      style='box-sizing: border-box; color: #96999F; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
+                    >
+                      昨天 18:06 · 02:18
+                    </div>
+                  </div>
+                  <div
+                    data-pencil-id="ExZgV"
+                    data-pencil-name="项目更多操作"
+                    style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 22px; justify-content: center; width: 20px"
+                  >
+                    <svg
+                      data-pencil-id="H44UCF"
+                      data-pencil-name="ellipsis"
+                      data-icon-name="ellipsis"
+                      data-icon-set="lucide"
+                      viewBox="0 0 13.99993896484375 14"
+                      preserveAspectRatio="xMidYMid meet"
+                      xmlns="http://www.w3.org/2000/svg"
+                      style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                    >
+                      <path
+                        d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
+                        fill="#787C82"
+                      ></path>
+                    </svg>
+                  </div>
+                </div>
+              </div>
+              <div
+                data-pencil-id="R7rJO"
+                data-pencil-name="每周设计分享"
+                style="align-items: flex-start; background-color: #292929ff; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start; outline: 1px solid #343940; overflow: hidden"
+              >
+                <div
+                  data-pencil-id="ez3GX"
+                  data-pencil-name="每周设计分享封面"
+                  style="background-color: #171A20; background-image: url('images/thumbs/QtliF.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 92.25px; width: 100%"
+                ></div>
+                <div
+                  data-pencil-id="WMzlt"
+                  data-pencil-name="封面下方 · 名称时间与操作"
+                  style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: 34px; justify-content: flex-start; padding: 4px 7px; width: 100%"
+                >
+                  <div
+                    data-pencil-id="SYAHw"
+                    data-pencil-name="名称与时间"
+                    style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 1px; height: fit-content; justify-content: flex-start"
+                  >
+                    <div
+                      data-pencil-id="RLmSu"
+                      data-pencil-name="每周设计分享"
+                      style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 13px; text-align: left; width: 100%'
+                    >
+                      每周设计分享
+                    </div>
+                    <div
+                      data-pencil-id="S4YrZ"
+                      data-pencil-name="10 月 08 日"
+                      style='box-sizing: border-box; color: #96999F; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
+                    >
+                      10 月 08 日 · 04:26
+                    </div>
+                  </div>
+                  <div
+                    data-pencil-id="oEkgk"
+                    data-pencil-name="项目更多操作"
+                    style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 22px; justify-content: center; width: 20px"
+                  >
+                    <svg
+                      data-pencil-id="U2GT1Y"
+                      data-pencil-name="ellipsis"
+                      data-icon-name="ellipsis"
+                      data-icon-set="lucide"
+                      viewBox="0 0 13.99993896484375 14"
+                      preserveAspectRatio="xMidYMid meet"
+                      xmlns="http://www.w3.org/2000/svg"
+                      style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                    >
+                      <path
+                        d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
+                        fill="#787C82"
+                      ></path>
+                    </svg>
+                  </div>
+                </div>
+              </div>
+              <div
+                data-pencil-id="JyM8i"
+                data-pencil-name="移动端交互演示"
+                style="align-items: flex-start; background-color: #292929ff; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start; outline: 1px solid #343940; overflow: hidden"
+              >
+                <div
+                  data-pencil-id="DYWwu"
+                  data-pencil-name="移动端交互演示封面"
+                  style="background-color: #171A20; background-image: url('images/thumbs/qIYsq.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 92.25px; width: 100%"
+                ></div>
+                <div
+                  data-pencil-id="U7DNYP"
+                  data-pencil-name="封面下方 · 名称时间与操作"
+                  style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: 34px; justify-content: flex-start; padding: 4px 7px; width: 100%"
+                >
+                  <div
+                    data-pencil-id="q8n5UI"
+                    data-pencil-name="名称与时间"
+                    style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 1px; height: fit-content; justify-content: flex-start"
+                  >
+                    <div
+                      data-pencil-id="DuiMS"
+                      data-pencil-name="移动端交互演示"
+                      style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 13px; text-align: left; width: 100%'
+                    >
+                      移动端交互演示
+                    </div>
+                    <div
+                      data-pencil-id="JGIzm"
+                      data-pencil-name="10 月 06 日"
+                      style='box-sizing: border-box; color: #96999F; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
+                    >
+                      10 月 06 日 · 01:08
+                    </div>
+                  </div>
+                  <div
+                    data-pencil-id="Jh77L"
+                    data-pencil-name="项目更多操作"
+                    style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 22px; justify-content: center; width: 20px"
+                  >
+                    <svg
+                      data-pencil-id="GAuxZ"
+                      data-pencil-name="ellipsis"
+                      data-icon-name="ellipsis"
+                      data-icon-set="lucide"
+                      viewBox="0 0 13.99993896484375 14"
+                      preserveAspectRatio="xMidYMid meet"
+                      xmlns="http://www.w3.org/2000/svg"
+                      style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                    >
+                      <path
+                        d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
+                        fill="#787C82"
+                      ></path>
+                    </svg>
+                  </div>
+                </div>
+              </div>
+              <div
+                data-pencil-id="X9iG26"
+                data-pencil-name="季度产品更新"
+                style="align-items: flex-start; background-color: #292929ff; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start; outline: 1px solid #343940; overflow: hidden"
+              >
+                <div
+                  data-pencil-id="CLXfp"
+                  data-pencil-name="季度产品更新封面"
+                  style="background-color: #171A20; background-image: url('images/thumbs/tefDK.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 92.25px; width: 100%"
+                ></div>
+                <div
+                  data-pencil-id="r5rj4U"
+                  data-pencil-name="封面下方 · 名称时间与操作"
+                  style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: 34px; justify-content: flex-start; padding: 4px 7px; width: 100%"
+                >
+                  <div
+                    data-pencil-id="fn1XB"
+                    data-pencil-name="名称与时间"
+                    style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 1px; height: fit-content; justify-content: flex-start"
+                  >
+                    <div
+                      data-pencil-id="P69c5"
+                      data-pencil-name="季度产品更新"
+                      style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 13px; text-align: left; width: 100%'
+                    >
+                      季度产品更新
+                    </div>
+                    <div
+                      data-pencil-id="AtyuR"
+                      data-pencil-name="10 月 03 日"
+                      style='box-sizing: border-box; color: #96999F; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
+                    >
+                      10 月 03 日 · 03:42
+                    </div>
+                  </div>
+                  <div
+                    data-pencil-id="NoM0X"
+                    data-pencil-name="项目更多操作"
+                    style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 22px; justify-content: center; width: 20px"
+                  >
+                    <svg
+                      data-pencil-id="g1rLI"
+                      data-pencil-name="ellipsis"
+                      data-icon-name="ellipsis"
+                      data-icon-set="lucide"
+                      viewBox="0 0 13.99993896484375 14"
+                      preserveAspectRatio="xMidYMid meet"
+                      xmlns="http://www.w3.org/2000/svg"
+                      style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                    >
+                      <path
+                        d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
+                        fill="#787C82"
+                      ></path>
+                    </svg>
+                  </div>
                 </div>
               </div>
             </div>
             <div
-              data-pencil-id="qazJE"
-              data-pencil-name="每周设计分享"
-              style="align-items: flex-start; background-color: #272A32; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #3A404C; overflow: hidden"
+              data-pencil-id="naysX"
+              data-pencil-name="项目行 2"
+              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 138px; justify-content: flex-start; width: 100%"
             >
               <div
-                data-pencil-id="IvQxx"
-                data-pencil-name="每周设计分享封面"
-                style="background-color: #171A20; background-image: url('images/thumbs/QtliF.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 93px; width: 100%"
-              ></div>
-              <div
-                data-pencil-id="KTSc0"
-                data-pencil-name="封面下方 · 名称时间与操作"
-                style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 4px; justify-content: flex-start; padding: 5px 7px; width: 100%"
+                data-pencil-id="y2DqpD"
+                data-pencil-name="临时录制 001"
+                style="align-items: flex-start; background-color: #292929ff; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start; outline: 1px solid #343940; overflow: hidden"
               >
                 <div
-                  data-pencil-id="Risv2"
-                  data-pencil-name="名称与时间"
-                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 3px; height: fit-content; justify-content: flex-start"
-                >
-                  <div
-                    data-pencil-id="QdU6o"
-                    data-pencil-name="每周设计分享"
-                    style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 16px; text-align: left; width: 100%'
-                  >
-                    每周设计分享
-                  </div>
-                  <div
-                    data-pencil-id="UsR3T"
-                    data-pencil-name="10 月 08 日"
-                    style='box-sizing: border-box; color: #94A2B8; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
-                  >
-                    10 月 08 日 · 04:26
-                  </div>
-                </div>
+                  data-pencil-id="B2n0Il"
+                  data-pencil-name="临时录制 001封面"
+                  style="background-color: #171A20; background-image: url('images/thumbs/u1JfP6.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 92.25px; width: 100%"
+                ></div>
                 <div
-                  data-pencil-id="OPFfG"
-                  data-pencil-name="项目更多操作"
-                  style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 26px; justify-content: center; width: 22px"
+                  data-pencil-id="iv00P"
+                  data-pencil-name="封面下方 · 名称时间与操作"
+                  style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: 34px; justify-content: flex-start; padding: 4px 7px; width: 100%"
                 >
-                  <svg
-                    data-pencil-id="kXpJN"
-                    data-pencil-name="ellipsis"
-                    data-icon-name="ellipsis"
-                    data-icon-set="lucide"
-                    viewBox="0 0 13.99993896484375 14"
-                    preserveAspectRatio="xMidYMid meet"
-                    xmlns="http://www.w3.org/2000/svg"
-                    style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                  <div
+                    data-pencil-id="I7hgt"
+                    data-pencil-name="名称与时间"
+                    style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 1px; height: fit-content; justify-content: flex-start"
                   >
-                    <path
-                      d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
-                      fill="#A7B6CD"
-                    ></path>
-                  </svg>
+                    <div
+                      data-pencil-id="U4MdFL"
+                      data-pencil-name="临时录制 001"
+                      style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 13px; text-align: left; width: 100%'
+                    >
+                      临时录制 001
+                    </div>
+                    <div
+                      data-pencil-id="xenL7"
+                      data-pencil-name="10 月 01 日"
+                      style='box-sizing: border-box; color: #96999F; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
+                    >
+                      10 月 01 日 · 00:54
+                    </div>
+                  </div>
+                  <div
+                    data-pencil-id="pa1DT"
+                    data-pencil-name="项目更多操作"
+                    style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 22px; justify-content: center; width: 20px"
+                  >
+                    <svg
+                      data-pencil-id="k8j4j"
+                      data-pencil-name="ellipsis"
+                      data-icon-name="ellipsis"
+                      data-icon-set="lucide"
+                      viewBox="0 0 13.99993896484375 14"
+                      preserveAspectRatio="xMidYMid meet"
+                      xmlns="http://www.w3.org/2000/svg"
+                      style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
+                    >
+                      <path
+                        d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
+                        fill="#787C82"
+                      ></path>
+                    </svg>
+                  </div>
                 </div>
               </div>
-            </div>
-            <div
-              data-pencil-id="Gdo0p"
-              data-pencil-name="移动端交互演示"
-              style="align-items: flex-start; background-color: #272A32; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #3A404C; overflow: hidden"
-            >
               <div
-                data-pencil-id="u5mgQ"
-                data-pencil-name="移动端交互演示封面"
-                style="background-color: #171A20; background-image: url('images/thumbs/qIYsq.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 93px; width: 100%"
+                data-pencil-id="AaUKE"
+                data-pencil-name="预留网格列 3"
+                style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start"
               ></div>
               <div
-                data-pencil-id="Q9m4vJ"
-                data-pencil-name="封面下方 · 名称时间与操作"
-                style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 4px; justify-content: flex-start; padding: 5px 7px; width: 100%"
-              >
-                <div
-                  data-pencil-id="cYYev"
-                  data-pencil-name="名称与时间"
-                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 3px; height: fit-content; justify-content: flex-start"
-                >
-                  <div
-                    data-pencil-id="N8whx"
-                    data-pencil-name="移动端交互演示"
-                    style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 16px; text-align: left; width: 100%'
-                  >
-                    移动端交互演示
-                  </div>
-                  <div
-                    data-pencil-id="ok1iB"
-                    data-pencil-name="10 月 06 日"
-                    style='box-sizing: border-box; color: #94A2B8; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
-                  >
-                    10 月 06 日 · 01:08
-                  </div>
-                </div>
-                <div
-                  data-pencil-id="tuUp0"
-                  data-pencil-name="项目更多操作"
-                  style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 26px; justify-content: center; width: 22px"
-                >
-                  <svg
-                    data-pencil-id="Z94FoY"
-                    data-pencil-name="ellipsis"
-                    data-icon-name="ellipsis"
-                    data-icon-set="lucide"
-                    viewBox="0 0 13.99993896484375 14"
-                    preserveAspectRatio="xMidYMid meet"
-                    xmlns="http://www.w3.org/2000/svg"
-                    style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
-                  >
-                    <path
-                      d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
-                      fill="#A7B6CD"
-                    ></path>
-                  </svg>
-                </div>
-              </div>
-            </div>
-            <div
-              data-pencil-id="pv6Jg"
-              data-pencil-name="季度产品更新"
-              style="align-items: flex-start; background-color: #272A32; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #3A404C; overflow: hidden"
-            >
-              <div
-                data-pencil-id="GVono"
-                data-pencil-name="季度产品更新封面"
-                style="background-color: #171A20; background-image: url('images/thumbs/tefDK.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 93px; width: 100%"
+                data-pencil-id="yf6Jw"
+                data-pencil-name="预留网格列 4"
+                style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start"
               ></div>
               <div
-                data-pencil-id="rkF9l"
-                data-pencil-name="封面下方 · 名称时间与操作"
-                style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 4px; justify-content: flex-start; padding: 5px 7px; width: 100%"
-              >
-                <div
-                  data-pencil-id="cpryD"
-                  data-pencil-name="名称与时间"
-                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 3px; height: fit-content; justify-content: flex-start"
-                >
-                  <div
-                    data-pencil-id="LFDD1"
-                    data-pencil-name="季度产品更新"
-                    style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 16px; text-align: left; width: 100%'
-                  >
-                    季度产品更新
-                  </div>
-                  <div
-                    data-pencil-id="yJCFD"
-                    data-pencil-name="10 月 03 日"
-                    style='box-sizing: border-box; color: #94A2B8; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 8px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 10px; text-align: left; width: 100%'
-                  >
-                    10 月 03 日 · 03:42
-                  </div>
-                </div>
-                <div
-                  data-pencil-id="Z5SUjV"
-                  data-pencil-name="项目更多操作"
-                  style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 26px; justify-content: center; width: 22px"
-                >
-                  <svg
-                    data-pencil-id="HTpr2"
-                    data-pencil-name="ellipsis"
-                    data-icon-name="ellipsis"
-                    data-icon-set="lucide"
-                    viewBox="0 0 13.99993896484375 14"
-                    preserveAspectRatio="xMidYMid meet"
-                    xmlns="http://www.w3.org/2000/svg"
-                    style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
-                  >
-                    <path
-                      d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
-                      fill="#A7B6CD"
-                    ></path>
-                  </svg>
-                </div>
-              </div>
+                data-pencil-id="zJDaK"
+                data-pencil-name="五列网格空位 4"
+                style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start"
+              ></div>
+              <div
+                data-pencil-id="dAesh"
+                data-pencil-name="五列网格空位 5"
+                style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start"
+              ></div>
             </div>
           </div>
-          <div
-            data-pencil-id="naysX"
-            data-pencil-name="项目行 2"
-            style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 138px; justify-content: flex-start; width: 100%"
+        </div>
+        <div
+          data-pencil-id="Xsn4T"
+          data-pencil-name="列表底部渐变 · 有溢出且未触底时显示"
+          style="align-items: center; background-image: linear-gradient(180deg, #1F1F1F00 0%, #1F1F1F70 70%, #1F1F1F 100%); background-repeat: no-repeat; background-size: 100% 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 0px; height: 38px; justify-content: flex-end; left: 16px; padding: 0px 0px 3px 0px; position: absolute; top: 506px; width: 868px; z-index: 3"
+        >
+          <svg
+            data-pencil-id="ZvgTG"
+            data-pencil-name="下方还有项目"
+            data-icon-name="chevron-down"
+            data-icon-set="lucide"
+            viewBox="0 0 13.99993896484375 14"
+            preserveAspectRatio="xMidYMid meet"
+            xmlns="http://www.w3.org/2000/svg"
+            style="box-sizing: border-box; flex-shrink: 0; height: 12px; width: 12px"
           >
-            <div
-              data-pencil-id="y2DqpD"
-              data-pencil-name="临时录制 001"
-              style="align-items: flex-start; background-color: #272A32; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #3A404C; overflow: hidden"
-            >
-              <div
-                data-pencil-id="B2n0Il"
-                data-pencil-name="临时录制 001封面"
-                style="background-color: #171A20; background-image: url('images/thumbs/u1JfP6.png'); background-position: center; background-repeat: no-repeat; background-size: contain; box-sizing: border-box; flex-shrink: 0; height: 93px; width: 100%"
-              ></div>
-              <div
-                data-pencil-id="iv00P"
-                data-pencil-name="封面下方 · 名称时间与操作"
-                style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 4px; justify-content: flex-start; padding: 5px 7px; width: 100%"
-              >
-                <div
-                  data-pencil-id="I7hgt"
-                  data-pencil-name="名称与时间"
-                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 3px; height: fit-content; justify-content: flex-start"
-                >
-                  <div
-                    data-pencil-id="U4MdFL"
-                    data-pencil-name="临时录制 001"
-                    style='box-sizing: border-box; color: #DCE3EF; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 16px; text-align: left; width: 100%'
-                  >
-                    临时录制 001
-                  </div>
-                  <div
-                    data-pencil-id="xenL7"
-                    data-pencil-name="10 月 01 日"
-                    style='box-sizing: border-box; color: #94A2B8; font-family: "Noto Sans SC", system-ui, sans-serif; font-size: 9px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 12px; text-align: left; width: 100%'
-                  >
-                    10 月 01 日 · 00:54
-                  </div>
-                </div>
-                <div
-                  data-pencil-id="pa1DT"
-                  data-pencil-name="项目更多操作"
-                  style="align-items: center; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 26px; justify-content: center; width: 22px"
-                >
-                  <svg
-                    data-pencil-id="k8j4j"
-                    data-pencil-name="ellipsis"
-                    data-icon-name="ellipsis"
-                    data-icon-set="lucide"
-                    viewBox="0 0 13.99993896484375 14"
-                    preserveAspectRatio="xMidYMid meet"
-                    xmlns="http://www.w3.org/2000/svg"
-                    style="box-sizing: border-box; flex-shrink: 0; height: 16px; width: 16px"
-                  >
-                    <path
-                      d="M2.77197 5.85156q-0.2666 0.01367-0.50244 0.18115-0.33838 0.22559-0.45801 0.59815-0.11621 0.36914 0.00684 0.7417 0.12646 0.36914 0.46484 0.6084 0.26318 0.18115 0.62891 0.18115 0.25293 0 0.44092-0.0752 0.18799-0.07861 0.37597-0.2666 0.19141-0.19141 0.26661-0.37939 0.07861-0.18799 0.07861-0.44092 0-0.25293-0.07861-0.44092-0.0752-0.18799-0.25635-0.37256-0.15381-0.15381-0.29395-0.22216-0.30762-0.15381-0.67334-0.1128z m4.10157 0q-0.2085 0.01367-0.37598 0.09912-0.23926 0.11279-0.3999 0.31446-0.16064 0.20166-0.23243 0.44091-0.02734 0.11279-0.02734 0.29395 0 0.18115 0.02734 0.29395 0.08545 0.30762 0.30762 0.5332 0.22559 0.22217 0.5332 0.30762 0.11279 0.02734 0.29395 0.02734 0.18115 0 0.29395-0.02734 0.30762-0.08545 0.52978-0.30762 0.22559-0.22559 0.31104-0.5332 0.02734-0.11279 0.02734-0.29395 0-0.18115-0.02734-0.29395-0.07178-0.23926-0.23243-0.44091-0.16064-0.20166-0.3999-0.31446-0.26318-0.14014-0.6289-0.09912z m4.07421 0q-0.39307 0.02734-0.70068 0.33496-0.16748 0.18457-0.24609 0.37256-0.0752 0.18799-0.0752 0.44092 0 0.25293 0.0752 0.44775 0.07861 0.19482 0.2666 0.3794 0.19141 0.18115 0.37939 0.25976 0.18799 0.0752 0.44092 0.0752 0.36572 0 0.62891-0.18115 0.33838-0.23926 0.46142-0.6084 0.12647-0.37256 0.00684-0.7417-0.11621-0.37256-0.46143-0.60156-0.3418-0.23242-0.77588-0.17774z"
-                      fill="#A7B6CD"
-                    ></path>
-                  </svg>
-                </div>
-              </div>
-            </div>
-            <div
-              data-pencil-id="AaUKE"
-              data-pencil-name="预留网格列 3"
-              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start"
-            ></div>
-            <div
-              data-pencil-id="yf6Jw"
-              data-pencil-name="预留网格列 4"
-              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start"
-            ></div>
-            <div
-              data-pencil-id="zJDaK"
-              data-pencil-name="五列网格空位 4"
-              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start"
-            ></div>
-            <div
-              data-pencil-id="dAesh"
-              data-pencil-name="五列网格空位 5"
-              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 100%; justify-content: flex-start"
-            ></div>
-          </div>
+            <path
+              d="M3.34619 4.68945q-0.25293 0.08545-0.37939 0.30762-0.04102 0.08545-0.04102 0.25293 0 0.16748 0.04785 0.25977 0.05127 0.08887 1.8628 1.9038 1.81494 1.81152 1.9038 1.8628 0.09229 0.04785 0.25977 0.04785 0.16748 0 0.25635-0.04785 0.09229-0.05127 1.90381-1.8628 1.81494-1.81494 1.86279-1.9038 0.05127-0.09229 0.05127-0.25977 0-0.16748-0.04102-0.25293-0.09912-0.16748-0.28027-0.2666-0.05811-0.02734-0.09912-0.04102-0.04102-0.01367-0.15381-0.01367-0.11279 0-0.15381 0.01367-0.04101 0.01367-0.11279 0.04102-0.09912 0.05811-1.66455 1.62695l-1.56885 1.56543-2.82666-2.81299q-0.31104-0.29395-0.42041-0.37939-0.08545-0.05469-0.19824-0.05469l-0.02735 0q-0.14014 0-0.18115 0.01367z"
+              fill="#929AA5"
+            ></path>
+          </svg>
         </div>
       </div>
     </div>

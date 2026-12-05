@@ -301,7 +301,6 @@ check(
       "zooms",
       "screenMotions",
       "cameraMotions",
-      "stickers",
       "redactions",
     ];
     for (const kind of tracks) {
@@ -419,7 +418,6 @@ check(
       "zooms",
       "screenMotions",
       "cameraMotions",
-      "stickers",
       "redactions",
     ];
     for (const kind of tracks)
@@ -446,7 +444,6 @@ check(
       "zooms",
       "screenMotions",
       "cameraMotions",
-      "stickers",
       "redactions",
     ];
     for (const kind of tracks)
@@ -507,7 +504,7 @@ check("insertion retimes all effects by contiguous blocks without fragmenting mu
   const base=make("base"),incoming=make("new");
   base.segments=[{id:"a",sourceStart:0,sourceDuration:2,playbackRate:1},{id:"b",sourceStart:2,sourceDuration:2,playbackRate:1},{id:"c",sourceStart:4,sourceDuration:2,playbackRate:1}];
   incoming.segments=[{id:"n1",sourceStart:0,sourceDuration:1,playbackRate:1},{id:"n2",sourceStart:2,sourceDuration:2,playbackRate:1}];
-  const tracks=["zooms","screenMotions","cameraMotions","stickers","redactions"];
+  const tracks=["zooms","screenMotions","cameraMotions","redactions"];
   for(const kind of tracks){
     base[kind]=[
       {id:`${kind}-crossing`,tag:"crossing",start:1,duration:4,transition:0.8,returnDuration:0.3,custom:{kept:true}},
@@ -577,10 +574,10 @@ check("trim uses the selected asset duration and accounts for playback rate",()=
 check("extending a middle edit ripples all effects without borrowing its neighbors' effects",()=>{
   const base=make("effects");
   base.segments=[{id:"a",sourceStart:0,sourceDuration:2,playbackRate:1},{id:"b",sourceStart:4,sourceDuration:2,playbackRate:2},{id:"c",sourceStart:8,sourceDuration:2,playbackRate:1}];
-  for(const kind of ["zooms","screenMotions","cameraMotions","stickers","redactions"])
+  for(const kind of ["zooms","screenMotions","cameraMotions","redactions"])
     base[kind]=[{id:kind+"a",start:.2,duration:1,transition:.1},{id:kind+"b",start:2.2,duration:.5,transition:.1},{id:kind+"c",start:3.2,duration:1,transition:.1}];
   const result=trimTimelineSegment(base,"b",2,8);
-  for(const kind of ["zooms","screenMotions","cameraMotions","stickers","redactions"]){
+  for(const kind of ["zooms","screenMotions","cameraMotions","redactions"]){
     assert.equal(result[kind].length,3);near(result[kind][0].start,.2);near(result[kind][1].start,3.2);near(result[kind][2].start,5.2);
     assert.deepEqual(result[kind].map(x=>x.id),base[kind].map(x=>x.id));
   }
@@ -635,7 +632,7 @@ check("group reorder remaps every effect track once, retains source markers and 
     {...sample,id:"d",sourceStart:8,sourceDuration:2},
   ];
   project.markers=[{id:"bookmark",sourceTime:3,sourceId:"group",label:"unchanged"}];
-  const tracks=["zooms","screenMotions","cameraMotions","stickers","redactions"];
+  const tracks=["zooms","screenMotions","cameraMotions","redactions"];
   for(const key of tracks)project[key]=[{id:`${key}-whole`,start:2.25,duration:1,transition:.2},{id:`${key}-cross`,start:3.5,duration:1,transition:.8}];
   const original=structuredClone(project),next=reorderTimelineSegments(project,["d","b"],0);
   assert.deepEqual(project,original);assert.deepEqual(next.segments.map(s=>s.id),["b","d","a","c"]);

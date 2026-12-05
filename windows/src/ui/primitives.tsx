@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useId, useRef, type ReactNode } from "react";
+import { Dialog as RadixDialog, ToggleGroup } from "radix-ui";
 import { X, type LucideIcon } from "lucide-react";
 import { t } from "../i18n";
 
@@ -36,6 +37,7 @@ export function Dialog({
   subtitle,
   icon: Icon,
   children,
+  headerActions,
   onClose,
   wide = false,
 }: {
@@ -43,31 +45,44 @@ export function Dialog({
   subtitle?: string;
   icon: LucideIcon;
   children: ReactNode;
+  headerActions?: ReactNode;
   onClose: () => void;
   wide?: boolean;
   className?: string;
 }) {
+  const returnFocus = useRef(document.activeElement as HTMLElement | null);
+  const descriptionId = useId();
   return (
-    <div
-      className="modal-overlay"
-      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
-    >
-      <section
+    <RadixDialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
+      <RadixDialog.Overlay className="modal-overlay graphite-overlay" />
+      <RadixDialog.Content
         className={`dialog ${wide ? "wide" : ""} ${className}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
+        aria-describedby={subtitle ? descriptionId : undefined}
+        onEscapeKeyDown={event => { if ((event.target as Element | null)?.closest?.("[data-escape-cancels-edit]")) event.preventDefault(); }}
+        onCloseAutoFocus={event => { event.preventDefault(); if (returnFocus.current?.isConnected) returnFocus.current.focus(); }}
       >
         <header>
-          <Icon size={27} />
+          <Icon size={16} />
           <div>
-            <h2>{title}</h2>
-            {subtitle && <p>{subtitle}</p>}
+            <RadixDialog.Title asChild><h2>{title}</h2></RadixDialog.Title>
+            {subtitle && <RadixDialog.Description asChild id={descriptionId}><p>{subtitle}</p></RadixDialog.Description>}
           </div>
+          {headerActions && <span className="dialog-header-actions">{headerActions}</span>}
           <IconButton icon={X} label={t("关闭")} onClick={onClose} />
         </header>
         {children}
-      </section>
-    </div>
+      </RadixDialog.Content>
+    </RadixDialog.Root>
   );
+}
+
+export function SegmentedControl<T extends string>({ value, onChange, label, options, disabled, className = "" }: {
+  value: T; onChange: (value: T) => void; label: string; disabled?: boolean; className?: string;
+  options: { value: T; label: ReactNode; title?: string }[];
+}) {
+  return <ToggleGroup.Root type="single" value={value} disabled={disabled} aria-label={label}
+    className={`segmented graphite-segmented ${className}`} onValueChange={next => { if (next) onChange(next as T); }}>
+    {options.map(option => <ToggleGroup.Item key={option.value} value={option.value} title={option.title}
+      className={option.value === value ? "selected" : ""}>{option.label}</ToggleGroup.Item>)}
+  </ToggleGroup.Root>;
 }

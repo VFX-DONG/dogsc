@@ -1,4 +1,5 @@
 /* Startup project manager: a full-window page above the editor. */
+.project-hub[tabindex="-1"]:focus-visible { outline: none; }
 .project-hub {
   position: fixed; z-index: 30; left: 50%; top: 50%; transform: translate(-50%, -50%);
   width: min(1120px, calc(100vw - 48px)); height: min(760px, calc(100vh - 48px));
@@ -27,6 +28,9 @@
   padding: 14px 16px; text-align: left; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
   color: var(--text); cursor: pointer; font: inherit;
 }
+.project-hub-action > :first-child { grid-column: 1; grid-row: 1 / 3; align-self: center; }
+.project-hub-action > strong { grid-column: 2; grid-row: 1; text-align: left; align-self: end; }
+.project-hub-action > small { grid-column: 2; grid-row: 2; text-align: left; align-self: start; }
 .project-hub-action > svg { grid-row: span 2; color: var(--muted); }
 .project-hub-action strong { font-size: 13px; }
 .project-hub-action small { font-size: 11px; color: var(--muted); }
@@ -43,6 +47,19 @@
 .project-hub-list { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 24px; }
 .project-hub-list h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 13px; font-weight: 600; }
 .project-hub-list h2 span { color: var(--muted); font-weight: 400; }
+.project-hub-filter { display: inline-flex; align-items: center; gap: 5px; margin-left: 10px; color: var(--muted); font-size: 11px; font-weight: 400; cursor: pointer; }
+.project-hub-filter input { width: 13px; height: 13px; margin: 0; accent-color: var(--accent-strong); }
+.project-hub-list h2 { flex-wrap: wrap; }
+.project-hub-list h2 .project-hub-cleanup { margin-left: auto; font-size: 11px; height: 26px; }
+.project-hub-list h2 .project-hub-cleanup span { color: inherit; }
+.project-hub-sheet > .project-cleanup-dialog { width: min(560px, calc(100% - 40px)); max-height: calc(100% - 40px); min-height: 0; grid-template-rows: auto auto minmax(0, 1fr); }
+.project-cleanup-list { overflow: auto; min-height: 0; max-height: 340px; margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: 5px; }
+.project-cleanup-list li { display: grid; gap: 4px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.project-cleanup-list li:last-child { border-bottom: 0; }
+.project-cleanup-list strong { font-size: 12px; overflow-wrap: anywhere; }
+.project-cleanup-list small { font-size: 11px; overflow-wrap: anywhere; }
+.project-cleanup-list .failed, .project-hub-sheet p.project-cleanup-failure { color: #e06b6b; }
+.project-cleanup-list .succeeded { color: #67b57c; }
 .project-hub-empty { display: grid; place-items: center; gap: 10px; padding: 64px 0; color: var(--muted); font-size: 12px; text-align: center; }
 
 .project-hub-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; }
@@ -78,7 +95,7 @@
 .project-card-meta em.current { background: var(--accent-strong, #2f6650); color: #fff; }
 
 .project-hub-menu {
-  position: fixed; z-index: 32; min-width: 200px; padding: 4px; border: 1px solid var(--border); border-radius: 6px;
+  position: absolute; z-index: 32; min-width: 200px; padding: 4px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--surface); box-shadow: var(--shadow);
 }
 .project-hub-menu button {
@@ -106,6 +123,7 @@
 .project-hub-sheet footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .project-hub-sheet .button.danger { background: #b42323; border-color: #b42323; color: #fff; }
 .project-card-preview { position: absolute; inset: 0; display: block; background: #000; }
+.project-card-placeholder { display: grid; place-items: center; background: var(--canvas); }
 .project-card-preview img, .project-card-preview video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .project-hub-sheet .project-hub-field { display: grid; gap: 6px; font-size: 12px; color: var(--muted); }
 .project-hub-sheet input { border: 1px solid var(--border); border-radius: 6px; background: var(--raised); color: var(--text); padding: 0 10px; }

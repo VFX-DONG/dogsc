@@ -66,6 +66,7 @@ Host: {host}
         camera: None,
         region: None,
         screens,
+        window_corner_radius: None,
     })?;
     thread::sleep(Duration::from_secs(seconds));
     let after = media.monitor_status().unwrap();

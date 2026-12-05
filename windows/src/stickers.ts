@@ -22,10 +22,11 @@ const AUTOMATIC_EXIT: Record<string, string> = {
 export const automaticExit = (animation: string) => AUTOMATIC_EXIT[animation] ?? animation;
 export const exitPreset = (s: Pick<Sticker, "animation" | "exitAnimation">) => s.exitAnimation ?? automaticExit(s.animation);
 
-export interface StickerBackdrop { screenSuppression: number; cameraSuppression: number; screenBlur: number; cameraBlur: number }
-const noBackdrop = (): StickerBackdrop => ({ screenSuppression: 0, cameraSuppression: 0, screenBlur: 0, cameraBlur: 0 });
+export interface StickerBackdrop { screenSuppression: number; cameraSuppression: number; screenBlur: number; cameraBlur: number; dimming: number }
+const noBackdrop = (): StickerBackdrop => ({ screenSuppression: 0, cameraSuppression: 0, screenBlur: 0, cameraBlur: 0, dimming: 0 });
 function backdropOf(s: Sticker, visibility: number): StickerBackdrop {
   return {
+    dimming: clamp(s.backdropDimming ?? 0, 0, 1) * visibility,
     screenSuppression: s.hidesScreen ? visibility : 0,
     cameraSuppression: s.hidesCamera ? visibility : 0,
     screenBlur: s.hidesScreen ? 0 : Math.max(s.backdropBlur, 0) * visibility,
@@ -33,12 +34,13 @@ function backdropOf(s: Sticker, visibility: number): StickerBackdrop {
   };
 }
 function merge(a: StickerBackdrop, o: StickerBackdrop) {
+  a.dimming = Math.max(a.dimming, o.dimming);
   a.screenSuppression = Math.max(a.screenSuppression, o.screenSuppression);
   a.cameraSuppression = Math.max(a.cameraSuppression, o.cameraSuppression);
   a.screenBlur = Math.max(a.screenBlur, o.screenBlur);
   a.cameraBlur = Math.max(a.cameraBlur, o.cameraBlur);
 }
-const isDefault = (b: StickerBackdrop) => !b.screenSuppression && !b.cameraSuppression && !b.screenBlur && !b.cameraBlur;
+const isDefault = (b: StickerBackdrop) => !b.screenSuppression && !b.cameraSuppression && !b.screenBlur && !b.cameraBlur && !b.dimming;
 
 export interface StickerScene {
   id: string;
@@ -148,6 +150,7 @@ export function stickersAt(project: Project, time: number, suppressInitialEntry 
       if (end <= start) continue;
       const a = backdropOf(entries[o].s, 1), b = backdropOf(entries[i].s, 1);
       const treatment = {
+        dimming: Math.min(a.dimming, b.dimming),
         screenSuppression: Math.min(a.screenSuppression, b.screenSuppression),
         cameraSuppression: Math.min(a.cameraSuppression, b.cameraSuppression),
         screenBlur: Math.min(a.screenBlur, b.screenBlur),
@@ -162,6 +165,7 @@ export function stickersAt(project: Project, time: number, suppressInitialEntry 
     if (joinContains(j, time)) {
       const t = curveProgress(j.curve, joinProgress(j, time));
       merge(backdrop, {
+        dimming: mix(j.outgoing.dimming, j.incoming.dimming, t),
         screenSuppression: mix(j.outgoing.screenSuppression, j.incoming.screenSuppression, t),
         cameraSuppression: mix(j.outgoing.cameraSuppression, j.incoming.cameraSuppression, t),
         screenBlur: mix(j.outgoing.screenBlur, j.incoming.screenBlur, t),

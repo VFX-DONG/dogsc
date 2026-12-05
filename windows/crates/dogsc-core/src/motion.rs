@@ -338,6 +338,7 @@ pub struct ZoomClip {
     pub scale: f64,
     pub focus: (f64, f64),
     pub automatic: bool,
+    pub centered: bool,
     pub easing: Easing,
     pub curve: BezierCurve,
     pub enter: f64,
@@ -397,6 +398,7 @@ pub fn resolve_zooms(zooms: &[Zoom], output_duration: f64) -> Vec<ZoomClip> {
                 scale: z.scale.max(1.0),
                 focus: (z.x, z.y),
                 automatic: z.origin == "automatic",
+                centered: z.extra.get("framing").and_then(serde_json::Value::as_str) == Some("screen"),
                 easing: z.easing,
                 curve: z.custom_curve,
                 enter: z.transition.clamp(0.0, 5.0),
@@ -431,6 +433,8 @@ pub fn resolve_zooms(zooms: &[Zoom], output_duration: f64) -> Vec<ZoomClip> {
 /// A transition between two framed viewports (manual zooms touching).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportTransition {
+    pub from_centered: bool,
+    pub to_centered: bool,
     pub from_scale: f64,
     pub from_focus: (f64, f64),
     pub to_scale: f64,
@@ -440,6 +444,7 @@ pub struct ViewportTransition {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ZoomSample {
+    pub centered: bool,
     pub scale: f64,
     pub focus: (f64, f64),
     /// How far an edge focus has moved toward the readable framing area.
@@ -451,7 +456,7 @@ pub struct ZoomSample {
 }
 impl Default for ZoomSample {
     fn default() -> Self {
-        Self { scale: 1.0, focus: (0.5, 0.5), framing_progress: 0.0, target_scale: 1.0, manual_transition: None, progress: 0.0 }
+        Self { centered: false, scale: 1.0, focus: (0.5, 0.5), framing_progress: 0.0, target_scale: 1.0, manual_transition: None, progress: 0.0 }
     }
 }
 
@@ -492,7 +497,7 @@ pub fn sample_zoom(
         .checked_sub(1)
         .map(|i| &clips[i])
         .filter(|previous| (previous.end - clip.start).abs() <= ADJACENCY)
-        .map(|previous| (previous.scale, zoom_target_focus(previous, inherited_automatic_focus)));
+        .map(|previous| (previous.scale, zoom_target_focus(previous, inherited_automatic_focus), previous.centered));
     let requested_enter = if inherited.is_some() && clip.enter <= 0.001 { motion.default_zoom_transition_duration } else { clip.enter };
     let enter = requested_enter.min(clip.duration());
     let progress = if enter > 0.001 && time < clip.start + enter {
@@ -507,14 +512,17 @@ pub fn sample_zoom(
     } else {
         0.0
     };
-    if let (Some((from_scale, from_focus)), true) = (inherited, time <= clip.end) {
+    if let (Some((from_scale, from_focus, from_centered)), true) = (inherited, time <= clip.end) {
         let scale = mix(from_scale, clip.scale, progress);
         return ZoomSample {
+            centered: clip.centered,
             scale,
             focus: (mix(from_focus.0, target.0, progress), mix(from_focus.1, target.1, progress)),
             framing_progress: 1.0,
             target_scale: scale,
-            manual_transition: (!clip.automatic).then_some(ViewportTransition {
+            manual_transition: (!clip.automatic || clip.centered || from_centered).then_some(ViewportTransition {
+                from_centered,
+                to_centered: clip.centered,
                 from_scale,
                 from_focus,
                 to_scale: clip.scale,
@@ -525,6 +533,7 @@ pub fn sample_zoom(
         };
     }
     ZoomSample {
+        centered: clip.centered,
         scale: mix(1.0, clip.scale, progress),
         focus: target,
         framing_progress: progress,
@@ -557,14 +566,14 @@ impl ZoomViewport {
     /// already covers it, which the zoomed screen must keep covering.
     pub fn make(sample: &ZoomSample, crop: [f64; 4], covering: Option<[f64; 4]>) -> Self {
         if let Some(t) = sample.manual_transition {
-            let framed = |scale, focus| {
+            let framed = |scale, focus, centered| {
                 Self::make(
-                    &ZoomSample { scale, focus, framing_progress: 1.0, ..ZoomSample::default() },
+                    &ZoomSample { scale, focus, centered, framing_progress: 1.0, ..ZoomSample::default() },
                     crop,
                     covering,
                 )
             };
-            let (from, to) = (framed(t.from_scale, t.from_focus), framed(t.to_scale, t.to_focus));
+            let (from, to) = (framed(t.from_scale, t.from_focus, t.from_centered), framed(t.to_scale, t.to_focus, t.to_centered));
             let p = t.progress.clamp(0.0, 1.0);
             return Self {
                 scale: mix(from.scale, to.scale, p),
@@ -575,12 +584,12 @@ impl ZoomViewport {
         let [cx, cy, cw, ch] = crop;
         let local = (((sample.focus.0 - cx) / cw).clamp(0.0, 1.0), ((sample.focus.1 - cy) / ch).clamp(0.0, 1.0));
         let inset = Self::FRAMING_INSET;
-        let destination = (local.0.clamp(inset, 1.0 - inset), local.1.clamp(inset, 1.0 - inset));
+        let destination = if sample.centered { (0.5,0.5) } else { (local.0.clamp(inset, 1.0 - inset), local.1.clamp(inset, 1.0 - inset)) };
         let progress = sample.framing_progress.clamp(0.0, 1.0);
         let desired = (mix(local.0, destination.0, progress), mix(local.1, destination.1, progress));
         let scaled = (0.5 + scale * (local.0 - 0.5), 0.5 + scale * (local.1 - 0.5));
         let mut translation = (desired.0 - scaled.0, desired.1 - scaled.1);
-        if let Some([vx, vy, vw, vh]) = covering {
+        if let Some([vx, vy, vw, vh]) = covering.filter(|_| !sample.centered) {
             translation.0 = translation.0.max(vx + vw - 0.5 - scale / 2.0).min(vx - 0.5 + scale / 2.0);
             translation.1 = translation.1.max(vy + vh - 0.5 - scale / 2.0).min(vy - 0.5 + scale / 2.0);
         }
@@ -591,7 +600,7 @@ impl ZoomViewport {
 impl Project {
     /// The zooms as evaluated over this project's output.
     pub fn resolved_zooms(&self) -> Vec<ZoomClip> {
-        resolve_zooms(&self.zooms, self.output_duration())
+        resolve_zooms(&self.zooms, self.video_duration())
     }
     /// The zoom at output `time` and how it frames the cropped screen (kept
     /// covering the screen's own rectangle). Prepare a `ZoomTrack` to sample
@@ -762,7 +771,7 @@ mod tests {
     }
     #[test]
     fn viewport_frames_edges_inside_the_safe_area() {
-        let s = ZoomSample { scale: 2.0, focus: (0.0, 1.0), framing_progress: 1.0, target_scale: 2.0, manual_transition: None, progress: 1.0 };
+        let s = ZoomSample { centered: false, scale: 2.0, focus: (0.0, 1.0), framing_progress: 1.0, target_scale: 2.0, manual_transition: None, progress: 1.0 };
         let v = ZoomViewport::make(&s, [0.0, 0.0, 1.0, 1.0], None);
         let (x, y) = v.apply((0.0, 1.0));
         assert!((x - 0.3).abs() < 1e-9 && (y - 0.7).abs() < 1e-9);

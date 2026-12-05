@@ -492,6 +492,7 @@ fn import_sticker(clip: &Value) -> CoreResult<Option<Sticker>> {
         shadow_offset_x: number("shadowOffsetX", d.shadow_offset_x),
         shadow_offset_y: number("shadowOffsetY", d.shadow_offset_y),
         backdrop_blur: number("backdropBlur", d.backdrop_blur),
+        backdrop_dimming: clip["backdropDimming"].as_f64().unwrap_or(0.0),
         backdrop_blur_includes_camera: clip["backdropBlurIncludesCamera"].as_bool().unwrap_or(false),
         hides_screen: clip["hidesScreen"].as_bool().unwrap_or(false),
         hides_camera: clip["hidesCamera"].as_bool().unwrap_or(false),
@@ -562,6 +563,7 @@ fn export_sticker(s: &Sticker) -> Value {
     v["enterDuration"] = json!(s.enter_duration);
     v["exitDuration"] = json!(s.exit_duration);
     v["backdropBlur"] = json!(s.backdrop_blur);
+    v["backdropDimming"] = json!(s.backdrop_dimming);
     v["backdropBlurIncludesCamera"] = json!(s.backdrop_blur_includes_camera);
     v["hidesScreen"] = json!(s.hides_screen);
     v["hidesCamera"] = json!(s.hides_camera);

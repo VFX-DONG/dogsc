@@ -1,13 +1,15 @@
 import { useState, type ReactNode } from "react";
+import { Tabs, Switch } from "radix-ui";
 import {
   Bug, ChevronRight, Code2, Coffee, Compass, ExternalLink, FileVideo, FolderOpen, Info, Keyboard, Languages,
-  LayoutPanelTop, LoaderCircle, Monitor, Moon, RefreshCw, Settings, SlidersHorizontal, Sun, X, type LucideIcon,
+  LayoutPanelTop, LoaderCircle, Monitor, Moon, RefreshCw, Settings, SlidersHorizontal, Sun, type LucideIcon,
 } from "lucide-react";
 import { t, type LanguagePreference } from "../i18n";
-import { Dialog, IconButton } from "../ui/primitives";
+import { Dialog } from "../ui/primitives";
 import { APP_EDITION, APP_NAME, APP_VERSION, ISSUES_URL, REPOSITORY_URL, UPSTREAM_URL } from "../appInfo";
 import type { UpdateResult } from "./updates";
 import "./settings.css";
+import { UI_SCALE_OPTIONS } from "../ui/uiScale";
 
 export type SettingsTab = "general" | "editor" | "shortcuts" | "about";
 export type ThemePreference = "system" | "light" | "dark";
@@ -21,6 +23,7 @@ const tabs: { id: SettingsTab; label: string; icon: LucideIcon }[] = [
 ];
 
 export const SHORTCUTS: { keys: string; action: string }[] = [
+  { keys: "Ctrl + U", action: "监视器模式" },
   { keys: "Space", action: "播放 / 暂停" },
   { keys: "← →", action: "逐帧前进 / 后退" },
   { keys: "S", action: "分割片段" },
@@ -62,7 +65,7 @@ function LinkRow({ icon: Icon, title, detail, onClick, chevron = false }: { icon
 }
 
 function Toggle({ checked, onChange, label, disabled }: { checked: boolean; onChange: (value: boolean) => void; label: string; disabled?: boolean }) {
-  return <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} className="settings-toggle" onClick={() => onChange(!checked)}><span /></button>;
+  return <Switch.Root checked={checked} onCheckedChange={onChange} aria-label={label} disabled={disabled} className="settings-toggle"><Switch.Thumb /></Switch.Root>;
 }
 
 function Card({ title, footer, children }: { title?: string; footer?: string; children: ReactNode }) {
@@ -107,6 +110,12 @@ export default function SettingsDialog(props: {
   language: LanguagePreference;
   onLanguageChange: (language: LanguagePreference) => void;
   onResetLayout: () => void;
+  uiScale: number;
+  onUiScaleChange: (value: number) => void;
+  layoutOptions: { id: string; label: string; checked: boolean; onChange: () => void }[];
+  showTimelineCache: boolean;
+  onTimelineCacheChange: (value: boolean) => void;
+  onOpenDiagnostics: () => void;
   mediaEngine: "ready" | "checking" | "browser";
   update: UpdateState;
   onCheckUpdate: () => void;
@@ -119,17 +128,18 @@ export default function SettingsDialog(props: {
   const result = update.result;
   return (
     <Dialog title={t("设置")} subtitle={`${APP_NAME} for ${APP_EDITION} · ${APP_VERSION}`} icon={Settings} onClose={props.onClose} className="settings-dialog">
-      <nav className="settings-tabs" role="tablist" aria-label={t("设置分类")}>
+      <Tabs.Root className="graphite-settings-content" value={tab} onValueChange={value => props.onTabChange(value as SettingsTab)}>
+      <Tabs.List className="settings-tabs" aria-label={t("设置分类")}>
         {tabs.map(({ id, label, icon: Icon }) => (
-          <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? "selected" : ""} onClick={() => props.onTabChange(id)}>
+          <Tabs.Trigger key={id} value={id} className={tab === id ? "selected" : ""}>
             <Icon size={15} />{t(label)}
-          </button>
+          </Tabs.Trigger>
         ))}
-      </nav>
-      <div className="settings-pages" role="tabpanel" key={tab}>
+      </Tabs.List>
+      <Tabs.Content className="settings-pages" value={tab} key={tab}>
         {tab === "general" && <>
           <Card title={t("存储")}>
-            <Row icon={FolderOpen} title={t("默认视频目录")} detail={props.defaultDirectory || t("系统视频文件夹 / DogSC")}>
+            <Row icon={FolderOpen} title={t("临时项目目录")} detail={props.defaultDirectory || t("系统视频文件夹 / DogSC")}>
               <button className="settings-pill" onClick={props.onChooseDirectory}>{t("更改…")}</button>
             </Row>
             <div className="settings-divider" />
@@ -162,6 +172,13 @@ export default function SettingsDialog(props: {
               </div>
             </Row>
             <div className="settings-divider" />
+            <Row icon={Monitor} title={t("界面大小")} detail={t("立即调整文字、按钮和面板大小，不改变导出画面。") }>
+              <select className="settings-scale" aria-label={t("界面大小")} value={props.uiScale} onChange={event => props.onUiScaleChange(Number(event.target.value))}>
+                {UI_SCALE_OPTIONS.map(value => <option key={value} value={value}>{value}%{value === 100 ? " · " + t("默认") : ""}</option>)}
+              </select>
+              <button className="settings-pill" disabled={props.uiScale === 100} onClick={() => props.onUiScaleChange(100)}>{t("重置")}</button>
+            </Row>
+            <div className="settings-divider" />
             <Row icon={Languages} title={t("界面语言")} detail={t("更改立即生效，录制条与备忘录同步切换。")}>
               <div className="settings-segmented" role="radiogroup" aria-label={t("界面语言")}>
                 {([["system", "跟随系统"], ["zh", "简体中文"], ["en", "English"]] as const).map(([value, label]) => (
@@ -171,9 +188,11 @@ export default function SettingsDialog(props: {
             </Row>
           </Card>
           <Card title={t("编辑窗口布局")}>
-            <Row icon={LayoutPanelTop} title={t("区域布局")} detail={layoutReset ? t("已恢复默认区域与尺寸") : t("素材、参数、时间轴和状态栏可在「视图」菜单中显示或隐藏。")}>
+            <Row icon={LayoutPanelTop} title={t("区域布局")} detail={layoutReset ? t("已恢复默认区域与尺寸") : t("选择要显示的面板，随时可以恢复默认布局。")}>
               <button className="settings-pill" onClick={() => { props.onResetLayout(); setLayoutReset(true); }}>{layoutReset ? t("已重置") : t("重置布局")}</button>
             </Row>
+            {props.layoutOptions.map(option => <Row key={option.id} icon={LayoutPanelTop} title={option.label}><Toggle label={option.label} checked={option.checked} onChange={option.onChange} /></Row>)}
+            <Row icon={Monitor} title={t("显示时间轴缓存范围")}><Toggle label={t("显示时间轴缓存范围")} checked={props.showTimelineCache} onChange={props.onTimelineCacheChange} /></Row>
           </Card>
         </>}
         {tab === "shortcuts" && (
@@ -217,12 +236,15 @@ export default function SettingsDialog(props: {
             <div className="settings-divider" />
             <LinkRow icon={Code2} title={t("DogSC 原版源码 (macOS)")} detail={UPSTREAM_URL.replace("https://", "")} onClick={() => props.onOpenUrl(UPSTREAM_URL)} />
             <div className="settings-divider" />
+            <LinkRow icon={Bug} title={t("录制诊断报告…")} detail={t("查看录制日志与运行信息")} onClick={props.onOpenDiagnostics} />
+            <div className="settings-divider" />
             <LinkRow icon={Bug} title={t("反馈与建议")} detail={t("提交 Issue、Bug 反馈或新功能想法")} onClick={() => props.onOpenUrl(ISSUES_URL)} />
             <div className="settings-divider" />
             <LinkRow icon={Coffee} title={t("自愿赞赏支持")} detail={t("请原作者喝杯咖啡")} chevron onClick={props.onOpenSupport} />
           </Card>
         </>}
-      </div>
+      </Tabs.Content>
+      </Tabs.Root>
       <footer>
         <span className="fine-print">{t("沿用 DogSC 的录制与剪辑体验")}</span>
         <button className="button primary" onClick={props.onClose}>{t("完成")}</button>
@@ -235,17 +257,11 @@ export default function SettingsDialog(props: {
 export function SupportSheet({ onClose }: { onClose: () => void }) {
   const [failed, setFailed] = useState(false);
   return (
-    <div className="modal-overlay" onMouseDown={event => event.target === event.currentTarget && onClose()}>
-      <section className="support-sheet" role="dialog" aria-modal="true" aria-label={t("请我喝杯咖啡")}>
-        <header>
-          <strong>{t("请我喝杯咖啡")}</strong>
-          <IconButton icon={X} label={t("关闭赞赏码")} onClick={onClose} />
-        </header>
+    <Dialog title={t("请我喝杯咖啡")} icon={Coffee} onClose={onClose} className="support-sheet">
         {failed ? <div className="support-fallback">{t("赞赏码暂时无法显示")}</div>
           : <img src="/support/appreciation-code.jpg" alt={t("赞赏码")} title={t("使用手机扫描图片中的赞赏码")} onError={() => setFailed(true)} />}
         <p>{t("免费开源 · 自愿支持")}</p>
-      </section>
-    </div>
+    </Dialog>
   );
 }
 

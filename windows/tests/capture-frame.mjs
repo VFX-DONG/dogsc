@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 let active;
+globalThis.window = { devicePixelRatio: 1 };
 globalThis.__captureTestHooks = {
   useState(initial) {
     const host = active,

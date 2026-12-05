@@ -69,6 +69,22 @@ export function subtitleStyle(project: Pick<Project, "subtitleStyle">, subtitle?
   return { ...DEFAULT_SUBTITLE_STYLE, ...(project.subtitleStyle as Partial<SubtitleStyle> | undefined), ...subtitle?.style };
 }
 
+/** An explicit all-subtitles edit replaces only the fields being edited. */
+export function applySubtitleStyle(project: Project, id: string | undefined, patch: Partial<SubtitleStyle>) {
+  if (id !== undefined) {
+    const item = project.subtitles?.find(value => value.id === id);
+    if (item) item.style = { ...item.style, ...patch };
+    return;
+  }
+  project.subtitleStyle = { ...project.subtitleStyle, ...patch };
+  const keys = Object.keys(patch) as (keyof SubtitleStyle)[];
+  for (const item of project.subtitles ?? []) {
+    if (!item.style) continue;
+    for (const key of keys) delete item.style[key];
+    if (!Object.keys(item.style).length) delete item.style;
+  }
+}
+
 export function makeSubtitle(time: number, timelineDuration: number, text = ""): Subtitle {
   const room = timelineDuration > time ? timelineDuration - time : 3;
   return { id: uid(), start: Math.max(0, time), duration: Math.max(0.3, Math.min(3, room)), text, transition: 0 };
@@ -119,9 +135,23 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, maxWidth: number) {
     let line = "";
     // CJK wraps per character; other scripts break at spaces when possible.
     for (const token of paragraph.match(/[　-鿿＀-￯]|[^\s　-鿿＀-￯]+|\s+/g) || [""]) {
-      const next = line + token;
-      if (line && ctx.measureText(next).width > maxWidth) { lines.push(line.trimEnd()); line = token.trimStart(); }
-      else line = next;
+      if (ctx.measureText(line + token).width <= maxWidth) {
+        line += token;
+        continue;
+      }
+      if (line.trim()) lines.push(line.trimEnd());
+      line = token.trimStart();
+      if (ctx.measureText(line).width <= maxWidth) continue;
+      // Break an oversized word or URL only at complete graphemes.
+      const parts = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(line);
+      line = "";
+      for (const {segment} of parts) {
+        if (line && ctx.measureText(line + segment).width > maxWidth) {
+          lines.push(line);
+          line = "";
+        }
+        line += segment;
+      }
     }
     lines.push(line);
   }

@@ -62,8 +62,8 @@ impl Project {
         let width = source.width as f64 * base * placement.scale;
         let height = source.height as f64 * base * placement.scale;
         Ok(SegmentLayout {
-            left: (self.width as f64 - width) * placement.position_x,
-            top: (self.height as f64 - height) * placement.position_y,
+            left: (self.width as f64 - width) * placement.position_x + placement.extra.get("offsetX").and_then(|v|v.as_f64()).unwrap_or(0.0)*self.width as f64,
+            top: (self.height as f64 - height) * placement.position_y + placement.extra.get("offsetY").and_then(|v|v.as_f64()).unwrap_or(0.0)*self.height as f64,
             width,
             height,
         })
@@ -77,9 +77,9 @@ impl Project {
         y: f64,
     ) -> CoreResult<(f64, f64)> {
         let layout = self.segment_layout(segment)?;
-        Ok((
-            (layout.left + x * layout.width) / self.width as f64,
-            (layout.top + y * layout.height) / self.height as f64,
-        ))
+        let angle=segment.placement.as_ref().and_then(|p|p.extra.get("rotation")).and_then(|v|v.as_f64()).unwrap_or(0.0).to_radians();
+        let (dx,dy)=((x-0.5)*layout.width,(y-0.5)*layout.height);
+        Ok(((layout.left+layout.width/2.0+dx*angle.cos()-dy*angle.sin())/self.width as f64,
+            (layout.top+layout.height/2.0+dx*angle.sin()+dy*angle.cos())/self.height as f64))
     }
 }

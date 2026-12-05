@@ -14,9 +14,13 @@ cbuffer Frame : register(b0) {
     float4 shadow;        // offset x, offset y (output px), opacity, enabled
     float4 misc;          // corner radius, border width (output px), layer count, cursor shown
     float4 cursor_rect;   // cursor sprite before the screen motion (output px): x, y, w, h
+    float4 cursor_frost; // radius, blur px, material mode, opacity
+    float4 cursor_tint;
     float4 layers[16];    // video layers on the plane: x, y, w, h
     float4 layer_texels[16]; // texture size of each layer: w, h, 1/w, 1/h
     float4 layer_colors[16]; // per layer: BT.709 matrix (else BT.601), full range
+    float4 layer_clip[16];
+    float4 layer_shape[16];
     float4 blur;          // direction x, direction y (texels), sigma, radius (texels)
     float4 warp[3];       // output pixel -> pixel before the screen motion (homography rows)
     float4 extra;         // motion opacity, chrome shown, motion on, sprites in this batch
@@ -27,7 +31,7 @@ cbuffer Frame : register(b0) {
     float4 focus_c;       // dimming, blurred canvas ready, focus on, projected
     float4 focus_d;       // projection rectangle (output px): x, y, w, h
     float4 redactions[16]; // per redaction: rectangle on the plane x, y, w, h
-    float4 redaction_params[16]; // style (1 black, 2 pixelate, 3 blur), opacity, grid columns, rows
+    float4 redaction_params[16]; // spotlight: 4, effective dimming, progress, corner radius
     float4 region;        // the plane rectangle a region pass draws; redaction count
     float4 camera_rect;   // picture-in-picture camera: x, y, width, height (output px)
     float4 camera_params; // opacity, mirrored, shown, corner radius (output px)
@@ -37,6 +41,7 @@ cbuffer Frame : register(b0) {
     float4 sprite_shadow[8]; // per sprite: shadow offset x, y (output px, before its rotation), styled card
     float4 sprite_border[8]; // per sprite: border colour (straight rgb, alpha)
     float4 backdrop;      // screen hidden, camera hidden (0..1), blurred canvas ready, blurred camera ready
+    float4 backdrop_tone; // backdrop dimming; alpha remains unchanged
     float4 camera_content; // the visible part of the camera picture: u, v, width, height (0..1)
     float4 camera_style;  // border width, shadow opacity, shadow sigma, shadow offset y (output px)
     float4 frame_insets;  // the frame around the screen content: top, right, bottom, left (output px)
@@ -69,6 +74,7 @@ Texture2D<float4> camera_blurred : register(t68);   // the camera layer, blurred
 Texture2D<float4> pattern_tile : register(t69);     // premultiplied, one tile at twice its size
 Texture2D<float> bg_luma : register(t70);
 Texture2D<float2> bg_chroma : register(t71);
+Texture2D<float4> layer_rgba[16] : register(t72);
 SamplerState linear_clamp : register(s0);
 SamplerState linear_border : register(s1);      // transparent outside
 SamplerState linear_wrap : register(s2);
@@ -181,10 +187,15 @@ float4 layers_at(float2 plane, float2 plane_per_pixel) {
     [unroll] for (int i = 0; i < 16; i++) {
         if (i < count) {
             float4 r = layers[i];
-            if (all(plane >= r.xy) && all(plane <= r.xy + r.zw)) {
-                float2 uv = (plane - r.xy) / r.zw;
+            float2 delta=plane-(r.xy+r.zw*0.5);float sn=sin(layer_colors[i].w),cs=cos(layer_colors[i].w);
+            float2 uv=float2(delta.x*cs+delta.y*sn,-delta.x*sn+delta.y*cs)/r.zw+0.5;
+            if (all(uv >= 0) && all(uv <= 1)) {
                 float2 footprint = plane_per_pixel * layer_texels[i].xy / r.zw;
-                content = float4(sample_nv12(layer_luma[i], layer_chroma[i], layer_texels[i], layer_colors[i], uv, footprint), 1);
+                if (all(uv >= layer_clip[i].xy) && all(uv <= layer_clip[i].xy + layer_clip[i].zw)) {
+                    float4 picture = layer_colors[i].z > 0 ? layer_rgba[i].SampleLevel(linear_clamp, uv, 0) : float4(sample_nv12(layer_luma[i], layer_chroma[i], layer_texels[i], layer_colors[i], uv, footprint), 1);
+                    if(layer_shape[i].x>0) picture *= saturate(0.5-rounded_box((uv-0.5)*layer_texels[i].xy,layer_texels[i].xy*0.5,layer_shape[i].x));
+                    content = picture + content * (1-picture.a);
+                }
             }
         }
     }
@@ -223,9 +234,29 @@ float4 plane_content(float2 plane, float2 plane_per_pixel) {
 
 // The cursor at p (before the screen motion), premultiplied: over the screen,
 // its chrome and border, not clipped by them.
+float4 screen_layer(float2 p, float stretch);
 float4 cursor_layer(float2 p) {
     if (misc.w <= 0 || any(p < cursor_rect.xy) || any(p > cursor_rect.xy + cursor_rect.zw)) return 0;
-    return cursor_sprite.SampleLevel(linear_clamp, (p - cursor_rect.xy) / cursor_rect.zw, 0);
+    float4 original = cursor_sprite.SampleLevel(linear_clamp, (p - cursor_rect.xy) / cursor_rect.zw, 0);
+    if (cursor_frost.z < 0.5) return original;
+    float2 d = p - (cursor_rect.xy + cursor_rect.zw * 0.5);
+    float radius = max(1, cursor_frost.x), distance = length(d);
+    float edge = saturate(radius + 0.5 - distance);
+    if (edge <= 0) return original * cursor_frost.w;
+    float3 tint = cursor_tint.rgb;
+    if (cursor_frost.z > 1.5) {
+        float4 below = 0;
+        [loop] for (int y=-2; y<=2; y++) { [loop] for (int x=-2; x<=2; x++) { below += screen_layer(p + float2(x,y)*cursor_frost.y*0.65, 1); } }
+        below /= 25;
+        tint = lerp(below.a > 0.001 ? below.rgb / below.a : tint, tint, 0.24);
+        float rim = pow(saturate(distance / radius), 14);
+        float highlight = saturate(0.55 - dot(d/radius,float2(0.35,0.55)));
+        tint = lerp(tint, 1, rim * (0.22 + 0.55 * highlight));
+        tint += 0.035 * highlight;
+    }
+    float opacity = cursor_frost.w * edge;
+    return float4(tint * opacity, opacity);
+
 }
 
 // The screen layer at output pixel p: premultiplied colour and alpha. The
@@ -323,6 +354,22 @@ float4 ps_scale(VertexOut v) : SV_Target {
     return sum / (taps.x * taps.y);
 }
 
+// region: progress, kind (0 dissolve, 1 through black, 2 push), direction.
+// Inputs and output are premultiplied, including transparent child timelines.
+float4 ps_transition(VertexOut v) : SV_Target {
+    float p=saturate(region.x);
+    if (region.y > 1.5) {
+        float2 a=v.uv+region.zw*p, b=v.uv+region.zw*(p-1);
+        float4 ca=all(a>=0)&&all(a<1) ? scale_source.SampleLevel(linear_border,a,0) : 0;
+        float4 cb=all(b>=0)&&all(b<1) ? composed.SampleLevel(linear_border,b,0) : 0;
+        return ca+cb;
+    }
+    float4 a=scale_source.SampleLevel(linear_clamp,v.uv,0);
+    float4 b=composed.SampleLevel(linear_clamp,v.uv,0);
+    if (region.y > .5) return p < .5 ? lerp(a,float4(0,0,0,1),p*2) : lerp(float4(0,0,0,1),b,(p-.5)*2);
+    return lerp(a,b,p);
+}
+
 float3 srgb_to_linear(float3 c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
 float3 linear_to_srgb(float3 c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(max(c, 0), 1 / 2.4) - 0.055; }
 
@@ -348,6 +395,8 @@ float3 aurora(float2 p) {
 
 // The canvas background at output uv.
 float3 background_at(float2 uv) {
+    if (background_kind.x == 3) return 0;
+    if (background_kind.x == 4) { float2 tile = floor(uv * output.xy / 12); return ((int)(tile.x + tile.y) % 2 == 0) ? 0.22 : 0.32; }
     if (background_kind.x == 1) {
         // A tiled pattern from the canvas' bottom-left corner, moved by its offset.
         float2 p = uv * output.xy;
@@ -369,10 +418,10 @@ float4 ps_video(VertexOut v) : SV_Target {
 // The canvas under the camera and stickers at output uv: the background, the
 // screen's shadow and the screen layer. `p` returns where the pixel was before
 // the screen motion; `front`, whether it is in front of the viewer.
-float3 base_color(float2 uv, out float2 p, out bool front) {
+float4 base_color(float2 uv, out float2 p, out bool front) {
     p = uv * output.xy;
     front = true;
-    float3 color = background_at(uv);
+    float4 color = float4(background_at(uv), background_kind.x == 3 ? 0 : 1);
     float opacity = 1, stretch = 1;
     if (extra.z > 0) {
         // Where this pixel was before the motion, and how much it shrank there
@@ -394,7 +443,7 @@ float3 base_color(float2 uv, out float2 p, out bool front) {
     float4 c = cursor_layer(p);
     s = c + s * (1 - c.a);
     float4 layer = float4(s.rgb, s.a + a * (1 - s.a)) * opacity * (1 - backdrop.x);
-    return layer.rgb + color * (1 - layer.a);
+    return layer + color * (1 - layer.a);
 }
 
 // The focus mask at p (before the screen motion): 1 in the clear region, 0
@@ -412,49 +461,60 @@ float focus_mask(float2 p, bool front) {
 float4 ps_base(VertexOut v) : SV_Target {
     float2 p;
     bool front;
-    return float4(base_color(v.uv, p, front), 1);
+    return base_color(v.uv, p, front);
 }
 
-// The spotlights at p (before the screen motion): 1 inside one (on the
-// visible screen), else 0; `dimming`: the strongest spotlight's darkening.
-float spotlight_mask(float2 p, bool front, out float dimming) {
-    dimming = 0;
-    float m = 0;
+// Each clear region protects against its own shade immediately. Against the
+// other shades it opens and closes at the clip's transition progress.
+float spotlight_dimming(float2 p, bool front, float focus_clear, out float shared_clear) {
+    shared_clear = focus_clear * focus_b.w;
+    float coverage[16];
     float2 per_pixel = window.zw / screen.zw;
     float on_screen = front ? saturate(0.5 - rounded_box(p - (screen.xy + screen.zw * 0.5), screen.zw * 0.5, misc.x)) : 0;
     float2 plane = crop.xy + window.xy + (p - screen.xy) * per_pixel;
     [unroll] for (int i = 0; i < 16; i++) {
+        coverage[i] = 0;
         if (i < (int)region.w && redaction_params[i].x == 4) {
-            dimming = max(dimming, redaction_params[i].y);
             float4 r = redactions[i];
             float d = rounded_box(plane - (r.xy + r.zw * 0.5), r.zw * 0.5, redaction_params[i].w) / max(per_pixel.x, 1e-6);
-            m = max(m, saturate(0.5 - d) * on_screen);
+            coverage[i] = saturate(0.5 - d) * on_screen;
+            shared_clear = max(shared_clear, coverage[i] * redaction_params[i].z);
         }
     }
-    return m;
+    float dimming = 0;
+    [unroll] for (int i = 0; i < 16; i++) {
+        if (i < (int)region.w && redaction_params[i].x == 4) {
+            float outside = 1 - max(coverage[i], shared_clear);
+            dimming = max(dimming, redaction_params[i].y * outside);
+        }
+    }
+    return dimming;
 }
 
 // The canvas under the camera and stickers, with the focus effect and the
 // spotlights (which act on the whole picture, as macOS draws them).
-float3 canvas_color(float2 uv) {
+float4 canvas_color(float2 uv) {
     float2 p;
     bool front;
-    float3 color = base_color(uv, p, front);
+    float4 color = base_color(uv, p, front);
+    float focus_clear = focus_c.z > 0 ? focus_mask(p, front) : 0;
+    float shared_clear;
+    float spot_dim = spotlight_dimming(p, front, focus_clear, shared_clear);
+    float focus_dim = focus_c.x * focus_b.w * (1 - max(focus_clear, shared_clear));
     if (focus_c.z > 0) {
-        // Outside the clear region: the blurred canvas, darkened.
-        float3 outside = (focus_c.y > 0 ? focus_blurred.SampleLevel(linear_clamp, uv, 0).rgb : color) * (1 - focus_c.x);
-        float3 focused = lerp(outside, color, focus_mask(p, front));
-        color = lerp(color, focused, focus_b.w);
+        float3 blurred = focus_c.y > 0 ? focus_blurred.SampleLevel(linear_clamp, uv, 0).rgb : color.rgb;
+        float blur_amount = focus_b.w * (1 - focus_clear);
+        color.rgb = color.rgb * (1 - blur_amount) + blurred * (blur_amount - focus_dim);
     }
-    float dimming;
-    float m = spotlight_mask(p, front, dimming);
-    if (dimming > 0) color = lerp(color * (1 - dimming), color, m);
+    // The focus blend already includes focus_dim. Only attenuate further
+    // if a spotlight requires a darker result at this pixel.
+    if (spot_dim > focus_dim) color.rgb *= (1 - spot_dim) / (1 - focus_dim);
     return color;
 }
 
 // The canvas under the camera, for the blur behind stickers.
 float4 ps_precamera(VertexOut v) : SV_Target {
-    return float4(canvas_color(v.uv), 1);
+    return canvas_color(v.uv);
 }
 
 // The camera layer alone (premultiplied), for its blur behind stickers.
@@ -464,13 +524,14 @@ float4 ps_camera(VertexOut v) : SV_Target {
 
 // Pass 4: the whole frame.
 float4 ps_composite(VertexOut v) : SV_Target {
-    float3 color = backdrop.z > 0 ? backdrop_blurred.SampleLevel(linear_clamp, v.uv, 0).rgb : canvas_color(v.uv);
+    float4 color = backdrop.z > 0 ? backdrop_blurred.SampleLevel(linear_clamp, v.uv, 0) : canvas_color(v.uv);
     float2 out_p = v.uv * output.xy;
     if (camera_params.z > 0) {
         float4 c = (backdrop.w > 0 ? camera_blurred.SampleLevel(linear_clamp, v.uv, 0) : camera_layer(out_p)) * (1 - backdrop.y);
-        color = c.rgb + color * (1 - c.a);
+        color = c + color * (1 - c.a);
     }
-    return float4(color, 1);
+    color.rgb *= 1 - saturate(backdrop_tone.x);
+    return color;
 }
 
 // Stickers (and subtitles) over the finished frame, eight per pass, each

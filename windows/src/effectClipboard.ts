@@ -1,7 +1,8 @@
-import { totalDuration, uid, type Project } from "./model";
+import { videoDuration, isContentTrack, uid, type Project } from "./model";
 import { EFFECT_KINDS, effectSelectionOrder, type EffectSelection } from "./effectSelection";
 import type { EffectKind } from "./TimelineEffectTracks";
 import { t } from "./i18n";
+import { timelineSnapPoints } from "./timelineSnap";
 import { cloneProject } from "./projectClone";
 
 type EffectItem = { id: string; start: number; duration: number; [key: string]: unknown };
@@ -67,7 +68,14 @@ export function pasteEffectAttributes(project: Project, clipboard: EffectClipboa
       if (!copy) return;
       const targetIndex = tracks(next)[kind]!.findIndex(item => item.id === selected.id);
       const target = tracks(next)[kind]![targetIndex];
-      const replacement: EffectItem = { ...structuredClone(copy.effect), id: target.id, start: target.start, duration: target.duration };
+      const replacement: EffectItem = kind === "subtitles"
+        ? { ...target }
+        : { ...structuredClone(copy.effect), id: target.id, start: target.start, duration: target.duration };
+      if (kind === "subtitles") {
+        // Style paste must preserve the target's text, timing and other content.
+        delete replacement.style;
+        if (copy.effect.style !== undefined) replacement.style = structuredClone(copy.effect.style);
+      }
       if (kind === "screenMotions" || kind === "cameraMotions") {
         delete replacement.groupID; delete replacement.groupId;
         for (const field of ["groupID", "groupId"]) if (field in target) replacement[field] = target[field];
@@ -94,29 +102,32 @@ export function pasteEffectAttributes(project: Project, clipboard: EffectClipboa
  * Like Swift, reject truncation/occupied exclusive lanes instead of silently
  * replacing an animation. Overlay and redaction layers may overlap.
  */
-export function pasteEffects(project: Project, clipboard: EffectClipboard, proposedTime: number, edgeTolerance = 0) {
+export function pasteEffects(project: Project, clipboard: EffectClipboard, proposedTime: number, edgeTolerance = 0, exactTime = false) {
   validClipboard(clipboard);
   if (!Number.isFinite(proposedTime)) throw Error(t("粘贴时间无效。"));
-  const duration = totalDuration(project), fps = project.fps > 0 ? project.fps : 30;
+  const duration = videoDuration(project), fps = project.fps > 0 ? project.fps : 30;
   const first = Math.min(...clipboard.items.map(item => item.effect.start));
   const span = Math.max(...clipboard.items.map(item => item.effect.start + item.effect.duration)) - first;
   const placed = (at: number): EffectClipboard["items"] => clipboard.items.map(({kind, effect}) => ({kind, effect: {...effect, start: at + effect.start - first}}));
+  const withinBounds = (at: number) => at >= 0 && placed(at).every(({kind, effect}) => isContentTrack(kind) || effect.start + effect.duration <= duration + 1e-6);
   const hasSpace = (at: number) => {
-    if (at < 0 || at + span > duration + 1e-6) return false;
+    if (!withinBounds(at)) return false;
     const additions = placed(at);
     return additions.every(({kind, effect}, index) => !exclusive(kind) ||
       !(tracks(project)[kind] || []).some(existing => overlaps(effect, existing)) &&
       !additions.slice(0, index).some(previous => previous.kind === kind && overlaps(effect, previous.effect)));
   };
   const candidates = [0, duration - span];
+  if (edgeTolerance > 0) for (const point of timelineSnapPoints(project))
+    for (const { effect } of clipboard.items) candidates.push(point - (effect.start-first), point - (effect.start-first) - effect.duration);
   for (const {kind, effect} of clipboard.items) for (const existing of tracks(project)[kind] || []) {
     candidates.push(existing.start + existing.duration - (effect.start - first), existing.start - effect.duration - (effect.start - first));
   }
   const tolerance = Math.max(Number.isFinite(edgeTolerance) ? edgeTolerance : 0, .5 / fps);
   const near = candidates.filter(at => Number.isFinite(at) && Math.abs(at - proposedTime) <= tolerance && hasSpace(at))
     .sort((a, b) => Math.abs(a - proposedTime) - Math.abs(b - proposedTime));
-  const at = near[0] ?? Math.round(proposedTime * fps) / fps;
-  if (at < 0 || at + span > duration + 1e-6) throw Error(t("此位置到片尾的时长不足，无法粘贴完整片段。请选择更靠前的位置。"));
+  const at = exactTime ? proposedTime : near[0] ?? Math.round(proposedTime * fps) / fps;
+  if (!withinBounds(at)) throw Error(t("此位置到片尾的时长不足，无法粘贴完整片段。请选择更靠前的位置。"));
   if (!hasSpace(at)) throw Error(t("此处已有同轨道动画，无法粘贴完整片段。请在足够长的空白处粘贴。"));
   if (clipboard.items.some(item => item.kind === "cameraMotions") &&
     !(project.sources?.length ? project.sources.some(source => !!source.camera.sourcePath) : project.camera?.sourcePath))
@@ -142,8 +153,8 @@ export interface ClipboardPointer { x: number; y: number }
 /** Re-read current viewport/content rectangles at paste time: scrolling and
  * timeline zoom must not reuse a stale cached timeline second value.
  */
-export function clipboardInsertionTime(pointer: ClipboardPointer | null, viewport: {left:number;right:number;top:number;bottom:number} | null, contentLeft: number, pps: number, duration: number, playhead: number): number {
+export function clipboardInsertionTime(pointer: ClipboardPointer | null, viewport: {left:number;right:number;top:number;bottom:number} | null, contentLeft: number, pps: number, _duration: number, playhead: number): number {
   if (!pointer || !viewport || !Number.isFinite(pointer.x) || !Number.isFinite(pointer.y) || !Number.isFinite(contentLeft) || !Number.isFinite(pps) || pps <= 0
     || pointer.x < viewport.left || pointer.x > viewport.right || pointer.y < viewport.top || pointer.y > viewport.bottom) return playhead;
-  return Math.max(0, Math.min(duration, (pointer.x - contentLeft) / pps));
+  return Math.max(0, (pointer.x - contentLeft) / pps);
 }

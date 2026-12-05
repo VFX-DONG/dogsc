@@ -7,6 +7,8 @@ import "./clip-context-menu.css";
 export type ClipPlacementMode = "fit" | "fill" | "original";
 export type TrackDisplayMode = "frames" | "wave";
 export interface ClipContextMenuProps {
+  colors?: React.ReactNode;
+  actions?: { label: string; onClick: () => void; disabled?: boolean }[];
   x: number;
   y: number;
   mode?: ClipPlacementMode;
@@ -41,6 +43,7 @@ export default function ClipContextMenu({
   trackMode,
   onTrackModeChange,
   showPlacement = true,
+  colors, actions = [],
 }: ClipContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null),
     previousFocus = useRef<HTMLElement | null>(null);
@@ -98,8 +101,8 @@ export default function ClipContextMenu({
       ref={menuRef}
       className="clip-context-menu"
       role="menu"
-      aria-label={showPlacement ? t("片段画面缩放") : t("时间轴显示")}
-      style={clipContextPosition(x, y, window.innerWidth, window.innerHeight, (showPlacement ? 204 : 40) + (trackMode ? 104 : 0))}
+      aria-label={t("时间轴片段菜单")}
+      style={clipContextPosition(x, y, window.innerWidth, window.innerHeight, (colors ? 38 : 0) + (showPlacement ? 204 : 16) + actions.length * 34 + (trackMode ? 104 : 0))}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onContextMenu={(event) => {
@@ -116,7 +119,7 @@ export default function ClipContextMenu({
         if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
           event.preventDefault();
           const buttons = Array.from(
-            event.currentTarget.querySelectorAll<HTMLButtonElement>("button"),
+            event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
           );
           const index = buttons.indexOf(
             document.activeElement as HTMLButtonElement,
@@ -134,6 +137,10 @@ export default function ClipContextMenu({
         }
       }}
     >
+      {colors}
+      {actions.map(action => <button key={action.label} type="button" role="menuitem" className="compact" disabled={action.disabled}
+        onClick={() => { onClose(); action.onClick(); }}><span><strong>{action.label}</strong></span></button>)}
+      {actions.length > 0 && showPlacement && <div className="clip-context-separator" role="separator" />}
       {showPlacement && <div className="clip-context-heading">{t("已选择 {count} 个片段", { count: selectedCount })}</div>}
       {showPlacement && choices.map((choice) => (
         <button

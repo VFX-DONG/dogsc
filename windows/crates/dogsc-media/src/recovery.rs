@@ -190,7 +190,7 @@ impl MediaEngine {
         if let Some(ranges) = doc.get("cameraActiveRanges") {
             fs::write(
                 format!("{}.tracks.json", output.display()),
-                serde_json::to_vec(&serde_json::json!({"version":1,"cameraActiveRanges":ranges}))
+                serde_json::to_vec(&serde_json::json!({"version":1,"cameraActiveRanges":ranges,"captureCornerRadius":doc.get("captureCornerRadius")}))
                     .map_err(|e| e.to_string())?,
             )
             .map_err(|e| e.to_string())?;

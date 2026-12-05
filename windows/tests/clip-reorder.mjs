@@ -25,7 +25,7 @@ function createHost({viewportWidth=1000,scrollLeft=0,selectedIds}={}){
   };
   globalThis.requestAnimationFrame=fn=>{const id=host.nextFrame++;host.frames.set(id,fn);return id;};
   globalThis.cancelAnimationFrame=id=>host.frames.delete(id);
-  host.render=()=>{active=host;host.cursor=0;host.api=useClipReorder(host.segments,host.pps,{current:viewport},()=>host.trace.push("pause"),(id,index)=>{host.trace.push("commit");host.commits.push({id,index});const remaining=host.segments.filter(s=>s.id!==id);remaining.splice(index,0,host.segments.find(s=>s.id===id));host.segments=remaining;},()=>{host.trace.push("begin");return()=>host.trace.push("finish");},host.selectedIds===undefined?undefined:{selectedIds:host.selectedIds,selectSingle:id=>{host.trace.push("select");host.selectedIds=[id];},commitGroup:(ids,index)=>{host.trace.push("commitGroup");host.commits.push({ids,index});host.segments=reorderClipGroup(host.segments,ids,index);}});for(const effect of host.effects.splice(0)){const cleanup=effect();if(cleanup)host.cleanups.push(cleanup);}return host.api;};
+  host.render=()=>{active=host;host.cursor=0;host.api=useClipReorder(host.segments,host.pps,{current:viewport},()=>host.trace.push("pause"),(id,index)=>{host.trace.push("commit");host.commits.push({id,index});const remaining=host.segments.filter(s=>s.id!==id);remaining.splice(index,0,host.segments.find(s=>s.id===id));host.segments=remaining;},()=>{host.trace.push("begin");return()=>host.trace.push("finish");},host.selectedIds===undefined?undefined:{selectedIds:host.selectedIds,move:host.move,targets:host.targets,selectSingle:id=>{host.trace.push("select");host.selectedIds=[id];},commitGroup:(ids,index)=>{host.trace.push("commitGroup");host.commits.push({ids,index});host.segments=reorderClipGroup(host.segments,ids,index);}});for(const effect of host.effects.splice(0)){const cleanup=effect();if(cleanup)host.cleanups.push(cleanup);}return host.api;};
   host.element=id=>({
     getBoundingClientRect:()=>{const i=host.segments.findIndex(s=>s.id===id);return{left:100-host.scrollLeft+host.segments.slice(0,i).reduce((n,s)=>n+s.sourceDuration/s.playbackRate*host.pps,0),top:40,width:host.segments[i].sourceDuration/host.segments[i].playbackRate*host.pps};},
     setPointerCapture:pointerId=>host.captures.add(pointerId),hasPointerCapture:pointerId=>host.captures.has(pointerId),releasePointerCapture:pointerId=>host.captures.delete(pointerId),
@@ -42,13 +42,13 @@ check("five-pixel threshold starts once; ordinary clicks never commit",make=>{
   const h=make(),handler=h.api.handlers("b");handler.onPointerDown(h.event(250,80));assert.ok(h.captures.has(1));
   handler.onPointerMove(h.event(254,80));h.render();assert.equal(h.api.drag,null);assert.deepEqual(h.trace,[]);
   handler.onPointerUp(h.event(254,80));assert.deepEqual(h.commits,[]);assert.equal(h.api.consumeClick(),false);assert.equal(h.captures.size,0);
-  const next=h.api.handlers("b");next.onPointerDown(h.event(250,80));next.onPointerMove(h.event(253,84));h.render();assert.ok(h.api.drag);assert.deepEqual(h.trace,["begin","pause"]);
+  const next=h.api.handlers("b");next.onPointerDown(h.event(250,80));next.onPointerMove(h.event(255,84));h.render();assert.ok(h.api.drag);assert.deepEqual(h.trace,["begin","pause"]);
   next.onPointerMove(h.event(254,84));assert.equal(h.trace.filter(x=>x==="begin").length,1);next.onPointerCancel(h.event(0,0));
 });
-check("drag exposes ghost, insertion and neighbor shifts before committing order",make=>{
+check("drag exposes insertion and neighbor shifts before committing order",make=>{
   const h=make(),handler=h.api.handlers("b");handler.onPointerDown(h.event(250,80));const move=h.event(550,80);handler.onPointerMove(move);h.render();
   assert.equal(move.prevented,true);assert.deepEqual(h.segments.map(s=>s.id),["a","b","c","d"]);assert.deepEqual(h.commits,[]);
-  const ghost=h.api.drag;assert.equal(ghost.id,"b");assert.equal(ghost.x,528);assert.equal(ghost.y,40);assert.equal(ghost.width,256);assert.equal(ghost.toIndex,2);assert.equal(ghost.insertionTime,4);assert.deepEqual(ghost.shifts,{a:0,c:-256,b:128,d:0});
+  const drag=h.api.drag;assert.equal(drag.id,"b");assert.equal(drag.toIndex,2);assert.equal(drag.insertionTime,4);assert.deepEqual(drag.shifts,{a:0,c:-256,b:128,d:0});
   handler.onPointerUp(h.event(550,80));h.render();assert.deepEqual(h.commits,[{id:"b",index:2}]);assert.deepEqual(h.segments.map(s=>s.id),["a","c","b","d"]);assert.equal(h.api.drag,null);assert.equal(h.frames.size,0);assert.equal(h.captures.size,0);assert.deepEqual(h.trace,["begin","pause","finish","commit"]);
   handler.onLostPointerCapture(h.event(0,0));assert.equal(h.commits.length,1);
 });
@@ -96,7 +96,7 @@ check("unmount releases the drag transaction and cancels pending animation",make
 check("noncontiguous group preserves timeline order, exposes every origin, and commits once",make=>{
   const h=make({selectedIds:["d","b"]}),handler=h.api.handlers("b");
   handler.onPointerDown(h.event(250,80));handler.onPointerMove(h.event(40,80));h.render();
-  assert.deepEqual(h.api.drag.ids,["b","d"]);assert.equal(h.api.drag.count,2);assert.equal(h.api.drag.width,320);
+  assert.deepEqual(h.api.drag.ids,["b","d"]);assert.equal(h.api.drag.ids.length,2);
   assert.equal(h.api.drag.toIndex,0);assert.equal(h.api.drag.insertionTime,0);
   assert.deepEqual(h.api.drag.shifts,{b:-128,d:-256,a:384,c:128});
   assert.deepEqual(h.selectedIds,["d","b"]);assert.equal(h.trace.includes("select"),false);
@@ -147,6 +147,48 @@ check("all selected clips remain stable and group edge scrolling is cancelled on
   assert.equal(h.scrollLeft,24);assert.equal(h.api.drag.toIndex,0);assert.deepEqual(h.api.drag.shifts,{a:0,b:0,c:0,d:0});
   handler.onPointerUp(h.event(595,80));assert.equal(h.frames.size,0);assert.equal(h.commits.length,1);
   assert.deepEqual(h.segments.map(s=>s.id),["a","b","c","d"]);
+});
+check("free drag previews and commits the same output time, leaving the original slot empty",make=>{
+  const h=make({selectedIds:["b"]});
+  h.move=(ids,at)=>h.commits.push({ids,at});
+  const handler=h.render().handlers("b");
+  handler.onPointerDown(h.event(250,80));
+  handler.onPointerMove(h.event(890,80));
+  h.render();
+  assert.equal(h.api.drag.insertionTime,12);
+  assert.deepEqual(h.api.drag.shifts,{a:0,b:640,c:0,d:0});
+  handler.onPointerUp(h.event(890,80));
+  assert.deepEqual(h.commits,[{ids:["b"],at:12}]);
+});
+check("free drag follows horizontal pixels, ignores vertical drift and uses the release position",make=>{
+  const h=make({selectedIds:["d"]});
+  h.move=(ids,at)=>h.commits.push({ids,at});
+  const handler=h.render().handlers("d"), currentTarget=h.element("d");
+  const event=(x,y)=>h.event(x,y,{currentTarget});
+  handler.onPointerDown(event(640,80));
+  handler.onPointerMove(event(640,220));h.render();
+  assert.equal(h.api.drag,null);
+  for(const dx of [2,17,63,9]){
+    handler.onPointerMove(event(640+dx,220));h.render();
+    assert.equal(h.api.drag.shifts.d,dx);
+  }
+  handler.onPointerUp(event(672,220));
+  assert.deepEqual(h.commits,[{ids:["d"],at:8.5}]);
+});
+check("snap near viewport edge without scrolling and commit the preview",make=>{
+  const h=make({selectedIds:["d"],viewportWidth:670});
+  h.move=(ids,at)=>h.commits.push({ids,at});
+  h.targets=()=>({playhead:0,pps:64,tick:1,points:[12]});
+  const handler=h.render().handlers("d"),currentTarget=h.element("d");
+  const event=x=>h.event(x,80,{currentTarget});
+  handler.onPointerDown(event(640));
+  handler.onPointerMove(event(764));h.render();
+  assert.equal(h.api.drag.guide,12);
+  assert.equal(h.api.drag.insertionTime,10);
+  assert.equal(h.frames.size,0);
+  assert.equal(h.scrollLeft,0);
+  handler.onPointerUp(event(764));
+  assert.deepEqual(h.commits,[{ids:["d"],at:10}]);
 });
 console.log(`${count} production clip reorder checks passed.`);
 

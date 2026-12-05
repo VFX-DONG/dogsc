@@ -47,7 +47,9 @@ export async function renderSubtitleTrack(p: Project, width: number, height: num
     const { box } = layoutSubtitle(measure, item.text, style, width, height);
     const m = margin(style, height);
     const w = Math.max(1, Math.ceil(box.width + m * 2)), h = Math.max(1, Math.ceil(box.height + m * 2));
-    return { item, style, left: box.left - m, top: box.top - m, w, h, key: subtitleKey(JSON.stringify([item.text, style, width, height])) };
+    // Position lives in the manifest rectangle. Moving a caption reuses its pixels.
+    const pixels = { ...style, x:0, y:0 };
+    return { item, style, left: box.left - m, top: box.top - m, w, h, key: subtitleKey(JSON.stringify(["wrap-v2", item.text, pixels, width, height])) };
   });
   const unknown = [...new Set(plans.map(plan => plan.key))].filter(key => !stored.has(key));
   if (unknown.length) {

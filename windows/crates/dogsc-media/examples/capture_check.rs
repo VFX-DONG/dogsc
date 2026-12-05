@@ -30,6 +30,7 @@ fn main() -> Result<(), String> {
             height: 360,
         }),
         screens: vec![],
+            window_corner_radius: None,
     })?;
     if recover {
         thread::sleep(Duration::from_secs(3));

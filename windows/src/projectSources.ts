@@ -1,17 +1,21 @@
 import {
   defaults,
-  totalDuration,
+  videoDuration,
   uid,
   type Project,
   type Segment,
+  type SegmentPlacement,
   type SourceAsset,
   type ScreenMotion,
   type Zoom,
+  type Redaction,
 } from "./model";
 import { reorderClipGroup } from "./clipReorderGeometry";
 import { motionOf, requestedEnter, requestedExit } from "./motion";
 import { cloneProject } from "./projectClone";
 import { t } from "./i18n";
+import { followAlignedContent } from "./linkedContent";
+import { remapCopiedTransitions } from "./videoTransitions";
 
 /** Copy a legacy source without embedding its timeline or workspace identity. */
 function legacySource(project: Project): SourceAsset {
@@ -31,6 +35,7 @@ function legacySource(project: Project): SourceAsset {
     workspaceProjectPath: _workspacePath,
     workspaceMain: _workspaceMain,
     packageRoot: _packageRoot,
+    timelineLibrary: _timelineLibrary,
     ...source
   } = project;
   return {
@@ -82,7 +87,7 @@ function layoutForSource(
   const fitX = project.width / source.width, fitY = project.height / source.height;
   const base = mode === "original" ? 1 : mode === "fill" ? Math.max(fitX, fitY) : Math.min(fitX, fitY);
   const width = source.width * base * scale, height = source.height * base * scale;
-  return { left: (project.width - width) * positionX, top: (project.height - height) * positionY, width, height };
+  return { left: (project.width - width) * positionX + (segment?.placement?.offsetX || 0)*project.width, top: (project.height - height) * positionY + (segment?.placement?.offsetY || 0)*project.height, width, height };
 }
 /** Source pixels placed in the fixed project pixel plane before global crop. */
 export function segmentLayout(project: Project, segment: Pick<Segment, "sourceId" | "placement">): SegmentLayout {
@@ -98,10 +103,25 @@ export function sourcePoint(
   segment?: Pick<Segment, "placement">,
 ) {
   const { left, top, width, height } = layoutForSource(project, source, segment);
-  return {
-    x: (left + x * width) / project.width,
-    y: (top + y * height) / project.height,
-  };
+  const angle=(segment?.placement?.rotation||0)*Math.PI/180,dx=(x-.5)*width,dy=(y-.5)*height;
+  return { x:(left+width/2+dx*Math.cos(angle)-dy*Math.sin(angle))/project.width,
+    y:(top+height/2+dx*Math.sin(angle)+dy*Math.cos(angle))/project.height };
+}
+
+/** Keep the visible crop centre fixed in the project plane when changing the
+ * transform. The saved offsets are used by both the GPU preview and export. */
+export function placementAroundCrop(project: Project, segment: Segment, next: SegmentPlacement): SegmentPlacement {
+  const crop = segment.crop;
+  if (!crop || (crop.x === 0 && crop.y === 0 && crop.width === 1 && crop.height === 1)) return next;
+  const scale = segment.placement?.scale ?? 1;
+  const rotation = segment.placement?.rotation ?? 0;
+  if (scale === next.scale && rotation === (next.rotation ?? 0)) return next;
+  const source = resolveSource(project, segment);
+  const x = crop.x + crop.width / 2, y = crop.y + crop.height / 2;
+  const before = sourcePoint(project, source, x, y, { placement: { ...next, scale, rotation } });
+  const after = sourcePoint(project, source, x, y, { placement: next });
+  return { ...next, offsetX: (next.offsetX ?? 0) + (before.x - after.x),
+    offsetY: (next.offsetY ?? 0) + (before.y - after.y) };
 }
 
 type MappedEvents = NonNullable<Project["pointerEvents"]>;
@@ -204,7 +224,7 @@ export function appendSources(
   const next = promote(project),
     take = promote(recording);
   const sources = next.sources!,
-    offset = totalDuration(next),
+    offset = videoDuration(next),
     mapping = new Map<string, string>();
   const hadCamera = sources.some((source) => !!source.camera?.sourcePath);
   for (const source of take.sources!) {
@@ -226,13 +246,14 @@ export function appendSources(
   if (!next.sourcePath && sources.length) next.sourcePath = sources[0].sourcePath;
   if (!hadCamera && sources.some((source) => !!source.camera?.sourcePath))
     next.camera = { ...defaults.camera, ...next.camera, enabled: true };
-  next.segments.push(
-    ...take.segments.map((segment) => ({
-      ...segment,
+  const appendedClips = take.segments.map((segment) => ({
+      ...structuredClone(segment),
+      ...(segment.start == null ? {} : {start:offset+segment.start}),
       id: uid(),
       sourceId: mapping.get(segment.sourceId!)!,
-    })),
-  );
+    }));
+  remapCopiedTransitions(take.segments, appendedClips);
+  next.segments.push(...appendedClips);
   next.markers.push(
     ...take.markers.map((marker) => ({
       ...marker,
@@ -339,11 +360,13 @@ export function trimTimelineSegment(project: Project, segmentId: string, start: 
   const segment = project.segments.find(item => item.id === segmentId);
   if (!segment) throw new Error(`Unknown timeline segment ${segmentId}`);
   const limit = resolveSource(project, segment).duration;
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > limit + 1e-9 || end <= start)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > limit + 1e-9 || end <= start || end-start+1e-9 < Math.min(segment.sourceDuration,segment.playbackRate/project.fps))
     throw new Error(t("裁剪范围必须在原始素材内，且至少保留一段有效内容"));
   const next = cloneProject(project), intervals: TimelineInterval[] = [];
   let oldStart = 0, newStart = 0;
   for (const item of next.segments) {
+    oldStart = Math.max(oldStart, item.start ?? 0);
+    newStart = Math.max(newStart, item.start ?? 0);
     const oldDuration = item.sourceDuration / item.playbackRate;
     const begin = item.id === segmentId ? oldStart + (start - item.sourceStart) / item.playbackRate : oldStart;
     const finish = item.id === segmentId ? oldStart + (end - item.sourceStart) / item.playbackRate : oldStart + oldDuration;
@@ -354,6 +377,7 @@ export function trimTimelineSegment(project: Project, segmentId: string, start: 
     oldStart += oldDuration;
   }
   remapEffectTracks(next, intervals);
+  followAlignedContent(project, next);
   return next;
 }
 
@@ -365,9 +389,11 @@ function retainTimelineSegments(
   const retained: Segment[] = [], intervals: TimelineInterval[] = [];
   let oldStart = 0, newStart = 0;
   for (const segment of next.segments) {
+    oldStart = Math.max(oldStart, segment.start ?? 0);
     const duration = segment.sourceDuration / segment.playbackRate;
     if (keep(segment)) {
       intervals.push({ oldStart, oldEnd: oldStart + duration, newStart });
+      newStart = Math.max(newStart, segment.start ?? 0);
       retained.push(segment);
       newStart += duration;
     }
@@ -377,7 +403,7 @@ function retainTimelineSegments(
   next.segments = retained;
 }
 
-interface TimelineInterval { oldStart: number; oldEnd: number; newStart: number }
+interface TimelineInterval { oldStart: number; oldEnd: number; newStart: number; factor?: number }
 
 /** One edit for a stable group move, including all output-clock effect tracks.
  * Source-clock markers, source assets and placement metadata stay unchanged.
@@ -389,16 +415,27 @@ export function reorderTimelineSegments(project: Project, ids: readonly string[]
   const oldStarts = new Map<string, number>();
   let clock = 0;
   for (const segment of next.segments) {
+    clock = Math.max(clock,segment.start ?? 0);
     oldStarts.set(segment.id, clock);
     clock += segment.sourceDuration / segment.playbackRate;
   }
   const intervals: TimelineInterval[] = [];
+  let previousEnd = 0;
+  const spaces = next.segments.map(s => {
+    const start = oldStarts.get(s.id)!;
+    const gap = start-previousEnd;
+    previousEnd = start+s.sourceDuration/s.playbackRate;
+    return gap;
+  });
   clock = 0;
-  for (const segment of ordered) {
+  for (const [index,segment] of ordered.entries()) {
+    clock += spaces[index];
+    if (spaces[index] > 0) segment.start = clock;
+    else delete segment.start;
     const oldStart = oldStarts.get(segment.id)!;
     const duration = segment.sourceDuration / segment.playbackRate;
     const previous = intervals.at(-1);
-    if (previous && Math.abs(previous.oldEnd - oldStart) < 1e-9)
+    if (!spaces[index] && previous && Math.abs(previous.oldEnd - oldStart) < 1e-9)
       previous.oldEnd = oldStart + duration;
     else intervals.push({ oldStart, oldEnd: oldStart + duration, newStart: clock });
     clock += duration;
@@ -419,23 +456,17 @@ function remapEffectTracks(next: Project, intervals: TimelineInterval[], clampWh
     "zooms",
     "screenMotions",
     "cameraMotions",
-    "stickers",
     "redactions",
-    "music",
-    "subtitles",
   ] as const;
   const originalTracks = {
     zooms: next.zooms,
     screenMotions: next.screenMotions || [],
     cameraMotions: next.cameraMotions || [],
-    stickers: next.stickers || [],
     redactions: next.redactions || [],
-    music: next.music || [],
-    subtitles: next.subtitles || [],
   };
   for (const kind of tracks) next[kind] = [];
   const usedIds = new Set<string>();
-  for (const { oldStart, oldEnd, newStart } of intervals) {
+  for (const { oldStart, oldEnd, newStart, factor = 1 } of intervals) {
     if (oldEnd > oldStart) {
       for (const kind of tracks) {
         for (const original of originalTracks[kind]) {
@@ -444,28 +475,29 @@ function remapEffectTracks(next: Project, intervals: TimelineInterval[], clampWh
           if (end <= begin + 1e-9) continue;
           const effect = {
             ...original,
-            start: newStart + begin - oldStart,
-            duration: end - begin,
+            start: newStart + (begin - oldStart) * factor,
+            duration: (end - begin) * factor,
           };
           if (usedIds.has(effect.id)) effect.id = uid();
           usedIds.add(effect.id);
-          // A music fragment that starts later plays later in its file.
-          if (kind === "music" && "sourceStart" in effect)
-            (effect as { sourceStart: number }).sourceStart += begin - original.start;
           const cutStart = begin > original.start + 1e-9, cutEnd = end < original.start + original.duration - 1e-9;
           if (kind === "zooms" && (clampWholeZoom || cutStart || cutEnd)) {
             const z = effect as unknown as Zoom;
-            const enter = requestedEnter(z), exit = requestedExit(z, motionOf(next).defaultZoomTransitionDuration);
+            const enter = requestedEnter(z) * factor, exit = requestedExit(z, motionOf(next).defaultZoomTransitionDuration) * factor;
             Object.assign(z, { preferredEnterDuration: enter, preferredExitDuration: exit, transition: Math.min(enter, z.duration), exitDuration: exit });
             if (cutStart) z.enterProgressOffset = 0;
             if (cutEnd) z.exitProgressOffset = 0;
           }
-          if ((kind === "screenMotions" || kind === "cameraMotions") && (cutStart || cutEnd)) {
+          if ((kind === "screenMotions" || kind === "cameraMotions") && (cutStart || cutEnd || factor !== 1)) {
             const m = effect as unknown as ScreenMotion;
-            const leadIn = m.preferredLeadInDuration ?? m.transition, ret = m.preferredReturnDuration ?? m.returnDuration;
+            const leadIn = (m.preferredLeadInDuration ?? m.transition) * factor, ret = (m.preferredReturnDuration ?? m.returnDuration) * factor;
             Object.assign(m, { preferredLeadInDuration: leadIn, preferredReturnDuration: ret, transition: Math.min(leadIn, m.duration), returnDuration: ret });
             if (cutStart) m.leadInProgressOffset = 0;
             if (cutEnd) m.returnProgressOffset = 0;
+          }
+          if (kind === "redactions") {
+            const r = effect as unknown as Redaction;
+            r.transitionIn = (r.transitionIn ?? 0) * factor; r.transitionOut = (r.transitionOut ?? 0) * factor;
           }
           (next[kind] as (typeof effect)[]).push(effect);
         }
@@ -473,4 +505,26 @@ function remapEffectTracks(next: Project, intervals: TimelineInterval[], clampWh
     }
   }
   next.zooms.sort((a, b) => a.start - b.start);
+}
+
+/** Change a selection as one transaction; independent content keeps its clock. */
+export function setTimelinePlaybackRates(project: Project, ids: readonly string[], rate: number): Project {
+  if (!Number.isFinite(rate) || rate < .1 || rate > 100 || ids.some(id => !project.segments.some(s => s.id === id)))
+    throw Error("Invalid clip selection or playback rate");
+  const next = cloneProject(project), intervals: TimelineInterval[] = [];
+  let oldStart = 0, newStart = 0;
+  for (const segment of next.segments) {
+    oldStart = Math.max(oldStart, segment.start ?? 0);
+    newStart = Math.max(newStart, segment.start ?? 0);
+    const oldRate = segment.playbackRate, oldDuration = segment.sourceDuration / oldRate;
+    if (ids.includes(segment.id)) {
+      if (segment.sourceDuration/rate+1e-9 < Math.min(oldDuration,1/project.fps)) throw Error(t("变速后片段不能短于一帧"));
+      segment.playbackRate = rate;
+    }
+    intervals.push({ oldStart, oldEnd: oldStart + oldDuration, newStart, factor: oldRate / segment.playbackRate });
+    oldStart += oldDuration; newStart += segment.sourceDuration / segment.playbackRate;
+  }
+  remapEffectTracks(next, intervals);
+  followAlignedContent(project, next);
+  return next;
 }

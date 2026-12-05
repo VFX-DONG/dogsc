@@ -28,7 +28,7 @@ export function makeSticker(sourcePath: string, time: number, duration: number, 
     animation: "pop", animationCurve: "swift", enterDuration: 0.7, exitDuration: 0.22,
     cornerRadius: 18, borderWidth: 0, borderColor: "#FFFFFF",
     shadowOpacity: 0.28, shadowRadius: 24, shadowOffsetX: 0, shadowOffsetY: 10,
-    backdropBlur: 20, backdropBlurIncludesCamera: false, hidesScreen: false, hidesCamera: false,
+    backdropBlur: 20, backdropDimming: 0, backdropBlurIncludesCamera: false, hidesScreen: false, hidesCamera: false,
   };
 }
 
@@ -41,13 +41,12 @@ export function makeCameraMotion(time: number, duration: number,
   };
 }
 
-/** A music clip from a library audio asset, cut to the timeline end. */
-export function makeMusicClip(asset: Pick<MediaAsset, "id" | "name" | "sourcePath" | "duration">, start: number, timelineDuration: number): MusicClip {
+/** A music clip retains the whole source on the independent project clock. */
+export function makeMusicClip(asset: Pick<MediaAsset, "id" | "name" | "sourcePath" | "duration">, start: number, _timelineDuration: number): MusicClip {
   const length = Math.max(0.1, asset.duration || 0);
-  const room = timelineDuration > start ? timelineDuration - start : length;
   return {
     id: uid(), assetId: asset.id, sourcePath: asset.sourcePath, name: asset.name,
-    start, duration: Math.max(0.1, Math.min(length, room)), sourceStart: 0, sourceDuration: length,
+    start, duration: length, sourceStart: 0, sourceDuration: length,
     volume: 1, fadeIn: 0, fadeOut: 0, muted: false, transition: 0,
   };
 }

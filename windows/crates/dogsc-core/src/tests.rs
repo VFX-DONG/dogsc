@@ -128,6 +128,7 @@ fn history_rejects_invalid_edits_and_discards_redo_branch() {
 fn unknown_fields_survive_native_roundtrip() {
     let mut p = project();
     p.extra.insert("future".into(), json!({"a":42}));
+    p.extra.insert("clipLinks".into(), json!([{"kind":"subtitles","id":"caption","clip":p.segments[0].id}]));
     p.canvas.extra.insert("futureCanvas".into(), json!(true));
     p.segments[0]
         .extra
@@ -576,7 +577,7 @@ fn screen_projection_and_intro_have_stable_endpoints() {
     near(p.scene_at(8.0).unwrap().effects.screen.rotation_y, 0.0);
 }
 #[test]
-fn timed_overlays_end_and_follow_ripple_edits() {
+fn stickers_keep_project_time_while_redactions_follow_ripple_edits() {
     let mut p = project();
     p.stickers.push(Sticker {
         start: 8.0,
@@ -594,7 +595,7 @@ fn timed_overlays_end_and_follow_ripple_edits() {
     p.split_at(5.0).unwrap();
     let id = p.segments[0].id.clone();
     p.delete_segment(&id).unwrap();
-    near(p.stickers[0].start, 3.0);
+    near(p.stickers[0].start, 8.0);
     near(p.redactions[0].start, 3.0);
     assert_eq!(p.scene_at(4.0).unwrap().effects.redactions.len(), 1);
 }
@@ -644,6 +645,45 @@ fn camera_and_sticker_assets_are_portable() {
     assert!(std::path::Path::new(&loaded.project.camera.source_path).is_file());
     assert!(std::path::Path::new(&loaded.project.stickers[0].source_path).is_file());
     assert!(loaded.warnings.is_empty());
+}
+#[test]
+fn editable_timeline_media_survives_save_as_and_reopen() {
+    let temp = Temp::new();
+    let screen = temp.0.join("timeline-screen.mp4");
+    let sound = temp.0.join("timeline-audio.wav");
+    let background = temp.0.join("timeline-background.png");
+    for path in [&screen, &sound, &background] { std::fs::write(path, b"fixture").unwrap(); }
+    let mut p = Project::new("Library", screen.to_string_lossy(), 10.0, 1920, 1080, 30.0);
+    p.promote_sources();
+    p.extra.insert("timelineLibrary".into(), serde_json::json!({
+        "activeId":"object-a", "main":{"segments":p.segments},
+        "objects":[{"id":"object-a","name":"Chapter","revision":2,"content":{
+            "segments":p.segments, "music":[{"sourcePath":sound,"start":0,"duration":10}],
+            "canvas":{"background":format!("image:{}",background.display())}
+        }}]
+    }));
+    p.extra.insert("objectColors".into(), serde_json::json!({"object-a":"#32d74b"}));
+    p.extra.insert("gapEnd".into(), 48.56.into());
+    let first = temp.0.join("Timeline.dogscproject");
+    assert!(!SourceAsset::from_project(&p).extra.contains_key("timelineLibrary"));
+    let saved = save_project_package(&p, &first).unwrap();
+    let second = temp.0.join("Timeline-copy.dogscproject");
+    save_project_package(&saved, &second).unwrap();
+    std::fs::remove_file(sound).unwrap(); std::fs::remove_file(background).unwrap();
+    let loaded = load_project_package(&second, |_| panic!()).unwrap().project;
+    assert_eq!(loaded.extra["objectColors"]["object-a"], "#32d74b");
+    near(loaded.output_duration(), 10.0);
+    let library = &loaded.extra["timelineLibrary"];
+    assert_eq!(library["activeId"], "object-a");
+    let content = &library["objects"][0]["content"];
+    let music = std::path::Path::new(content["music"][0]["sourcePath"].as_str().unwrap());
+    let image = std::path::Path::new(content["canvas"]["background"].as_str().unwrap().strip_prefix("image:").unwrap());
+    assert!(music.is_file() && image.is_file());
+    assert!(music.canonicalize().unwrap().starts_with(second.canonicalize().unwrap()), "{}", music.display());
+    assert!(image.canonicalize().unwrap().starts_with(second.canonicalize().unwrap()), "{}", image.display());
+    assert_eq!(content["segments"][0]["sourceId"], loaded.sources[0].id);
+    let persisted: serde_json::Value = serde_json::from_slice(&std::fs::read(second.join("project.json")).unwrap()).unwrap();
+    assert!(!std::path::Path::new(persisted["timelineLibrary"]["objects"][0]["content"]["music"][0]["sourcePath"].as_str().unwrap()).is_absolute());
 }
 #[test]
 fn screen_group_media_is_portable() {
@@ -787,4 +827,65 @@ fn edited_swift_timing_exports_every_macos_field() {
     // An unknown cursor motion is exported as the default, "平滑".
     assert_eq!(exported["motion"]["cursor"], json!("平滑"));
     assert_eq!(exported["motion"]["defaultZoomEasing"], json!("五次平滑"));
+}
+#[test]
+fn content_timeline_survives_batch_speed_and_video_deletion() {
+    let mut p = Project::new("content", "source.mp4", 20.0, 1920, 1080, 30.0);
+    p.split_at(10.0).unwrap();
+    p.extra.insert("subtitles".into(), serde_json::json!([{"start": 1.0, "duration": 25.0}]));
+    p.extra.insert("music".into(), serde_json::json!([{"start": 0.0, "duration": 30.0}]));
+    p.stickers.push(Sticker { start: 22.0, duration: 4.0, source_path: "sticker.png".into(), ..Default::default() });
+    let ids: Vec<_> = p.segments.iter().map(|s| s.id.clone()).collect();
+    p.set_playback_rates(&ids, 2.0).unwrap();
+    near(p.video_duration(), 10.0);
+    near(p.output_duration(), 30.0);
+    near(p.stickers[0].start, 22.0);
+    near(p.stickers[0].duration, 4.0);
+    for id in &ids { p.delete_segment(id).unwrap(); }
+    near(p.video_duration(), 0.0);
+    near(p.output_duration(), 30.0);
+    assert_eq!(p.stickers.len(), 1);
+    p.validate().unwrap();
+}
+
+#[test]
+fn aligned_content_follows_multi_clip_rate_and_trim() {
+    let mut p = Project::new("linked", "video.mp4", 30.0, 1920, 1080, 30.0);
+    p.segments = (0..3).map(|i| Segment::new(i as f64 * 10.0, 10.0)).collect();
+    p.extra.insert("subtitles".into(), json!([
+        {"start":0.0,"duration":20.0,"text":"span"},
+        {"start":20.0,"duration":10.0,"text":"later"},
+        {"start":0.0,"duration":19.0,"text":"one edge"},
+        {"start":0.01,"duration":19.98,"text":"near"},
+        {"start":0.02,"duration":19.96,"text":"independent"}
+    ]));
+    p.extra.insert("music".into(),json!([{"start":0.0,"duration":30.0}]));
+    p.stickers.push(Sticker { start:0.0,duration:20.0,source_path:"sticker.png".into(),..Default::default() });
+    p.set_playback_rate(&p.segments[0].id.clone(),2.0).unwrap();
+    let ranges = |p: &Project| p.extra["subtitles"].as_array().unwrap().iter().map(|s| (s["start"].as_f64().unwrap(),s["duration"].as_f64().unwrap())).collect::<Vec<_>>();
+    assert_eq!(ranges(&p),vec![(0.0,15.0),(15.0,10.0),(0.0,19.0),(0.0,15.0),(0.02,19.96)]);
+    near(p.stickers[0].duration,15.0);
+    let middle = p.segments[1].id.clone();
+    p.trim_segment(&middle,12.0,18.0).unwrap();
+    assert_eq!(&ranges(&p)[..2], &[(0.0,11.0),(11.0,10.0)]);
+    near(p.stickers[0].duration,11.0);
+    p.trim_segment(&middle,10.0,20.0).unwrap();
+    near(p.stickers[0].duration,15.0);
+    assert_eq!(p.extra["music"],json!([{"start":0.0,"duration":30.0}]));
+}
+
+#[test]
+fn explicit_starts_leave_empty_time_and_split_on_the_output_clock() {
+    let mut p = Project::new("gap", "screen.mp4", 6.0, 640, 360, 30.0);
+    p.split_at(2.0).unwrap();
+    p.segments[1].extra.insert("start".into(), 4.0.into());
+    near(p.video_duration(), 8.0);
+    assert!(p.segment_at(2.0).is_none());
+    assert!(p.split_at(3.0).is_err());
+    assert!(p.split_at(4.003).is_err());
+    near(p.segment_at(4.0).unwrap().1, 0.0);
+    near(p.output_times(3.0)[0], 5.0);
+    p.split_at(5.0).unwrap();
+    near(p.video_duration(), 8.0);
+    near(p.segment_at(5.5).unwrap().1, 0.5);
 }

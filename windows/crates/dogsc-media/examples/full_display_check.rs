@@ -92,6 +92,7 @@ fn main() -> Result<(), String> {
             region: None,
             fps,
             screens: vec![],
+
         })?;
         println!("MONITOR {}", serde_json::to_string(&monitor).unwrap());
         let address = monitor.url.strip_prefix("http://").unwrap();
@@ -148,6 +149,7 @@ fn main() -> Result<(), String> {
             camera: None,
             region: None,
             screens: vec![],
+            window_corner_radius: None,
         })?;
         thread::sleep(Duration::from_secs(3));
         let elapsed = begin.elapsed().as_secs_f64();

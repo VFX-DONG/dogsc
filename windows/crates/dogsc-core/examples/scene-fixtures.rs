@@ -86,6 +86,7 @@ fn main() {
             hides_screen: true,
             hides_camera: true,
             backdrop_blur_includes_camera: true,
+            backdrop_dimming: 0.45,
             ..Default::default()
         },
         Sticker {
@@ -357,13 +358,74 @@ fn main() {
             p
         })
         .collect();
+    // Screen-aware framing: row/column, rapid returns, custom crop and an
+    // automatic screen viewport touching a manually authored zoom.
+    let mut screen_cases: Vec<Project> = [false,true].into_iter().flat_map(|vertical| {
+        let (w,h)=if vertical {(1920,2160)} else {(3840,1080)};
+        let mut capture=Project::new("Dual screen","first.mp4",20.0,w,h,30.0);
+        capture.screens=(0..2).map(|i| ScreenTile {
+            source_path:if i==0 {String::new()} else {"second.mp4".into()},
+            width:1920,height:1080,w:1920.0,h:1080.0,
+            x:if vertical {0.0} else {1920.0*i as f64},
+            y:if vertical {1080.0*i as f64} else {0.0},..Default::default()
+        }).collect();
+        capture.pointer_events=[(1.0,0.25),(3.0,0.75),(7.0,0.25),(7.5,0.75),(8.0,0.25),(12.0,0.75)]
+            .into_iter().map(|(t,p)| if vertical {event(t,0.5,p,"leftClick")} else {event(t,p,0.5,"leftClick")}).collect();
+        let source=SourceAsset::from_project(&capture);
+        let mut p=Project::new("Screen framing","first.mp4",20.0,1920,1080,30.0);
+        p.segments[0].source_id=Some(source.id.clone());p.sources.push(source);
+        p.generate_auto_zooms(1.6).unwrap();
+        let mut cropped=p.clone();
+        cropped.canvas.crop.x=0.05;cropped.canvas.crop.width=0.9;
+        cropped.generate_auto_zooms(1.6).unwrap();
+        let mut manual=p.clone();
+        let last=manual.zooms.last_mut().unwrap();last.duration=last.duration.min(3.0);last.exit_duration=0.0;last.preferred_exit_duration=Some(0.0);
+        let end=last.end();
+        manual.zooms.push(Zoom::new(end,1.5,2.2,0.1,0.7));
+        [p,cropped,manual]
+    }).collect();
+    let mut idle=screen_cases[0].clone();
+    idle.duration=33.066667;idle.sources[0].duration=33.066667;
+    idle.segments[0].source_duration=33.066667;
+    idle.sources[0].pointer_events=[(7.5349714,0.184),(15.187,0.335),
+        (17.4803909,0.756),(22.0846859,0.576),(27.0596812,0.803),(32.929,0.801)]
+        .into_iter().map(|(t,x)| event(t,x,0.5,"leftClick")).collect();
+    idle.generate_auto_zooms(1.6).unwrap();
+    screen_cases.push(idle);
+    for (index,vertical) in [(0,false),(3,true)] {
+        let mut dwell=screen_cases[index].clone();
+        dwell.sources[0].pointer_events=[(0.0,0.25),(4.0,0.75),(4.3,0.25),(8.0,0.75),(9.1,0.25),(13.0,0.75)]
+            .into_iter().map(|(t,p)| if vertical {event(t,0.5,p,"move")} else {event(t,p,0.5,"move")}).collect();
+        dwell.generate_auto_zooms(1.6).unwrap();
+        screen_cases.push(dwell);
+    }
+    // Scoped regeneration: entry, the in-clip return, protected manual
+    // transitions and the final screen hold must match in preview/export.
+    let mut scoped = screen_cases[0].clone();
+    scoped.zooms.clear();
+    let source_id = scoped.segments[0].source_id.clone();
+    scoped.segments = [(0.0,6.0),(6.0,8.0),(14.0,6.0)].into_iter().map(|(start,duration)| {
+        let mut segment = Segment::new(start,duration);
+        segment.source_id = source_id.clone();
+        segment
+    }).collect();
+    for ids in [vec![scoped.segments[1].id.clone()], scoped.segments.iter().map(|s| s.id.clone()).collect()] {
+        let mut p = scoped.clone();
+        p.generate_auto_zooms_for_segments(1.6, &ids).unwrap();
+        screen_cases.push(p);
+    }
+    scoped.zooms.push(Zoom::new(10.5,1.0,2.2,0.2,0.5));
+    scoped.generate_auto_zooms_for_segments(1.6, &[scoped.segments[1].id.clone()]).unwrap();
+    screen_cases.push(scoped);
     let times: Vec<f64> = (-1..430)
         .map(|i| i as f64 * 0.037)
         .chain([
             0.0, 0.1, 1.7, 2.0, 2.502, 2.506, 3.5, 4.0, 4.2, 6.0, 7.0, 13.0, 18.5, 19.8, 20.0, 21.0,
+            24.485,25.0,25.185,26.0,27.06,32.9,
+            5.3,5.99,6.0,6.001,9.0,10.499,10.5,11.5,12.2,13.3,13.999,14.0,14.001,
         ])
         .collect();
-    let fixtures: Vec<_> = [base, rich, raw, converge, empty,cropped,camera_ranges,camera_empty,multi,multi_no_camera,placed,timing,auto].into_iter().chain(openings).chain([legacy_camera]).chain(cursors)
+    let fixtures: Vec<_> = [base, rich, raw, converge, empty,cropped,camera_ranges,camera_empty,multi,multi_no_camera,placed,timing,auto].into_iter().chain(openings).chain([legacy_camera]).chain(cursors).chain(screen_cases)
         .into_iter()
         .enumerate()
         .map(|(i, project)| {

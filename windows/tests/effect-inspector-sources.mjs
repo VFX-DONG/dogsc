@@ -3,12 +3,15 @@
 // with deterministic React/native adapters; media routing is never reimplemented.
 import assert from "node:assert/strict";
 import { build } from "esbuild";
+import { radixAdapter } from "./radix-adapter.mjs";
 globalThis.requestAnimationFrame ??= (callback) => { callback(0); return 1; };
 globalThis.cancelAnimationFrame ??= () => {};
 let selectedPath = "replacement-camera.mp4";
 let picker;
+let nextId = 0;
 const jsx = (type, props) => ({ type, props: props || {} });
 globalThis.__inspectorAdapters = {
+  useId: () => `inspector-${++nextId}`,
   useState: (value) => [value, () => {}],
   useMemo: (fn) => fn(),
   useRef: (value) => ({ current: value }),
@@ -53,6 +56,7 @@ const compiled = await build({
   platform: "node",
   write: false,
   plugins: [
+    radixAdapter,
     {
       name: "deterministic-inspector-adapters",
       setup(build) {
@@ -66,7 +70,7 @@ const compiled = await build({
         build.onLoad({ filter: /.*/, namespace: "adapter" }, (args) => ({
           contents:
             args.path === "react"
-              ? "export const {useState,useMemo,useEffect,useRef}=globalThis.__inspectorAdapters;"
+              ? "export const {useState,useMemo,useEffect,useRef,useId}=globalThis.__inspectorAdapters;"
               : args.path === "react/jsx-runtime"
                 ? "export const {jsx,jsxs,Fragment}=globalThis.__inspectorAdapters;"
                 : args.path === "lucide-react"
@@ -162,12 +166,14 @@ function inspector(project, panel = "camera", time = 6) {
     assert.ok(button, label);
     return button;
   };
-  host.input = (label) => {
-    const input = host.nodes.find(
-      (node) => node.type === "input" && node.props["aria-label"] === label,
+  host.slider = (label) => {
+    const slider = host.nodes.find(
+      (node) => node.type === "Slider.Root" && nodes(node).some(
+        (child) => child.type === "Slider.Thumb" && child.props["aria-label"] === label,
+      ),
     );
-    assert.ok(input, label);
-    return input;
+    assert.ok(slider, label);
+    return slider;
   };
   return host.render();
 }
@@ -188,7 +194,7 @@ await check(
     const host = inspector(fixture());
     assert.ok(text(host.tree).includes("second-camera.mp4"));
     assert.ok(!text(host.tree).includes("first-camera.mp4"));
-    assert.equal(host.input("素材偏移").props.value, 2);
+    assert.deepEqual(host.slider("素材偏移").props.value, [2]);
   },
 );
 await check(
@@ -221,11 +227,11 @@ await check(
     const first = structuredClone(host.project.sources[0]),
       global = structuredClone(host.project.audio);
     assert.ok(text(host.tree).includes("second-mic.wav"));
-    assert.equal(host.input("音频偏移").props.value, 0.7);
+    assert.deepEqual(host.slider("音频偏移").props.value, [0.7]);
     selectedPath = "replacement-mic.wav";
     await host.button("替换麦克风素材").props.onClick();
     host.render();
-    host.input("音频偏移").props.onChange({ target: { value: "1.25" } });
+    host.slider("音频偏移").props.onValueChange([1.25]);
     assert.equal(
       host.project.sources[1].audio.microphonePath,
       "replacement-mic.wav",

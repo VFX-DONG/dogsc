@@ -180,6 +180,12 @@ impl CursorFrames {
             color: parse_rgb(&p.cursor.click_color),
         })
     }
+    /// Keep rasterized shapes when edits only change style, timing or click effects.
+    pub fn reuse_sprites(&mut self, previous: &mut Self) {
+        if self.size == previous.size && self.box_px == previous.box_px {
+            self.sprites = std::mem::take(&mut previous.sprites);
+        }
+    }
     /// Whether the project shows a cursor or click effects at all.
     pub fn wanted(p: &Project) -> bool {
         (!p.pointer_events.is_empty() || p.sources.iter().any(|v| !v.pointer_events.is_empty()))

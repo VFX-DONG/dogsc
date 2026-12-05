@@ -19,11 +19,13 @@ fn excerpt(p: &Project, from: f64) -> Project {
     let mut clock = 0.0_f64;
     let mut segments = Vec::new();
     for s in &p.segments {
+        clock = s.timeline_start(clock);
         let duration = s.output_duration();
         let start = clock.max(from);
         let end = clock + duration;
         if end > start + 1e-9 {
             let mut piece = s.clone();
+            piece.extra.insert("start".into(), (start - from).into());
             piece.source_start = s.source_start + (start - clock) * s.playback_rate;
             piece.source_duration = (end - start) * s.playback_rate;
             segments.push(piece);
@@ -40,9 +42,32 @@ fn excerpt(p: &Project, from: f64) -> Project {
 pub struct AudioMix {
     probes: HashMap<PathBuf, MediaInfo>,
     spawned: u64,
+    nested: Option<(serde_json::Value, crate::nested_audio::Plan)>,
+}
+
+/// Inputs that affect preview sound, including edits inside referenced sequences.
+/// Never include pointer samples or decoded pictures in this key.
+pub fn sound_value(p: &Project) -> serde_json::Value {
+    let sources: Vec<_> = p.sources.iter().map(|s| (&s.id, &s.source_path, &s.audio)).collect();
+    let nested: Vec<_> = if p.has_nested_timeline() {
+        p.timeline_objects().iter().map(|o| {
+            let c = &o["content"];
+            (&o["id"], &c["segments"], &c["audio"], &c["music"], &c["disabledTracks"],
+             &c["subtitles"], &c["stickers"])
+        }).collect()
+    } else { Vec::new() };
+    serde_json::to_value((&p.segments, &p.audio, &p.source_path, sources, p.extra.get("music"), p.output_duration(), nested)).unwrap_or_default()
 }
 
 impl AudioMix {
+    fn nested_plan(&mut self, engine: &MediaEngine, p: &Project) -> Result<&crate::nested_audio::Plan> {
+        let key = sound_value(p);
+        if self.nested.as_ref().is_none_or(|(saved, _)| *saved != key) {
+            self.nested = Some((key, crate::nested_audio::plan(engine, p)?));
+        }
+        Ok(&self.nested.as_ref().unwrap().1)
+    }
+
     fn probe(&mut self, engine: &MediaEngine, path: &Path) -> Result<MediaInfo> {
         if let Some(info) = self.probes.get(path) {
             return Ok(info.clone());
@@ -55,7 +80,12 @@ impl AudioMix {
     /// Learn about every file the project's sound uses (ahead of `spawn`, so
     /// starting to play does not wait for that).
     pub fn warm(&mut self, engine: &MediaEngine, p: &Project) {
+        if p.has_nested_timeline() {
+            let _ = self.nested_plan(engine, p);
+            return;
+        }
         for s in &p.segments {
+            if s.source_id.as_deref().is_some_and(|id| p.is_timeline_object(id)) { continue; }
             let asset = p.source_for_segment(s);
             let path = PathBuf::from(asset.map(|v| v.source_path.as_str()).unwrap_or(&p.source_path));
             let _ = self.probe(engine, &path);
@@ -73,6 +103,22 @@ impl AudioMix {
         let total = p.output_duration();
         if from >= total - 1e-3 {
             return Ok(None);
+        }
+        if p.has_nested_timeline() {
+            self.spawned += 1;
+            let graph_path = scratch.join(format!("preview-audio-{}.txt", self.spawned % 4));
+            let plan = self.nested_plan(engine, p)?;
+            if !plan.audible { return Ok(None); }
+            let mut cmd = command(&engine.ffmpeg);
+            cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+            for file in &plan.files { cmd.arg("-i").arg(file); }
+            fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
+            let graph = format!("{};[aout]atrim=start={},asetpts=PTS-STARTPTS[preview]", plan.graph, from.max(0.0));
+            fs::write(&graph_path, graph).map_err(|e| e.to_string())?;
+            cmd.arg("-/filter_complex").arg(graph_path);
+            cmd.args(["-map", "[preview]", "-f", "f32le", "-ac", "2", "-ar", "48000", "-t", &(total-from).to_string(), "pipe:1"]);
+            cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+            return cmd.spawn().map(Some).map_err(|e| format!("Preview sound: {e}"));
         }
         let slice = excerpt(p, from.max(0.0));
         // Each file once, seeked to the earliest time any clip needs (keeping
@@ -141,5 +187,21 @@ impl AudioMix {
         cmd.args(["-map", "[aout]", "-f", "f32le", "-ac", &CHANNELS.to_string(), "-ar", &RATE.to_string(), "-t", &format!("{:.6}", total - from), "pipe:1"]);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         cmd.spawn().map(Some).map_err(|e| format!("Preview sound: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+    #[test]
+    fn seeking_inside_gap_keeps_only_remaining_silence() {
+        let mut p = Project::new("seek", "screen.mp4", 6.0, 640, 360, 30.0);
+        p.split_at(2.0).unwrap();
+        p.segments[1].extra.insert("start".into(), 5.0.into());
+        let slice = excerpt(&p, 3.5);
+        assert_eq!(slice.segments.len(), 1);
+        assert!(slice.segment_at(1.49).is_none());
+        assert_eq!(slice.segment_at(1.5).unwrap().0.source_start, 2.0);
+        assert_eq!(excerpt(&p, 6.0).segment_at(0.0).unwrap().0.source_start, 3.0);
     }
 }

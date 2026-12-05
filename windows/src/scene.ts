@@ -538,8 +538,10 @@ function segmentAt(project: Project, time: number) {
   if (!Number.isFinite(time) || time < 0) return null;
   let start = 0;
   for (let i = 0; i < project.segments.length; i++) {
-    const segment = project.segments[i],
-      end = start + segment.sourceDuration / segment.playbackRate;
+    const segment = project.segments[i];
+    start = Math.max(start, segment.start ?? 0);
+    if (time < start) return null;
+    const end = start + segment.sourceDuration / segment.playbackRate;
     if (
       time < end ||
       (i === project.segments.length - 1 && Math.abs(time - end) < 1e-9)

@@ -1,6 +1,6 @@
 [package]
 name = "dogsc-windows"
-version = "0.1.47"
+version = "0.1.85"
 description = "DogSC Windows desktop port"
 edition = "2021"
 license = "MIT"
@@ -23,6 +23,10 @@ uuid = { version = "1", features = ["v4"] }
 dogsc-core = { path = "../crates/dogsc-core" }
 dogsc-gpu = { path = "../crates/dogsc-gpu" }
 dogsc-media = { path = "../crates/dogsc-media" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
+windows-core = "0.61"
 
 [profile.release]
 strip = true

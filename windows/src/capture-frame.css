@@ -11,8 +11,7 @@
   position: absolute;
   inset: 0;
   border: 2px solid #67dbab;
-  /* Square corners: the border marks a rectangular capture area exactly. */
-  border-radius: 0;
+  border-radius: var(--capture-radius, 0);
   box-shadow: inset 0 0 0 1px #112d2466;
   pointer-events: none;
 }

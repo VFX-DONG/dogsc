@@ -56,7 +56,8 @@
 }
 .material-library-controls select {
   min-width: 0;
-  width: 83px;
+  flex: 1;
+  max-width: 112px;
   height: 25px;
   padding: 2px 3px;
   font-size: 10px;
@@ -75,6 +76,10 @@
 .material-library-controls button:hover {
   background: var(--soft);
 }
+.material-view-switch { display:flex; margin-left:auto; gap:1px; }
+.material-view-switch button[aria-pressed="true"] { color:var(--text); background:var(--raised); box-shadow:inset 0 0 0 1px var(--border); }
+.material-size-control { display:flex; padding:6px 12px; border-top:1px solid var(--border); }
+.material-size-control .material-library-size-slider { width:88px; margin:0 0 0 auto; }
 .material-library-size-options {
   display: flex;
   gap: 1px;
@@ -119,7 +124,7 @@
   grid-auto-flow: row dense;
   grid-template-columns: repeat(
     auto-fill,
-    minmax(min(var(--material-preview-size, 96px), 100%), 1fr)
+    minmax(min(calc(var(--material-preview-size, 144px) - 8px), 100%), 1fr)
   );
   gap: 9px 7px;
   align-content: start;
@@ -160,6 +165,8 @@
   border-radius: 5px;
 }
 .material-library-thumbnail img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
@@ -168,14 +175,8 @@
   pointer-events: none;
 }
 .material-library-duration {
-  position: absolute;
-  right: 3px;
-  bottom: 3px;
-  padding: 2px 3px;
-  color: #f7faf8;
-  background: #111b19b8;
-  border-radius: 3px;
-  font-size: 8px;
+  color: var(--muted);
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
@@ -262,6 +263,7 @@
   line-height: 1.8;
 }
 .material-library-menu {
+  overflow-y:auto; max-height:calc(100vh - 16px);
   position: fixed;
   z-index: 30000;
   width: 190px;
@@ -392,15 +394,46 @@
 
 /* Folders: logical groups inside the project; files on disk do not move. */
 .material-library-folder {
-  display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px; margin: 0 0 6px;
-  border: 1px solid var(--border); border-radius: 6px; background: var(--raised); color: var(--text);
-  font-size: 12px; cursor: default; outline: none; grid-column: 1 / -1;
+  min-width:0; border:1px solid transparent; border-radius:4px; color:var(--text);
+  font-size:12px; cursor:default; align-self:start;
 }
-.material-library-folder > svg { flex: none; color: var(--accent-strong, #2f6650); }
-.material-library-folder > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .material-library-folder > small { color: var(--muted); font-size: 11px; }
-.material-library-folder input { flex: 1; min-width: 0; height: 24px; font: inherit; }
-.material-library-folder:hover, .material-library-folder:focus-visible { border-color: var(--accent-strong, #2f6650); }
+.material-library-folder input { width:100%; min-width:0; height:24px; font:inherit; }
+.material-library-folder:hover, .material-library-folder:focus { background:var(--soft); }
+.material-library-folder:focus-visible { outline:1px solid var(--accent-strong); outline-offset:-1px; }
+.material-library-list .material-library-name { min-width:0; padding:0; font-size:var(--font-control,12px); line-height:1.4; }
+.material-library-details { display:flex; align-items:center; gap:5px; min-width:0; color:var(--muted); }
+.material-library-details:empty { display:none; }
+.material-library-list .material-library-use-count { position:static; padding:0 3px; font-size:10px; min-width:14px; height:14px; color:var(--muted); border:1px solid var(--border); }
+.material-timeline-mark { position:absolute; bottom:2px; left:2px; padding:1px; background:#151a22df; color:#eff4ff; border-radius:2px; }
+.material-folder-preview { display:block; position:relative; aspect-ratio:16/9; width:100%; isolation:isolate; }
+.material-folder-preview::before,.material-folder-preview::after { content:""; position:absolute; border-radius:6% / 9%; }
+.material-folder-preview::before {
+  inset:3% 10% 4%; background:linear-gradient(in oklab,#58baff,#007aff);
+  clip-path:polygon(0 0,38% 0,47% 14%,100% 14%,100% 100%,0 100%);
+}
+.material-folder-preview img { position:absolute; width:65%; height:64%; top:13%; left:17%; object-fit:cover; border:1px solid #fff9; border-radius:4%; background:#25262a; }
+.material-folder-preview img:first-child:not(:last-child) { transform:translate(-6%,-5%) rotate(-7deg); }
+.material-folder-preview img + img { transform:translate(7%,5%) rotate(4deg); }
+.material-folder-preview::after {
+  inset:65% 9% 3%; background:linear-gradient(165deg in oklab,#91dcff,#369bff);
+  clip-path:polygon(0 15%,44% 15%,54% 0,100% 0,100% 100%,0 100%);
+}
+.material-folder-preview:empty::after { top:26%; }
+.material-library-list[data-view="icons"] { gap:9px 4px; padding:10px 7px; }
+.material-library-list[data-view="icons"] :is(.material-library-card,.material-library-folder) {
+  display:flex; flex-direction:column; align-items:stretch; text-align:center; padding:4px; gap:4px;
+}
+.material-library-list[data-view="icons"] .material-library-name {
+  display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+}
+.material-library-list[data-view="icons"] .material-library-details { justify-content:center; flex-wrap:wrap; gap:2px; }
+.material-library-list[data-view="list"] { grid-template-columns:minmax(0,1fr); gap:1px; padding:6px; }
+.material-library-list[data-view="list"] :is(.material-library-card,.material-library-folder) {
+  display:grid; grid-template-columns:96px minmax(0,1fr) auto; align-items:center; gap:7px; padding:5px 6px; min-height:38px;
+}
+.material-library-list[data-view="list"] .material-library-error { grid-column:1/-1; }
+.material-library-list .material-library-empty { grid-column:1/-1; }
 .material-library-folder.drop-target, .material-library-crumb.drop-target { border-color: var(--accent-strong, #2f6650); background: color-mix(in srgb, var(--accent-strong, #2f6650) 18%, var(--raised)); }
 .material-library-crumb {
   display: flex; align-items: center; gap: 4px; width: 100%; height: 30px; margin: 0 0 6px; padding: 0 6px;
@@ -413,3 +446,35 @@
 [data-file-drop="library"] [data-region="library"], [data-file-drop="timeline"] [data-region="timeline"], [data-file-drop="preview"] .preview-stage {
   outline: 2px dashed var(--accent-strong, #2f6650); outline-offset: -4px;
 }
+
+.material-sidebar > .material-library-crumb { flex:none; width:calc(100% - 16px); margin:0 8px 4px; justify-content:center; }
+.material-library-crumb strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.material-library-list .material-library-thumbnail {
+  overflow:hidden; min-width:0; min-height:0; aspect-ratio:16/9; contain:size;
+  background:#161719;
+}
+.material-library-thumbnail .material-kind-mark,
+.material-library-thumbnail .material-library-duration {
+  position:absolute; bottom:3px; color:white; background:#101114d9;
+  border-radius:3px; pointer-events:none; line-height:15px;
+}
+.material-library-thumbnail .material-kind-mark { left:3px; padding:2px; }
+.material-library-thumbnail .material-library-duration { right:3px; padding:1px 4px; font-size:10px; }
+.material-library-list .material-library-thumbnail .material-library-use-count {
+  position:absolute; top:3px; right:3px; background:#101114cf!important; color:white;
+  border:0; min-width:16px; height:16px; justify-content:center; align-items:center;
+}
+.material-library-list :is(.material-library-thumbnail,.material-folder-preview)::after {
+  pointer-events:none;
+}
+.material-library-thumbnail::after {
+  content:""; position:absolute; bottom:0; inset-inline:0; height:3px; background:var(--object-color,transparent);
+}
+.material-library-list :is(.material-library-card,.material-library-folder) .material-library-name {
+  min-width:0; color:var(--object-color,var(--text)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.material-library-list[data-view="icons"] .material-library-folder { position:relative; }
+.material-library-list[data-view="icons"] .material-library-folder > small {
+  position:absolute; top:6px; right:6px; padding:1px 4px; border-radius:3px; background:#101114cf; color:white;
+}
+.material-library-list[data-view="list"] .material-folder-preview { max-width:66px; justify-self:center; }

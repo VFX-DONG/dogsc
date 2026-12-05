@@ -79,7 +79,7 @@ export default function LiveMonitor({ config, native, visible, sourceName, onSel
       {screens.length > 0 && <span className="live-screen-names">{t("同时录制 {name}", { name: screens.map(id => sources.find(source => source.id === id)?.name || id).join("、") })}</span>}
     </header>
     <div className="live-monitor-stage">
-      {info && !error && !info.group && <img src={info.url} alt={t("实时采集画面")} onLoad={() => setLoaded(true)} onError={() => setError(t("实时画面连接已中断，请检查采集目标后重试。"))} />}
+      {info && !error && !info.group && <img className="live-monitor-picture" style={{ ["--live-ratio" as string]: info.width / Math.max(1, info.height), aspectRatio: `${info.width} / ${info.height}` }} src={info.url} alt={t("实时采集画面")} onLoad={() => setLoaded(true)} onError={() => setError(t("实时画面连接已中断，请检查采集目标后重试。"))} />}
       {info && !error && info.group && (
         <div className="live-monitor-group" style={{ aspectRatio: `${info.group.width} / ${info.group.height}`, ["--group-ratio" as string]: info.group.width / info.group.height }}>
           {info.group.tiles.map((tile, index) => {

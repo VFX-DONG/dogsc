@@ -5,7 +5,8 @@ use crate::{win, Gpu, Result};
 use windows::{
     core::Interface,
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, RECT},
+        UI::WindowsAndMessaging::GetClientRect,
         Graphics::{
             Direct3D11::ID3D11Texture2D,
             DirectComposition::{DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual},
@@ -25,6 +26,14 @@ pub struct Surface {
 }
 
 impl Surface {
+    /// Read physical client pixels, including a DPI change still in flight in
+    /// the webview. A queued DOM resize can otherwise restore an obsolete size.
+    pub fn client_size(hwnd: isize) -> Result<(u32, u32)> {
+        let mut rect = RECT::default();
+        unsafe { win(GetClientRect(HWND(hwnd as _), &mut rect), "client size")?; }
+        Ok(((rect.right - rect.left).max(0) as u32, (rect.bottom - rect.top).max(0) as u32))
+    }
+
     /// A `width` × `height` surface in window `hwnd` (its client area's top left).
     pub fn new(gpu: &Gpu, hwnd: isize, width: u32, height: u32) -> Result<Self> {
         let (width, height) = (width.max(1), height.max(1));

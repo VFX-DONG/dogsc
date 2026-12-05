@@ -1,8 +1,17 @@
-//! Automatic zooms (macOS `AutoZoomPlanner`) and the automatic camera that
-//! follows the pointer inside them (macOS `ProjectPointerTrack`).
+//! Automatic zooms: click regions for single screens, confirmed screen activity
+//! for screen groups. Each generated region keeps its authored focus.
 use crate::*;
 
 const ENDPOINT: f64 = 1.0 / 10_000.0;
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum AutoZoomExisting {
+    #[default]
+    ReplaceAutomatic,
+    Overwrite,
+    Preserve,
+}
 
 /// A pointer event on the output clock, in project-plane coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -11,6 +20,7 @@ pub struct OutputPointerEvent {
     pub x: f64,
     pub y: f64,
     pub click: bool,
+    pub hidden: bool,
     /// A position carried over a cut, not recorded activity.
     pub seed: bool,
 }
@@ -24,37 +34,36 @@ pub struct OutputPointerSegment {
     pub after_discontinuity: bool,
     pub events: Vec<OutputPointerEvent>,
 }
-impl OutputPointerSegment {
-    /// Events in [start, end] (inclusive).
-    fn between(&self, start: f64, end: f64) -> &[OutputPointerEvent] {
-        if !(start.is_finite() && end.is_finite() && end >= start) {
-            return &[];
-        }
-        let lower = self.events.partition_point(|e| e.time < start);
-        let upper = self.events.partition_point(|e| e.time <= end);
-        &self.events[lower..upper.max(lower)]
-    }
-}
 
 impl Project {
     /// Each clip's pointer on the output clock. A clip that does not start on
     /// an event begins with the preceding position (a seed), so following
     /// never replays deleted movement.
     pub fn output_pointer_segments(&self) -> Vec<OutputPointerSegment> {
+        self.output_pointer_segments_scoped(None)
+    }
+
+    fn output_pointer_segments_scoped(&self, selection: Option<&[String]>) -> Vec<OutputPointerSegment> {
         let mut result = vec![];
         let mut output = 0.0;
         let mut previous: Option<(&Option<String>, f64)> = None;
         for segment in &self.segments {
+            let gap = segment.timeline_start(output) > output + 1e-9;
+            output = segment.timeline_start(output);
             let duration = segment.output_duration();
             let (start, end) = (output, output + duration);
             output = end;
             let source_end = segment.source_start + segment.source_duration;
-            let after_discontinuity = match previous {
+            let after_discontinuity = gap || match previous {
                 // The recording starts at 0; a first clip after it is a cut.
                 None => segment.source_start.abs() > ENDPOINT,
                 Some((id, previous_end)) => id != &segment.source_id || (segment.source_start - previous_end).abs() > ENDPOINT,
             };
             previous = Some((&segment.source_id, source_end));
+            if selection.is_some_and(|ids| !ids.contains(&segment.id)) {
+                result.push(OutputPointerSegment { start, end, after_discontinuity, events: vec![] });
+                continue;
+            }
             let Ok(source) = self.resolve_source(segment.source_id.as_deref()) else { continue };
             let Ok(layout) = self.segment_layout(segment) else { continue };
             let (w, h) = (self.width as f64, self.height as f64);
@@ -70,7 +79,7 @@ impl Project {
             if !exact && lower > 0 {
                 let seed = ordered[lower - 1];
                 let (x, y) = map(seed.x, seed.y);
-                events.push(OutputPointerEvent { time: start, x, y, click: false, seed: true });
+                events.push(OutputPointerEvent { time: start, x, y, click: false, hidden: seed.kind == "hidden", seed: true });
             }
             for e in &ordered[lower..upper.max(lower)] {
                 let (x, y) = map(e.x, e.y);
@@ -79,6 +88,7 @@ impl Project {
                     x,
                     y,
                     click: e.kind == "leftClick" || e.kind == "rightClick",
+                    hidden: e.kind == "hidden",
                     seed: false,
                 });
             }
@@ -90,27 +100,143 @@ impl Project {
     /// Replaces the automatic zooms with planned ones; manual zooms stay and
     /// automatic ones never overlap them.
     pub fn generate_auto_zooms(&mut self, scale: f64) -> CoreResult<()> {
+        self.generate_auto_zooms_scoped(scale, None, AutoZoomExisting::ReplaceAutomatic)
+    }
+
+    /// Regenerate only explicitly selected video clips. A stale or empty
+    /// selection must never fall back to replacing the whole timeline.
+    pub fn generate_auto_zooms_for_segments(&mut self, scale: f64, ids: &[String]) -> CoreResult<()> {
+        self.generate_auto_zooms_for_segments_with_policy(scale, ids, AutoZoomExisting::ReplaceAutomatic)
+    }
+
+    pub fn generate_auto_zooms_for_segments_with_policy(&mut self, scale: f64, ids: &[String], existing: AutoZoomExisting) -> CoreResult<()> {
+        if ids.is_empty() { return Err("Select video clips before generating automatic zooms".into()); }
+        if ids.iter().any(|id| !self.segments.iter().any(|s| &s.id == id)) {
+            return Err("A selected video clip no longer exists".into());
+        }
+        self.generate_auto_zooms_scoped(scale, Some(ids), existing)
+    }
+
+    fn generate_auto_zooms_scoped(&mut self, scale: f64, selection: Option<&[String]>, existing: AutoZoomExisting) -> CoreResult<()> {
         if !scale.is_finite() || !(1.0..=20.0).contains(&scale) {
             return Err("Auto zoom scale must be between 1 and 20".into());
         }
         self.validate()?;
-        let segments = self.output_pointer_segments();
+        let segments = self.output_pointer_segments_scoped(selection);
+        let selected = |s: &Segment| selection.is_none_or(|ids| ids.contains(&s.id));
+        let mut ranges: Vec<(f64,f64)> = vec![];
+        for (_,events) in self.segments.iter().zip(&segments).filter(|(s,_)| selected(s)) {
+            if let Some(last) = ranges.last_mut().filter(|r| (r.1-events.start).abs()<ENDPOINT) {
+                last.1=events.end;
+            } else { ranges.push((events.start,events.end)); }
+        }
+        let resolved=self.resolved_zooms();
+        let mut keep: Vec<bool> = self.zooms.iter().enumerate().map(|(index,z)| {
+            if existing == AutoZoomExisting::Preserve { return true; }
+            if z.origin != "automatic" && existing != AutoZoomExisting::Overwrite { return true; }
+            if selection.is_none() { return false; }
+            let end=resolved.iter().find(|c| c.index==index).map(|c| c.effect_end()).unwrap_or(z.end())
+                .max(z.end()+z.exit_duration);
+            // Preserve cross-boundary effects in full, including return tails.
+            !ranges.iter().any(|&(a,b)| z.start>=a-ENDPOINT && end<=b+ENDPOINT)
+        }).collect();
+        if selection.is_some() {
+            // A neighbouring clip's picture can depend on a zoom inside the
+            // selection: touching clips inherit its focus, and a successor
+            // can shorten its predecessor's return. Keep those dependencies
+            // as well, without rewriting any authored neighbouring effect.
+            loop {
+                let mut changed = false;
+                for pair in resolved.windows(2) {
+                    let (a, b) = (&pair[0], &pair[1]);
+                    if keep[b.index] && !keep[a.index] && (a.end - b.start).abs() <= ADJACENCY {
+                        keep[a.index] = true;
+                        changed = true;
+                    }
+                    let requested_exit = self.zooms[a.index].requested_exit(0.7);
+                    if keep[a.index] && !keep[b.index] && b.start < a.end + requested_exit - ENDPOINT {
+                        keep[b.index] = true;
+                        changed = true;
+                    }
+                }
+                if !changed { break; }
+            }
+        }
+        let preserved: Vec<Zoom> = self.zooms.iter().zip(&keep).filter(|(_,keep)| **keep).map(|(z,_)| z.clone()).collect();
+        let protected: Vec<Zoom> = preserved.iter().map(|z| {
+            let mut blocked=z.clone();
+            if let Some(c)=resolved.iter().find(|c| self.zooms[c.index].id==z.id) {
+                blocked.exit_duration=blocked.exit_duration.max((c.effect_end()-z.end()).max(0.0));
+            }
+            blocked
+        }).collect();
         let mut clicks = vec![];
-        let mut activity = vec![];
         for segment in &segments {
             for e in segment.events.iter().filter(|e| !e.seed && e.time < segment.end) {
-                activity.push(e.time);
                 if e.click && (0.0..=1.0).contains(&e.x) && (0.0..=1.0).contains(&e.y) {
                     clicks.push((e.time, e.x, e.y));
                 }
             }
         }
-        activity.sort_by(f64::total_cmp);
         let transition = self.motion.default_zoom_transition_duration.clamp(0.0, 5.0);
-        let planned = plan_auto_zooms(&clicks, &activity, scale, self.motion.default_zoom_easing, transition);
-        let duration = self.output_duration();
-        self.zooms.retain(|z| z.origin != "automatic");
-        let manual = self.zooms.clone();
+        let has_screens = self.segments.iter().any(|s| self.source_for_segment(s)
+            .map(|source| source.screens.len()).unwrap_or(self.screens.len()) > 1);
+        let planned = if has_screens || selection.is_some() {
+            let mut planned = vec![];
+            let mut groups: Vec<Vec<usize>> = vec![];
+            for (index, segment) in self.segments.iter().enumerate() {
+                if !selected(segment) { continue; }
+                if let Some(group) = groups.last_mut().filter(|g| selection.is_some() && g.last() == index.checked_sub(1).as_ref()) {
+                    group.push(index);
+                } else {
+                    groups.push(vec![index]);
+                }
+            }
+            for group in groups {
+                let first = &segments[group[0]];
+                let mut events = OutputPointerSegment {
+                    start: first.start,
+                    end: segments[*group.last().unwrap()].end,
+                    after_discontinuity: first.after_discontinuity,
+                    events: vec![],
+                };
+                for (position, &index) in group.iter().enumerate() {
+                    let clip = &segments[index];
+                    // A source cut resets an unconfirmed dwell, not the held
+                    // camera. A plain split must preserve dwell/rapid history.
+                    if position > 0 && clip.after_discontinuity {
+                        events.events.push(OutputPointerEvent {
+                            time: clip.start, x: 0.0, y: 0.0, click: false, hidden: true, seed: true,
+                        });
+                    }
+                    events.events.extend_from_slice(&clip.events);
+                }
+                let screen_group = group.iter().any(|&index| self.source_for_segment(&self.segments[index])
+                    .map(|s| s.screens.len()).unwrap_or(self.screens.len()) > 1);
+                let mut clip_zooms = vec![];
+                if screen_group {
+                    let clips: Vec<_> = group.iter().map(|&index| (&self.segments[index], &segments[index])).collect();
+                    clip_zooms = crate::screen_autozoom::plan_screen_group(self, &clips, &events, transition, &protected)?;
+                } else {
+                    let clicks: Vec<_> = events.events.iter().filter(|e| e.click && !e.seed && (0.0..=1.0).contains(&e.x) && (0.0..=1.0).contains(&e.y))
+                        .map(|e| (e.time-events.start,e.x,e.y)).collect();
+                    for mut z in plan_auto_zooms(&clicks,&[],scale,self.motion.default_zoom_easing,transition) {
+                        z.start += events.start;
+                        if selection.is_none() {
+                            z.duration = z.duration.min(events.end-z.start-z.exit_duration);
+                        }
+                        if z.duration > 0.01 { clip_zooms.push(z); }
+                    }
+                }
+                if selection.is_some() {
+                    clip_zooms = fit_selected_group_zooms(clip_zooms, &events, &protected, transition, self.video_duration());
+                }
+                planned.extend(clip_zooms);
+            }
+            planned
+        } else { plan_auto_zooms(&clicks, &[], scale, self.motion.default_zoom_easing, transition) };
+        let duration = self.video_duration();
+        self.zooms = preserved.clone();
         self.zooms.extend(
             planned
                 .into_iter()
@@ -124,17 +250,69 @@ impl Project {
                     z.duration = end - z.start;
                     (z.duration > 0.01).then_some(z)
                 })
-                .filter(|a| !manual.iter().any(|m| a.start < m.end() + m.exit_duration && a.end() + a.exit_duration > m.start)),
+                .filter(|a| !protected.iter().any(|m| a.start < m.end() + m.exit_duration && a.end() + a.exit_duration > m.start)),
         );
         self.zooms.sort_by(|a, b| a.start.total_cmp(&b.start));
         Ok(())
     }
 }
 
+/// Reserve the complete return inside a contiguous selection, before its end
+/// or a preserved effect. Keep joins between generated targets in the group;
+/// they should pan directly rather than repeatedly returning to overview.
+fn fit_selected_group_zooms(
+    mut planned: Vec<Zoom>,
+    events: &OutputPointerSegment,
+    protected: &[Zoom],
+    transition: f64,
+    output_end: f64,
+) -> Vec<Zoom> {
+    planned.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut fitted: Vec<Zoom> = vec![];
+    for mut z in planned.into_iter().rev() {
+        let authored_end = z.end();
+        let screen = z.extra.get("framing").and_then(serde_json::Value::as_str) == Some("screen");
+        let enter = if screen { transition.clamp(0.15, 1.0) } else { transition };
+        // Do not join to the held state of a preserved zoom with zero return.
+        // Such a join would change its resolved return and the new entry.
+        for old in protected {
+            let end = old.end() + old.exit_duration;
+            if z.start >= end && z.start - old.end() <= ADJACENCY {
+                z.start = z.start.max(end + ADJACENCY + ENDPOINT);
+            }
+        }
+        let next = fitted.last();
+        let mut limit = events.end.min(next.map_or(events.end, |z| z.start));
+        for old in protected.iter().filter(|old| old.start >= z.start) {
+            limit = limit.min(old.start);
+        }
+        let joined = next.is_some_and(|next| (authored_end - next.start).abs() <= ADJACENCY && next.start <= limit);
+        // Keep persistent screen framing at the actual end of the movie.
+        let final_screen = screen && (limit - output_end).abs() < ENDPOINT && authored_end >= output_end - ENDPOINT;
+        let exit = if joined || final_screen { 0.0 } else { enter };
+        let reserved = if joined || final_screen { 0.0 } else { exit.max(ADJACENCY + ENDPOINT) };
+        let end = authored_end.min(limit - reserved);
+        // A partial entry followed immediately by a return is a distracting
+        // flash. Prefer overview if a full entry and readable hold cannot fit.
+        if end - z.start < enter + 0.15 { continue; }
+        z.duration = end - z.start;
+        z.transition = enter;
+        z.preferred_enter_duration = Some(enter);
+        z.exit_duration = exit;
+        z.preferred_exit_duration = Some(exit);
+        if protected.iter().any(|old| z.start < old.end() + old.exit_duration && end + exit > old.start) {
+            continue;
+        }
+        fitted.push(z);
+    }
+    fitted.reverse();
+    fitted
+}
+
 /// Automatic zooms for clicks (output time, x, y) and pointer activity times
-/// (sorted): nearby clicks form one region held while the pointer stays
-/// active, and one continuous burst is one zoom.
-pub fn plan_auto_zooms(clicks: &[(f64, f64, f64)], activity: &[f64], scale: f64, easing: Easing, transition: f64) -> Vec<Zoom> {
+/// (activity is retained for API compatibility but ignored): nearby clicks share
+/// a stable region; distant clicks get distinct, editable regions.
+pub fn plan_auto_zooms(clicks: &[(f64, f64, f64)], _activity: &[f64], scale: f64, easing: Easing, transition: f64) -> Vec<Zoom> {
     let mut ordered: Vec<(f64, f64, f64)> = clicks.iter().copied().filter(|c| c.0.is_finite() && c.0 >= 0.0).collect();
     ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (enter, exit) = (transition, transition);
@@ -176,8 +354,7 @@ pub fn plan_auto_zooms(clicks: &[(f64, f64, f64)], activity: &[f64], scale: f64,
         }
         earliest_next_start = zooms.last().map(|z| z.end() + z.exit_duration).unwrap_or(last.0);
     }
-    extend_through_activity(&mut zooms, &ordered, activity, 1.4, 0.55);
-    merge_connected(zooms)
+    zooms
 }
 
 struct Region {
@@ -209,99 +386,16 @@ fn spatial_groups(clicks: &[(f64, f64, f64)], span_x: f64, span_y: f64) -> Vec<R
     regions
 }
 
-/// A click starts the camera; continuous pointer activity keeps the last
-/// region of its group until a short settle after the activity ends.
-fn extend_through_activity(zooms: &mut [Zoom], clicks: &[(f64, f64, f64)], activity: &[f64], idle_gap: f64, settle: f64) {
-    if zooms.is_empty() || clicks.is_empty() {
-        return;
-    }
-    for index in 0..zooms.len() {
-        if zooms[index].exit_duration <= 0.001 {
-            continue;
-        }
-        let (start, end) = (zooms[index].start, zooms[index].end());
-        let count = clicks.partition_point(|c| c.0 <= end + 0.000_1);
-        let Some(last_click) = count.checked_sub(1).map(|i| clicks[i].0) else { continue };
-        if last_click < start - 0.000_1 {
-            continue;
-        }
-        let next_start = zooms.get(index + 1).map(|z| z.start).unwrap_or(f64::INFINITY);
-        let (mut previous, mut activity_end) = (last_click, last_click);
-        for &time in &activity[activity.partition_point(|&t| t <= last_click)..] {
-            if time >= next_start - 0.000_1 || time - previous > idle_gap {
-                break;
-            }
-            previous = time;
-            activity_end = time;
-        }
-        if activity_end <= last_click + 0.000_1 {
-            continue;
-        }
-        let extended = end.max(activity_end + settle).min(next_start);
-        if extended <= end + 0.000_1 {
-            continue;
-        }
-        zooms[index].duration = extended - start;
-        if next_start.is_finite() {
-            // The return must still end before the next region starts.
-            zooms[index].exit_duration = zooms[index].exit_duration.min((next_start - extended).max(0.0));
-        }
-    }
-}
-
-/// Touching automatic zooms of one burst become one zoom (one camera move).
-fn merge_connected(mut zooms: Vec<Zoom>) -> Vec<Zoom> {
-    zooms.sort_by(|a, b| a.start.total_cmp(&b.start).then_with(|| a.id.to_uppercase().cmp(&b.id.to_uppercase())));
-    let mut result: Vec<Zoom> = vec![];
-    for zoom in zooms {
-        if let Some(previous) = result.last_mut() {
-            if previous.origin == "automatic"
-                && zoom.origin == "automatic"
-                && previous.exit_duration <= ADJACENCY
-                && (previous.end() - zoom.start).abs() <= ADJACENCY
-                && (previous.scale - zoom.scale).abs() <= 0.000_001
-                && previous.easing == zoom.easing
-                && previous.custom_curve == zoom.custom_curve
-            {
-                let end = previous.end().max(zoom.end());
-                previous.duration = end - previous.start;
-                previous.exit_duration = zoom.exit_duration;
-                continue;
-            }
-        }
-        result.push(zoom);
-    }
-    result
-}
-
 /// The zooms of a project prepared for sampling: resolved clips, the output
-/// pointer and each automatic zoom's camera path.
+/// pointer discontinuities and the authored click-region focus.
 #[derive(Debug, Clone)]
 pub struct ZoomTrack {
     pub clips: Vec<ZoomClip>,
     segments: Vec<OutputPointerSegment>,
-    /// Per clip: (time, focus) at 1/120 s for an automatic zoom.
-    paths: Vec<Option<Vec<(f64, (f64, f64))>>>,
     motion: MotionSettings,
     crop: [f64; 4],
     /// The cursor, made when first asked for.
     cursor: std::sync::OnceLock<CursorTrack>,
-}
-
-fn interpolated(events: &[OutputPointerEvent], time: f64) -> Option<(f64, f64)> {
-    let first = events.first()?;
-    if time <= first.time {
-        return Some((first.x, first.y));
-    }
-    let last = events.last()?;
-    if time >= last.time {
-        return Some((last.x, last.y));
-    }
-    let upper = events.partition_point(|e| e.time <= time).min(events.len() - 1);
-    let lower = upper.saturating_sub(1);
-    let (a, b) = (&events[lower], &events[upper]);
-    let progress = ((time - a.time) / (b.time - a.time).max(f64::from_bits(1))).clamp(0.0, 1.0);
-    Some((mix(a.x, b.x, progress), mix(a.y, b.y, progress)))
 }
 
 impl ZoomTrack {
@@ -309,16 +403,13 @@ impl ZoomTrack {
         let clips = project.resolved_zooms();
         let segments = if clips.iter().any(|c| c.automatic) { project.output_pointer_segments() } else { vec![] };
         let c = &project.canvas.crop;
-        let mut track = Self {
+        Self {
             clips,
             segments,
-            paths: vec![],
             motion: project.motion.clone(),
             crop: [c.x, c.y, c.width, c.height],
             cursor: std::sync::OnceLock::new(),
-        };
-        track.paths = track.clips.iter().map(|clip| track.camera_path(clip)).collect();
-        track
+        }
     }
     fn segment_index(&self, time: f64) -> Option<usize> {
         if !time.is_finite() || time < 0.0 {
@@ -338,83 +429,10 @@ impl ZoomTrack {
                 .segment_index(clip.start)
                 .is_some_and(|i| self.segments[i].after_discontinuity && (self.segments[i].start - clip.start).abs() <= ENDPOINT)
     }
-    fn events_between(&self, start: f64, end: f64) -> Vec<OutputPointerEvent> {
-        self.segments.iter().flat_map(|s| s.between(start, end).iter().copied()).collect()
-    }
-    /// Where an automatic zoom first looks: the click that caused it, else
-    /// the pointer at its start (never across a cut).
-    fn entry_focus(&self, clip: &ZoomClip, fallback: (f64, f64)) -> (f64, f64) {
-        if !(clip.enter_offset <= ENDPOINT || self.entry_starts_after_cut(clip)) {
-            return fallback;
-        }
-        let Some(index) = self.segment_index(clip.start) else { return fallback };
-        let segment = &self.segments[index];
-        let entry_end = (clip.start + clip.enter.max(0.0).min(clip.duration())).min(segment.end);
-        let click = segment.between(clip.start, entry_end).iter().find(|e| e.time < segment.end && e.click).map(|e| (e.x, e.y));
-        click
-            .or_else(|| interpolated(&segment.events, clip.start))
-            .map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)))
-            .unwrap_or(fallback)
-    }
-    /// The camera keeps its target while the pointer stays in a central rest
-    /// area; leaving it moves that axis' target, and a spring follows.
-    fn camera_path(&self, clip: &ZoomClip) -> Option<Vec<(f64, (f64, f64))>> {
-        if !clip.automatic || clip.end <= clip.start {
-            return None;
-        }
-        let base = self.entry_focus(clip, (clip.focus.0.clamp(0.0, 1.0), clip.focus.1.clamp(0.0, 1.0)));
-        let interval = 1.0 / 120.0;
-        let visible_half = 1.0 / (2.0 * clip.scale.max(1.0));
-        let rest_half = (visible_half - (2.0 * visible_half) * 0.22).max(0.01);
-        let follow_start = (clip.start + clip.enter.max(0.0).min(clip.duration())).min(clip.end);
-        let m = &self.motion;
-        let (mass, stiffness, damping) = (m.screen_spring_mass.max(0.01), m.screen_spring_stiffness.max(0.01), m.screen_spring_damping.max(0.01));
-        let (mut position, mut target, mut velocity) = (base, base, (0.0, 0.0));
-        let events = self.events_between(clip.start, clip.end);
-        let mut time = clip.start;
-        let mut path = vec![(time, position)];
-        while time < clip.end {
-            let next = (time + interval).min(clip.end);
-            if next >= follow_start {
-                if let Some((cx, cy)) = interpolated(&events, next) {
-                    if cx < target.0 - rest_half || cx > target.0 + rest_half {
-                        target.0 = cx;
-                    }
-                    if cy < target.1 - rest_half || cy > target.1 + rest_half {
-                        target.1 = cy;
-                    }
-                    target = (target.0.clamp(0.0, 1.0), target.1.clamp(0.0, 1.0));
-                }
-            }
-            let dt = (next - time).max(0.0);
-            let ax = (stiffness * (target.0 - position.0) - damping * velocity.0) / mass;
-            let ay = (stiffness * (target.1 - position.1) - damping * velocity.1) / mass;
-            velocity.0 += ax * dt;
-            velocity.1 += ay * dt;
-            position = ((position.0 + velocity.0 * dt).clamp(0.0, 1.0), (position.1 + velocity.1 * dt).clamp(0.0, 1.0));
-            time = next;
-            path.push((time, position));
-        }
-        Some(path)
-    }
-    /// The automatic camera's focus for clip `index` at `time` (held outside the hold).
-    pub fn camera_focus(&self, index: usize, time: f64) -> Option<(f64, f64)> {
+    /// Automatic regions keep their editable focus throughout the clip.
+    pub fn camera_focus(&self, index: usize, _time: f64) -> Option<(f64, f64)> {
         let clip = &self.clips[index];
-        let path = self.paths[index].as_ref()?;
-        let time = time.clamp(clip.start, clip.end);
-        let first = path.first()?;
-        if time <= first.0 {
-            return Some(first.1);
-        }
-        let last = path.last()?;
-        if time >= last.0 {
-            return Some(last.1);
-        }
-        let upper = path.partition_point(|p| p.0 <= time).min(path.len() - 1);
-        let lower = upper.saturating_sub(1);
-        let (a, b) = (path[lower], path[upper]);
-        let progress = ((time - a.0) / (b.0 - a.0).max(f64::from_bits(1))).clamp(0.0, 1.0);
-        Some((mix(a.1 .0, b.1 .0, progress), mix(a.1 .1, b.1 .1, progress)))
+        clip.automatic.then_some((clip.focus.0.clamp(0.0, 1.0), clip.focus.1.clamp(0.0, 1.0)))
     }
     /// The zoom at `time` with the automatic camera.
     pub fn sample(&self, time: f64) -> ZoomSample {
@@ -448,29 +466,32 @@ mod tests {
     fn nearby_clicks_form_one_region_and_far_ones_a_new_region() {
         let clicks = [(2.0, 0.40, 0.40), (2.5, 0.45, 0.42), (3.0, 0.90, 0.85)];
         let zooms = plan_auto_zooms(&clicks, &[], 1.6, Easing::Spring, 0.7);
-        // Touching regions of one burst merge into one automatic zoom.
-        assert_eq!(zooms.len(), 1);
+        // Separate click regions remain editable and transition without zooming out.
+        assert_eq!(zooms.len(), 2);
+        assert_eq!(zooms[0].end(), zooms[1].start);
+        assert_eq!(zooms[0].exit_duration, 0.0);
+        assert!((zooms[1].x - 0.88).abs() < 1e-12);
         let z = &zooms[0];
         assert!((z.start - (2.0 - 0.7 * 0.18)).abs() < 1e-9);
-        assert!((z.end() - 3.9).abs() < 1e-9);
+        assert!((zooms[1].end() - 3.9).abs() < 1e-9);
         assert!((z.x - 0.425).abs() < 1e-12 && (z.y - 0.41).abs() < 1e-12);
-        assert_eq!((z.easing, z.exit_duration, z.origin.as_str()), (Easing::Spring, 0.7, "automatic"));
+        assert_eq!((z.easing, z.exit_duration, z.origin.as_str()), (Easing::Spring, 0.0, "automatic"));
     }
     #[test]
-    fn separate_bursts_and_activity_extension() {
+    fn pointer_movement_does_not_extend_click_regions() {
         let clicks = [(1.0, 0.5, 0.5), (6.0, 0.02, 0.98)];
         let activity: Vec<f64> = (0..30).map(|i| 1.0 + i as f64 * 0.1).collect();
         let zooms = plan_auto_zooms(&clicks, &activity, 2.0, Easing::Cubic, 0.5);
         assert_eq!(zooms.len(), 2);
-        // Activity until 3.9 s holds the first zoom to 3.9 + 0.55 s.
-        assert!((zooms[0].end() - 4.45).abs() < 1e-9, "{}", zooms[0].end());
+        // Movement after the click must not extend its hold.
+        assert!((zooms[0].end() - 1.9).abs() < 1e-9, "{}", zooms[0].end());
         // Edge clicks are kept inside the safe inset.
         assert_eq!((zooms[1].x, zooms[1].y), (0.12, 0.88));
         // The second waits for the first one's return.
         assert!(zooms[1].start >= zooms[0].end() + zooms[0].exit_duration - 1e-9);
     }
     #[test]
-    fn automatic_camera_follows_the_pointer_out_of_its_rest_area() {
+    fn automatic_camera_keeps_authored_focus_despite_pointer_movement() {
         let mut p = Project::new("p", "a.mp4", 10.0, 1920, 1080, 30.0);
         p.pointer_events = vec![
             PointerEvent { time: 1.0, x: 0.3, y: 0.3, kind: "leftClick".into(), extra: Extra::new() },
@@ -481,13 +502,12 @@ mod tests {
         z.origin = "automatic".into();
         p.zooms = vec![z];
         let track = ZoomTrack::new(&p);
-        // Inside the rest area the camera stays; outside it, the target jumps
-        // to the pointer each time the pointer leaves the area again (0.14
-        // either side at 2x), and the spring follows.
         let early = track.sample(2.0).focus;
         assert!((early.0 - 0.3).abs() < 1e-6, "{early:?}");
         let late = track.sample(4.5).focus;
-        assert!(late.0 > 0.7 && late.0 < 0.8, "{late:?}");
+        assert!((late.0 - 0.3).abs() < 1e-6, "{late:?}");
+        p.zooms[0].x = 0.6;
+        assert!((ZoomTrack::new(&p).sample(2.0).focus.0 - 0.6).abs() < 1e-6);
         assert!((late.1 - 0.3).abs() < 1e-6);
     }
 }

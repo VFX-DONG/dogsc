@@ -5,7 +5,7 @@ import type { Project } from "./model";
 import { Slider } from "./EffectInspector";
 import { Dropdown } from "./ui/Dropdown";
 import { ColorField } from "./ui/ColorField";
-import { BUNDLED_FONTS, DEFAULT_SUBTITLE_STYLE, subtitleStyle, type Subtitle, type SubtitleStyle } from "./subtitles";
+import { applySubtitleStyle, BUNDLED_FONTS, DEFAULT_SUBTITLE_STYLE, subtitleStyle, type Subtitle, type SubtitleStyle } from "./subtitles";
 import { t } from "./i18n";
 
 let systemFonts: Promise<string[]> | null = null;
@@ -22,12 +22,14 @@ const POSITIONS: { label: string; x: number; y: number }[] = [
 ];
 
 /** Text, timing and style of subtitles. Style edits apply to all subtitles or only the selected one. */
-export default function SubtitleInspector({ project, edit, editLive, selectedId, native, onAdd, onImportSrt, onExportSrt, onEditText }: {
+export default function SubtitleInspector({ project, edit, editLive, selectedId, all, onScopeChange, native, onAdd, onImportSrt, onExportSrt, onEditText }: {
   project: Project | null;
   edit: (fn: (p: Project) => void) => void;
   /** Continuous edits without history; `commit` records one undo step. */
   editLive?: (fn: (p: Project) => void, commit: boolean) => void;
   selectedId?: string;
+  all: boolean;
+  onScopeChange: (all: boolean) => void;
   native: boolean;
   onAdd: () => void;
   onImportSrt: () => void;
@@ -36,20 +38,17 @@ export default function SubtitleInspector({ project, edit, editLive, selectedId,
 }) {
   const subtitles = (project?.subtitles || []) as Subtitle[];
   const selected = subtitles.find(item => item.id === selectedId);
-  const [scope, setScope] = useState<"all" | "one">("all");
+  const scope = selected && !all ? "one" : "all";
+  const setScope = (next: "one" | "all") => onScopeChange(next === "all");
   const [fonts, setFonts] = useState<string[]>([]);
   useEffect(() => { void loadSystemFonts(native).then(setFonts); }, [native]);
-  const style = project ? subtitleStyle(project, scope === "one" ? selected : undefined) : DEFAULT_SUBTITLE_STYLE;
+  // Scope chooses which subtitles to update. The controls describe the selection.
+  const style = project ? subtitleStyle(project, selected) : DEFAULT_SUBTITLE_STYLE;
   const setStyle = (patch: Partial<SubtitleStyle>, live?: "live" | "commit") => {
     if (!project) return;
     const id = selected?.id;
     const run = live && editLive ? (fn: (p: Project) => void) => editLive(fn, live === "commit") : edit;
-    run(p => {
-      if (scope === "one" && id) {
-        const item = (p.subtitles as Subtitle[] | undefined)?.find(value => value.id === id);
-        if (item) item.style = { ...item.style, ...patch };
-      } else p.subtitleStyle = { ...p.subtitleStyle, ...patch };
-    });
+    run(p => applySubtitleStyle(p, scope === "one" ? id : undefined, patch));
   };
   const updateSelected = (patch: Partial<Subtitle>) => {
     const id = selected?.id;
@@ -140,10 +139,10 @@ export default function SubtitleInspector({ project, edit, editLive, selectedId,
             onClick={() => setStyle({ x: position.x, y: position.y })}>{t(position.label)}</button>
         ))}
       </div>
-      <Slider label={t("水平位置")} min={0} max={100} step={0.5} unit="%" value={style.x * 100} defaultValue={50} onChange={v => setStyle({ x: v / 100 })} />
-      <Slider label={t("垂直位置")} min={0} max={100} step={0.5} unit="%" value={style.y * 100} defaultValue={88} onChange={v => setStyle({ y: v / 100 })} />
-      <Slider label={t("最大宽度")} min={10} max={100} step={1} unit="%" value={style.maxWidth * 100} defaultValue={80} onChange={v => setStyle({ maxWidth: v / 100 })} />
-      <p className="fine-print">{t("字幕在预览与导出中使用同一渲染器，所见即所得。也可以在画面上拖动字幕调整位置。")}</p>
+      <Slider label={t("水平位置")} min={0} max={100} step={0.5} unit="%" value={Number((style.x * 100).toFixed(2))} defaultValue={50} onChange={v => setStyle({ x: v / 100 })} />
+      <Slider label={t("垂直位置")} min={0} max={100} step={0.5} unit="%" value={Number((style.y * 100).toFixed(2))} defaultValue={88} onChange={v => setStyle({ y: v / 100 })} />
+      <Slider label={t("最大宽度")} min={10} max={100} step={1} unit="%" value={Number((style.maxWidth * 100).toFixed(2))} defaultValue={80} onChange={v => setStyle({ maxWidth: v / 100 })} />
+      <p className="fine-print">{t("拖动画面中的字幕可调整当前字幕的位置。蓝色虚线标出最大宽度，文字超过此宽度时自动换行。")}</p>
     </div>
   );
 }

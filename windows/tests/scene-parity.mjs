@@ -17,6 +17,8 @@ const rust = spawnSync(
 );
 assert.equal(rust.status, 0, `Rust fixture generator failed: ${rust.stderr}`);
 const fixtures = JSON.parse(rust.stdout);
+assert.ok(fixtures.some(f => f.project.zooms.some(z => z.framing === "screen")),
+  "Rust fixtures must exercise screen-aware zoom viewports");
 assert.ok(
   fixtures.some((fixture) => fixture.project.sources?.length > 1),
   "Rust fixtures must include multiple recording sources",

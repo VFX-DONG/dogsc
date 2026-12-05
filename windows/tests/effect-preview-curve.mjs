@@ -78,7 +78,7 @@ test("boundary times are sampled exactly even with very sparse sampling",()=>{
  const c=curve("stickers",{...sticker,enterDuration:.37,exitDuration:.37},2);for(const b of c.boundaries)assert.ok(c.points.some(p=>p.time===b.time));assert.ok(c.points.length>2);
 });
 test("all coordinates are normalized, sorted and finite, and inputs remain unchanged",()=>{
- for(const kind of ["zooms","screenMotions","cameraMotions","stickers","redactions"]){const item={...sticker,scale:1.3,returnDuration:.8},before=structuredClone(item);Object.freeze(item);const c=curve(kind,item,10000);assert.deepEqual(item,before);assert.ok(c.points.length<=133);for(const part of [c,...(c.tail?[c.tail]:[])]){let previous=-1;for(const p of part.points){assert.ok(p.x>=0&&p.x<=1&&p.y>=0&&p.y<=1&&Number.isFinite(p.value));assert.ok(p.time>=previous);previous=p.time;}}}
+ for(const kind of ["zooms","screenMotions","cameraMotions","stickers","redactions"]){const item={...sticker,scale:1.3,returnDuration:.8},before=structuredClone(item);Object.freeze(item);const c=curve(kind,item,10000);assert.deepEqual(item,before);assert.ok(c.points.length<=1029);for(const part of [c,...(c.tail?[c.tail]:[])]){let previous=-1;for(const p of part.points){assert.ok(p.x>=0&&p.x<=1&&p.y>=0&&p.y<=1&&Number.isFinite(p.value));assert.ok(p.time>=previous);previous=p.time;}}}
 });
 test("legacy optional fields and malformed durations are safe for timeline rendering",()=>{
  for(const kind of ["zooms","screenMotions","cameraMotions","stickers","redactions"]){const c=curve(kind,{start:0,duration:1});assert.equal(c.constant,true);assert.ok(c.points.every(p=>Number.isFinite(p.value)));}

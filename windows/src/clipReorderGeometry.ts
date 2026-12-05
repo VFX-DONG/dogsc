@@ -13,6 +13,7 @@ export function clipGroupInsertionIndex(segments: readonly Segment[], movingIds:
   const moving = checkedIds(segments, movingIds);
   let clock = 0, insertion = 0;
   for (const segment of segments) {
+    clock = Math.max(clock, segment.start ?? 0);
     const duration = segment.sourceDuration / segment.playbackRate;
     if (!Number.isFinite(duration) || duration < 0 || segment.playbackRate <= 0)
       throw new RangeError("Invalid segment duration or playback rate");

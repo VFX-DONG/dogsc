@@ -59,12 +59,12 @@ pub fn load_project_package(
         imported
     };
     let source = Path::new(&result.project.source_path);
-    if !source.is_absolute() {
+    if !result.project.source_path.is_empty() && !source.is_absolute() {
         result.project.source_path = package_asset_path(root, &result.project.source_path)?
             .to_string_lossy()
             .into_owned();
     }
-    if !Path::new(&result.project.source_path).is_file() {
+    if !(result.project.source_path.is_empty() && result.project.segments.iter().all(|s| s.source_id.is_some())) && !Path::new(&result.project.source_path).is_file() {
         return Err(format!(
             "Project source media is missing: {}",
             result.project.source_path
@@ -83,11 +83,18 @@ pub fn load_project_package(
         }
     }
     for source in &result.project.sources {
-        if !Path::new(&source.source_path).is_file() {
+        if !result.project.is_timeline_object(&source.id) && !Path::new(&source.source_path).is_file() {
             return Err(format!(
                 "Project source media is missing: {}",
                 source.source_path
             ));
+        }
+    }
+    for background in nested_backgrounds_mut(&mut result.project) {
+        if let Some((prefix, path)) = background.split_once(':') {
+            if matches!(prefix, "image" | "video") && !Path::new(path).is_absolute() {
+                *background = format!("{prefix}:{}", package_asset_path(root, path)?.to_string_lossy());
+            }
         }
     }
     if let Some((prefix, path)) = result.project.canvas.background_file() {
@@ -125,9 +132,8 @@ pub fn save_project_package(project: &Project, destination: &Path) -> CoreResult
     project.validate()?;
     fs::create_dir_all(destination).map_err(|e| e.to_string())?;
     let destination = destination.canonicalize().map_err(|e| e.to_string())?;
-    let source = Path::new(&project.source_path)
-        .canonicalize()
-        .map_err(|e| format!("Source media: {e}"))?;
+    let empty = project.source_path.is_empty() && project.segments.iter().all(|s| s.source_id.is_some());
+    let source = if empty { std::path::PathBuf::new() } else { Path::new(&project.source_path).canonicalize().map_err(|e| format!("Source media: {e}"))? };
     if let Some(root) = project.extra.get("packageRoot").and_then(Value::as_str) {
         let root = Path::new(root).canonicalize().map_err(|e| e.to_string())?;
         if root != destination {
@@ -140,7 +146,7 @@ pub fn save_project_package(project: &Project, destination: &Path) -> CoreResult
             copy_package(&root, &destination)?;
         }
     }
-    let relative = if source.starts_with(&destination) {
+    let relative = if empty { String::new() } else if source.starts_with(&destination) {
         source
             .strip_prefix(&destination)
             .map_err(|e| e.to_string())?
@@ -182,6 +188,13 @@ pub fn save_project_package(project: &Project, destination: &Path) -> CoreResult
             portable_auxiliary_path(path, &destination, project)?
         );
     }
+    for background in nested_backgrounds_mut(&mut persisted) {
+        if let Some((prefix, path)) = background.split_once(':') {
+            if matches!(prefix, "image" | "video") {
+                *background = format!("{prefix}:{}", portable_auxiliary_path(path, &destination, project)?);
+            }
+        }
+    }
     let file = if project.legacy_document.is_some() {
         "windows-project.json"
     } else {
@@ -196,9 +209,7 @@ pub fn save_project_package(project: &Project, destination: &Path) -> CoreResult
         }
     }
     atomic_write(&destination.join(file), persisted.to_json()?.as_bytes())?;
-    persisted.source_path = package_asset_path(&destination, &relative)?
-        .to_string_lossy()
-        .into_owned();
+    persisted.source_path = if empty { String::new() } else { package_asset_path(&destination, &relative)?.to_string_lossy().into_owned() };
     for path in effect_paths_mut(&mut persisted) {
         if !path.is_empty() {
             *path = package_asset_path(&destination, path)?
@@ -216,6 +227,13 @@ pub fn save_project_package(project: &Project, destination: &Path) -> CoreResult
         "packageRoot".into(),
         Value::String(destination.to_string_lossy().into_owned()),
     );
+    for background in nested_backgrounds_mut(&mut persisted) {
+        if let Some((prefix, path)) = background.split_once(':') {
+            if matches!(prefix, "image" | "video") {
+                *background = format!("{prefix}:{}", package_asset_path(&destination, path)?.to_string_lossy());
+            }
+        }
+    }
     Ok(persisted)
 }
 
@@ -233,6 +251,28 @@ fn effect_paths_mut(project: &mut Project) -> Vec<&mut String> {
         paths.push(&mut source.audio.microphone_path);
         paths.extend(source.screens.iter_mut().skip(1).map(|t| &mut t.source_path));
     }
+    for (key, value) in &mut project.extra {
+        if matches!(key.as_str(), "timelineLibrary" | "music" | "mediaAssets" | "subtitles") {
+            extra_paths_mut(value, false, &mut paths);
+        }
+    }
+    paths
+}
+fn extra_paths_mut<'a>(value: &'a mut Value, backgrounds: bool, paths: &mut Vec<&'a mut String>) {
+    match value {
+        Value::Object(fields) => for (key, value) in fields {
+            let path_key = if backgrounds { key == "background" } else { matches!(key.as_str(), "sourcePath" | "microphonePath" | "imagePath") };
+            if path_key {
+                if let Value::String(path) = value { if !path.is_empty() { paths.push(path); } }
+            } else { extra_paths_mut(value, backgrounds, paths); }
+        },
+        Value::Array(items) => for item in items { extra_paths_mut(item, backgrounds, paths); },
+        _ => (),
+    }
+}
+fn nested_backgrounds_mut(project: &mut Project) -> Vec<&mut String> {
+    let mut paths = vec![];
+    if let Some(value) = project.extra.get_mut("timelineLibrary") { extra_paths_mut(value, true, &mut paths); }
     paths
 }
 fn portable_auxiliary_path(

@@ -33,6 +33,7 @@ export interface RecorderConfig {
   region?: { x: number; y: number; width: number; height: number };
   /** Extra displays recorded together with `sourceId` (screen group). */
   screens?: string[];
+  windowCornerRadius?: number | null;
 }
 export interface RecorderPanelProps {
   config: RecorderConfig;
@@ -600,6 +601,13 @@ export default function RecorderPanel(props: RecorderPanelProps) {
                         ))}
                       </div>
                     )}
+                    {(page === "window" || page === "region") && <div className="recorder-inline-note">
+                      <label>{t("透明圆角")} <select aria-label={t("透明圆角")} disabled={busy || recording} value={config.windowCornerRadius == null ? 'auto' : config.windowCornerRadius === 0 ? 'square' : 'custom'} onChange={e=>void update({windowCornerRadius:e.target.value==='auto'?null:e.target.value==='square'?0:12})}>
+                        <option value="auto">{t("自动识别")}</option><option value="square">{t("直角")}</option><option value="custom">{t("自定义圆角")}</option>
+                      </select></label>
+                      {!!config.windowCornerRadius && <input aria-label={t("圆角像素")} type="number" min={0} max={256} step="any" value={config.windowCornerRadius} disabled={busy || recording} onChange={e=>{const n=Number(e.target.value);if(Number.isFinite(n)&&n>=0&&n<=256)void update({windowCornerRadius:n});}}/>}
+                      <p>{t("自动识别标准窗口圆角；自绘窗口可手动调整。按住Alt暂时关闭吸附。")}</p>
+                    </div>}
                     {page === "region" && config.region && (
                       <p className="recorder-inline-note">
                         {t("当前区域 {width} × {height}，选择显示器可重新框选。", { width: config.region.width, height: config.region.height })}

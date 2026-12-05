@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { BookmarkPlus, Trash2 } from "lucide-react";
+import { projectSources } from "./projectSources";
 import type { Project } from "./model";
 import {
   FORMAT_PRESETS, FPS_OPTIONS, formatRatioLabel, loadCustomPresets, matchPreset, normalizeFormat,
@@ -9,7 +10,12 @@ import { t } from "./i18n";
 import { Dropdown } from "./ui/Dropdown";
 
 /** Project format (resolution and frame rate), shown above the Canvas tabs. */
-export default function ProjectFormatControl({ project, edit }: { project: Project | null; edit: (fn: (p: Project) => void) => void }) {
+export default function ProjectFormatControl({ project, edit, sourceId, stickerId, segmentId }: { project: Project | null; edit: (fn: (p: Project) => void) => void; sourceId?: string | null; stickerId?: string | null; segmentId?: string }) {
+  const clip = project?.segments.find(s => s.id === segmentId);
+  const sticker = project?.stickers?.find(s => s.id === stickerId);
+  const selected = project ? sourceId ? [...projectSources(project), ...(project.mediaAssets || [])].find(s => s.id === sourceId)
+    : sticker ? project.mediaAssets?.find(a => a.sourcePath === sticker.sourcePath)
+    : clip ? projectSources(project).find(s => s.id === (clip.sourceId || project.id)) : null : null;
   const format = project ? projectFormat(project) : null;
   const [custom, setCustom] = useState<FormatPreset[]>(() => loadCustomPresets());
   const presets = useMemo(() => [...FORMAT_PRESETS, ...custom], [custom]);
@@ -44,8 +50,10 @@ export default function ProjectFormatControl({ project, edit }: { project: Proje
     setCustom(next); saveCustomPresets(next);
   };
   return (
-    <section className="project-format" aria-label={t("项目格式")}>
-      <div className="property-label">{t("项目格式")}<span>{format ? `${formatRatioLabel(format)} · ${format.fps} fps` : "—"}</span></div>
+    <section className="project-format" aria-label={t("项目规格")}>
+      <p className="inspector-scope">{t("作用于整个项目")}</p>
+      <div className="property-label">{t("项目规格")}<span>{format ? `${formatRatioLabel(format)} · ${format.fps} fps` : "—"}</span></div>
+      <button className="button match-selected" disabled={!selected?.width || !selected?.height} onClick={() => { if (selected?.width && selected.height) apply({ width: selected.width, height: selected.height }); }}>{t("匹配所选")}{selected?.width && selected.height ? ` · ${selected.width}×${selected.height}` : ""}</button>
       <div className="project-format-row">
         <Dropdown label={t("格式预设")} disabled={!project} value={match ? match.id : "custom"} className="grow"
           options={[

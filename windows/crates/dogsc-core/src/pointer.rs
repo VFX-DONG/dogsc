@@ -449,6 +449,7 @@ impl CursorTrack {
         let mut segments = vec![];
         let mut output = 0.0;
         for segment in &project.segments {
+            output = segment.timeline_start(output);
             let duration = segment.output_duration();
             let (start, end) = (output, output + duration);
             output = end;

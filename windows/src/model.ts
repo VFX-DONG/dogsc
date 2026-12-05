@@ -1,10 +1,16 @@
+export interface MediaCrop { x:number; y:number; width:number; height:number }
 export interface SegmentPlacement {
+  offsetX?:number; offsetY?:number; rotation?:number;
   mode: "fit" | "fill" | "original";
   scale: number;
   positionX: number;
   positionY: number;
 }
 export interface Segment {
+  /** Output seconds. Absent in contiguous legacy timelines. */
+  start?: number;
+  transition?: import("./videoTransitions").VideoTransition;
+  crop?: MediaCrop;
   id: string;
   sourceId?: string | null;
   sourceStart: number;
@@ -35,6 +41,8 @@ interface TransitionFields {
 /** Enters over `transition` from `start`, holds until `start + duration`,
  * then returns over `exitDuration`. */
 export interface Zoom extends TransitionFields {
+  /** Generated screen framing; legacy zooms retain their click-focus placement. */
+  framing?: "screen";
   id: string;
   start: number;
   /** Enter and hold; the return follows. */
@@ -61,6 +69,9 @@ export interface Marker {
   color?: string;
 }
 export interface SourceAsset {
+  /** Recorded take or a live editable timeline reference (no media file). */
+  libraryKind?: "recording" | "timeline";
+  savedAt?: number;
   id: string;
   name: string;
   sourcePath: string;
@@ -77,6 +88,11 @@ export interface SourceAsset {
   [key: string]: unknown;
 }
 export interface Project {
+  clipLinks?: import("./clipLinks").ClipLink[];
+  timelineLibrary?: import("./timelineObjects").TimelineLibrary;
+  /** Render-only duration retained when tracks are disabled; never an edit bound. */
+  objectColors?: Record<string, string>;
+  renderDuration?: number;
   id: string;
   name: string;
   version: number;
@@ -201,14 +217,34 @@ export interface Capabilities {
   [key: string]: unknown;
 }
 export const uid = () => crypto.randomUUID();
-export const totalDuration = (p: Project | null) =>
-  p?.segments.reduce((t, s) => t + s.sourceDuration / s.playbackRate, 0) || 0;
+export const clipStart = (s: Segment, previousEnd: number) => Math.max(previousEnd, s.start ?? 0);
+export const clipEnd = (previousEnd: number, s: Segment) => clipStart(s, previousEnd) + s.sourceDuration / s.playbackRate;
+export function clipRanges(segments: readonly Segment[]) {
+  let end = 0;
+  return segments.map(segment => {
+    const previous = end, start = clipStart(segment, previous);
+    end = clipEnd(previous, segment);
+    return { segment, previous, start, end };
+  });
+}
+export const videoDuration = (p: Project | null) => p?.segments.reduce(clipEnd, 0) || 0;
+/** Content owns the project clock; effects never extend it. */
+export const totalDuration = (p: Project | null) => {
+  let end = videoDuration(p);
+  for (const items of [p?.subtitles, p?.stickers, p?.music])
+    for (const item of items || []) end = Math.max(end, item.start + item.duration);
+  return Math.max(end, p?.renderDuration ?? 0);
+};
+export const isContentTrack = (kind: string) => ["subtitles", "stickers", "music"].includes(kind);
 export function locate(p: Project, t: number) {
+  if (t < 0 || t >= videoDuration(p)) return null;
   let offset = 0;
   for (let i = 0; i < p.segments.length; i++) {
     const s = p.segments[i],
       d = s.sourceDuration / s.playbackRate;
-    if (t < offset + d - 0.0001 || i === p.segments.length - 1)
+    offset = clipStart(s, offset);
+    if (t < offset) return null;
+    if (t < offset + d)
       return {
         segment: s,
         index: i,
@@ -262,7 +298,7 @@ export function newProject(
     pointerEvents: [],
   };
 }
-export const isNative = () => "__TAURI_INTERNALS__" in window;
+export const isNative = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 export interface CameraStyle {
   sourceEndTime?: number | null;
   activeRanges?: { start: number; end: number }[];
@@ -293,6 +329,7 @@ export interface CameraStyle {
   placement?: string;
 }
 export interface CursorStyle {
+  color?: string; opacity?: number; frost?: number;
   visible: boolean;
   size: number;
   hideWhenIdle: boolean;
@@ -381,6 +418,7 @@ export interface FocusEffect {
 }
 export type ElementCurve = "smooth" | "swift" | "gentle";
 export interface Sticker {
+  crop?: MediaCrop;
   id: string;
   start: number;
   duration: number;
@@ -407,6 +445,8 @@ export interface Sticker {
   shadowOffsetY: number;
   /** Blur of the picture behind, pixels; hide the screen or camera behind. */
   backdropBlur: number;
+  /** Darken the composed backdrop, independently of blur. Zero preserves old projects. */
+  backdropDimming?: number;
   backdropBlurIncludesCamera: boolean;
   hidesScreen: boolean;
   hidesCamera: boolean;

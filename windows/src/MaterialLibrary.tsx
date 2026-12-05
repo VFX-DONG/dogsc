@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -11,7 +12,9 @@ import {
   ArrowUpWideNarrow,
   ChevronLeft,
   FileVideo,
-  Folder,
+  LayoutGrid,
+  List,
+  Film, Image as ImageIcon, Video,
   FolderInput,
   FolderOpen,
   FolderPlus,
@@ -23,6 +26,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { ObjectColor, colorKey } from "./ObjectColor";
 import { timecode } from "./model";
 import { t } from "./i18n";
 import "./material-library.css";
@@ -43,6 +47,7 @@ export interface LibraryItem {
   name: string;
   duration?: number;
   thumbnail?: string;
+  timeline?: boolean;
   usedCount?: number;
   onAppend: () => Promise<void>;
   onRename: (name: string) => Promise<void>;
@@ -52,9 +57,14 @@ export interface LibraryItem {
   folderId?: string | null;
   /** Show the file selected in Explorer. */
   onReveal?: () => Promise<void>;
+  onExport?: (ids: string[]) => void;
+  onOpen?: () => Promise<void>;
 }
-export interface LibraryFolderItem { id: string; name: string }
+export interface LibraryFolderItem { id: string; name: string; system?: boolean }
 export interface MaterialLibraryProps {
+  colors?: Record<string,string>;
+  onColor?: (ids:string[],color:string) => void;
+  revealRequest?: { id: string; nonce: number } | null;
   items: LibraryItem[];
   busy: boolean;
   /** Retained for older hosts; the material library no longer collapses. */
@@ -66,6 +76,8 @@ export interface MaterialLibraryProps {
   maxWidth?: number;
   /** Primary actions (import, record) shown above the library. */
   actions?: React.ReactNode;
+  menuActions?: React.ReactNode;
+  onSelectionChange?: (ids: string[]) => void;
   folders?: LibraryFolderItem[];
   onCreateFolder?: (name: string) => Promise<string | void>;
   onRenameFolder?: (id: string, name: string) => Promise<void>;
@@ -78,11 +90,12 @@ export type LibraryPointerDragStart = (
   onDragged: () => void,
 ) => void;
 export interface LibraryPreferences {
+  view: "icons" | "list";
   previewSize: number;
   sort: "import" | "name" | "duration";
   descending: boolean;
 }
-export const libraryPreferencesKey = "dogsc.material-library.v1";
+export const libraryPreferencesKey = "dogsc.material-library.v2";
 export const libraryWidthKey = "dogsc.material-library.width.v1";
 export const libraryPreviewSizes = [
   { label: "小", value: 96 },
@@ -98,7 +111,7 @@ export function clampLibraryWidth(
     220,
     Math.min(
       Math.max(220, Math.min(560, maxWidth, viewportWidth - 640)),
-      Number.isFinite(width) ? width : 240,
+      Number.isFinite(width) ? width : 320,
     ),
   );
 }
@@ -159,6 +172,7 @@ export function normalizeLibraryPreferences(
     value && typeof value === "object" ? value : {}
   ) as Partial<LibraryPreferences>;
   return {
+    view: input.view === "list" ? "list" : "icons",
     previewSize:
       typeof input.previewSize === "number" &&
       Number.isFinite(input.previewSize)
@@ -167,7 +181,7 @@ export function normalizeLibraryPreferences(
           : input.previewSize < 168
             ? 144
             : 192
-        : 96,
+        : 144,
     sort:
       input.sort === "name" || input.sort === "duration"
         ? input.sort
@@ -177,9 +191,11 @@ export function normalizeLibraryPreferences(
 }
 export function readLibraryPreferences(): LibraryPreferences {
   try {
-    return normalizeLibraryPreferences(
-      JSON.parse(localStorage.getItem(libraryPreferencesKey) || "null"),
-    );
+    const saved = localStorage.getItem(libraryPreferencesKey);
+    if (saved) return normalizeLibraryPreferences(JSON.parse(saved));
+    // Keep the old sort and view, upgrading the former small default once.
+    const previous = normalizeLibraryPreferences(JSON.parse(localStorage.getItem("dogsc.material-library.v1") || "null"));
+    return { ...previous, previewSize: Math.max(144,previous.previewSize) };
   } catch {
     return normalizeLibraryPreferences(null);
   }
@@ -343,9 +359,12 @@ export function MaterialLibraryCard({
   onPointerDragStart,
   onDeleteSelected,
   selectionCount = 1,
+  exportIds,
   folders = [],
-  onMove,
+  onMove, color, onColor,
 }: {
+  color?: string;
+  onColor?: (color:string) => void;
   folders?: LibraryFolderItem[];
   onMove?: (folderId: string | null) => Promise<void>;
   item: LibraryItem;
@@ -356,6 +375,7 @@ export function MaterialLibraryCard({
   onPointerDragStart?: LibraryPointerDragStart;
   onDeleteSelected?: () => Promise<void>;
   selectionCount?: number;
+  exportIds?: string[];
 }) {
   const [editing, setEditing] = useState(false),
     [draft, setDraft] = useState(item.name);
@@ -408,6 +428,8 @@ export function MaterialLibraryCard({
   );
   useEffect(() => {
     if (!menu) return;
+    const node = menuRef.current;
+    if (node?.offsetHeight) node.style.top = Math.max(8, Math.min(menu.top,window.innerHeight-node.offsetHeight-8))+"px";
     menuRef.current
       ?.querySelector<HTMLButtonElement>("button:not(:disabled)")
       ?.focus();
@@ -509,8 +531,15 @@ export function MaterialLibraryCard({
       }
     }
   }
+  const KindIcon = item.timeline ? Film : item.kind === "image" ? ImageIcon : item.kind === "audio" ? Music : Video;
   return (
     <article
+      data-material-id={item.id}
+      style={color ? {"--object-color":color} as CSSProperties : undefined}
+      onDoubleClick={item.onOpen ? event => {
+        event.stopPropagation();
+        if (!disabled && !editing && !ignoreDraggedEvent(event)) void item.onOpen!().catch(onError);
+      } : undefined}
       ref={cardRef}
       className={`material-library-card${selected ? " is-selected" : ""}${editing ? " is-editing" : ""}`}
       aria-label={t("素材 {name}", { name: item.name })}
@@ -552,13 +581,6 @@ export function MaterialLibraryCard({
       onFocus={() => {
         if (!pointerFocusPending.current) onSelect?.({}, "focus");
       }}
-      onDoubleClick={(event) => {
-        if (ignoreDraggedEvent(event)) return;
-        if (!editing) {
-          event.stopPropagation();
-          void run("append", item.onAppend);
-        }
-      }}
       onContextMenu={(event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -586,7 +608,7 @@ export function MaterialLibraryCard({
         if (event.key === "Enter") {
           event.preventDefault();
           event.stopPropagation();
-          void run("append", item.onAppend);
+          void run("append", item.onOpen || item.onAppend);
         }
         if (
           event.key === "ContextMenu" ||
@@ -603,21 +625,12 @@ export function MaterialLibraryCard({
         {item.thumbnail ? (
           <img src={item.thumbnail} alt="" loading="lazy" draggable={false} />
         ) : (
-          item.kind === "audio" ? <Music size={24} aria-hidden="true" /> : <FileVideo size={24} aria-hidden="true" />
+          <KindIcon size={24} aria-hidden="true" />
         )}
-        {item.duration != null && (
-          <span className="material-library-duration">
-            {timecode(item.duration)}
-          </span>
-        )}
-        {!!item.usedCount && item.usedCount > 0 && (
-          <span
-            className="material-library-use-count"
-            aria-label={t("时间轴使用 {count} 次", { count: item.usedCount })}
-          >
-            {item.usedCount}
-          </span>
-        )}
+        <KindIcon className="material-kind-mark" size={17} aria-hidden="true" />
+        {item.duration != null && <span className="material-library-duration">{timecode(item.duration)}</span>}
+        {!!item.usedCount && item.usedCount > 0 && <span className="material-library-use-count"
+          title={t("时间轴使用 {count} 次", {count:item.usedCount})}>{item.usedCount}</span>}
         {pending && (
           <span className="material-library-pending">
             <LoaderCircle size={15} className="material-library-spinner" />
@@ -655,7 +668,7 @@ export function MaterialLibraryCard({
         <div
           className="material-library-name"
           title={item.name}
-          onDoubleClick={(event) => {
+          onDoubleClick={item.onOpen ? undefined : (event) => {
             event.stopPropagation();
             if (ignoreDraggedEvent(event)) return;
             beginRename();
@@ -717,6 +730,7 @@ export function MaterialLibraryCard({
               }
             }}
           >
+            {onColor && <ObjectColor value={color} onChange={value=>{closeMenu();onColor(value);}} />}
             <button
               type="button"
               role="menuitem"
@@ -761,6 +775,12 @@ export function MaterialLibraryCard({
               <Info size={14} />
               <span>{t("媒体属性")}</span>
             </button>
+            {item.onOpen && <button type="button" role="menuitem" disabled={disabled} onClick={() => { closeMenu(); void item.onOpen!().catch(onError); }}>
+              <Pencil size={14} /><span>{t("编辑时间轨道")}</span>
+            </button>}
+            {item.onExport && <button type="button" role="menuitem" disabled={disabled} onClick={() => { closeMenu(); item.onExport!(exportIds?.length ? exportIds : [item.id]); }}>
+              <FileVideo size={14} /><span>{exportIds && exportIds.length > 1 ? t("导出所选时间轨道 ({count})", {count:exportIds.length}) : t("导出此时间轨道")}</span>
+            </button>}
             {item.onReveal && (
               <button type="button" role="menuitem" onClick={() => { closeMenu(); void item.onReveal!().catch(onError); }}>
                 <FolderOpen size={14} />
@@ -811,11 +831,13 @@ export default function MaterialLibrary({
   onWidthChange,
   maxWidth = 560,
   actions,
+  menuActions, onSelectionChange,
   folders = [],
   onCreateFolder,
   onRenameFolder,
   onDeleteFolder,
-  onMoveItems,
+  onMoveItems, colors, onColor,
+  revealRequest,
 }: MaterialLibraryProps) {
   const [folderId, setFolderId] = useState<string | null>(null);
   const [folderEdit, setFolderEdit] = useState<{ id: string | null; name: string } | null>(null);
@@ -845,7 +867,7 @@ export default function MaterialLibrary({
     }),
     [deleting, setDeleting] = useState(false),
     [width, setWidth] = useState(() => {
-      let stored = 240;
+      let stored = 320;
       try {
         const value = localStorage.getItem(libraryWidthKey);
         if (value) stored = Number(value);
@@ -884,9 +906,37 @@ export default function MaterialLibrary({
       /* Preferences are optional in restricted browser storage. */
     }
   }
-  const sorted = sortLibraryItems(items, preferences);
-  const orderedIds = sorted.map((item) => item.id),
+  const sorted = useMemo(() => sortLibraryItems(items, preferences), [items, preferences]);
+  const directory = useMemo(() => {
+    const groups = new Map<string | null, LibraryItem[]>();
+    for (const item of sorted) {
+      const id = item.folderId ?? null;
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id)!.push(item);
+    }
+    return groups;
+  }, [sorted]);
+  const visibleItems = directory.get(openFolder?.id ?? null) ?? [];
+  const orderedIds = visibleItems.map((item) => item.id),
     selectedIds = selection.ids.filter((id) => orderedIds.includes(id));
+  const selectedTimelines = visibleItems.filter(item => item.onExport && selectedIds.includes(item.id)).map(item => item.id);
+  useEffect(() => { onSelectionChange?.(selectedIds); }, [selectedIds.join("|"), onSelectionChange]);
+  useEffect(() => {
+    if (!revealRequest) return;
+    const item = items.find(item => item.id === revealRequest.id);
+    if (!item) return;
+    setFolderId(item.folderId ?? null);
+    setSelection({ ids: [item.id], anchor: item.id });
+  }, [revealRequest]);
+  useEffect(() => {
+    if (!revealRequest || !selectedIds.includes(revealRequest.id)) return;
+    const frame = requestAnimationFrame(() => {
+      const card = Array.from(document.querySelectorAll<HTMLElement>("[data-material-id]"))
+        .find(element => element.dataset.materialId === revealRequest.id);
+      card?.scrollIntoView({ block: "nearest" }); card?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [revealRequest, folderId, selectedIds.join("|")]);
   function select(
     id: string,
     modifiers: SelectionModifiers = {},
@@ -988,41 +1038,31 @@ export default function MaterialLibrary({
             <FolderPlus size={15} />
           </button>
         )}
-        <div
-          className="material-library-size-options"
-          role="group"
-          aria-label={t("素材预览尺寸")}
-        >
-          {libraryPreviewSizes.map((size) => (
-            <button
-              key={size.value}
-              type="button"
-              aria-label={t("{size}预览", { size: t(size.label) })}
-              aria-pressed={preferences.previewSize === size.value}
-              onClick={() =>
-                update({ ...preferences, previewSize: size.value })
-              }
-            >
-              {t(size.label)}
-            </button>
-          ))}
+        <div className="material-view-switch">
+          <button type="button" title={t("图标视图")} aria-label={t("图标视图")} aria-pressed={preferences.view==="icons"}
+            onClick={()=>update({...preferences,view:"icons"})}><LayoutGrid size={15}/></button>
+          <button type="button" title={t("列表视图")} aria-label={t("列表视图")} aria-pressed={preferences.view==="list"}
+            onClick={()=>update({...preferences,view:"list"})}><List size={16}/></button>
         </div>
+        {menuActions}
       </div>
-      <div
-        className="material-library-list"
-        role="listbox"
-        aria-multiselectable="true"
-        aria-label={t("素材列表")}
-      >
         {openFolder && (
           <button type="button" className="material-library-crumb" onClick={() => setFolderId(null)}
             data-library-folder="">
             <ChevronLeft size={14} />{t("素材库")} / <strong>{openFolder.name}</strong>
           </button>
         )}
+      <div
+        key={openFolder?.id ?? "root"}
+        className="material-library-list"
+        data-view={preferences.view}
+        role="listbox"
+        aria-multiselectable="true"
+        aria-label={t("素材列表")}
+      >
         {!openFolder && folderEdit?.id === null && (
           <div className="material-library-folder editing">
-            <Folder size={22} />
+            <span className="material-folder-preview" aria-hidden="true" />
             <input autoFocus aria-label={t("文件夹名称")} value={folderEdit.name} maxLength={60}
               onFocus={event => event.currentTarget.select()}
               onChange={event => setFolderEdit({ id: null, name: event.target.value })}
@@ -1030,13 +1070,20 @@ export default function MaterialLibrary({
               onKeyDown={event => { event.stopPropagation(); if (event.key === "Enter") void commitFolderEdit(); if (event.key === "Escape") setFolderEdit(null); }} />
           </div>
         )}
-        {!openFolder && folders.map(folder => (
+        {!openFolder && (preferences.sort === "name"
+          ? [...folders].sort((a,b)=>a.name.localeCompare(b.name,"zh-CN",{numeric:true})*(preferences.descending?-1:1))
+          : folders).map(folder => (
           <div key={folder.id} className="material-library-folder" data-library-folder={folder.id} role="option" aria-selected={false}
+            style={{"--object-color":colors?.[folder.id]} as CSSProperties}
             tabIndex={0} title={folder.name}
+            onFocus={() => setSelection({ids:[],anchor:null})}
             onDoubleClick={() => setFolderId(folder.id)}
-            onKeyDown={event => { if (event.key === "Enter") setFolderId(folder.id); if (event.key === "F2") setFolderEdit({ id: folder.id, name: folder.name }); }}
+            onKeyDown={event => { if (event.key === "Enter") setFolderId(folder.id); if (event.key === "F2" && !folder.system) setFolderEdit({ id: folder.id, name: folder.name }); }}
             onContextMenu={event => { event.preventDefault(); event.stopPropagation(); setFolderMenu({ id: folder.id, x: event.clientX, y: event.clientY }); }}>
-            <Folder size={22} />
+            <span className="material-folder-preview" aria-hidden="true">
+              {(directory.get(folder.id) ?? []).filter(item=>item.thumbnail).slice(0,2).map(item=>
+                <img key={item.id} src={item.thumbnail} alt="" draggable={false} loading="lazy" />)}
+            </span>
             {folderEdit?.id === folder.id ? (
               <input autoFocus aria-label={t("文件夹名称")} value={folderEdit.name} maxLength={60}
                 onFocus={event => event.currentTarget.select()}
@@ -1044,27 +1091,33 @@ export default function MaterialLibrary({
                 onBlur={() => void commitFolderEdit()}
                 onKeyDown={event => { event.stopPropagation(); if (event.key === "Enter") void commitFolderEdit(); if (event.key === "Escape") setFolderEdit(null); }} />
             ) : (
-              <span>{folder.name}</span>
+              <span className="material-library-name">{folder.name}</span>
             )}
-            <small>{items.filter(item => item.folderId === folder.id).length}</small>
+            <small>{t("{count} 项", {count:directory.get(folder.id)?.length ?? 0})}</small>
           </div>
         ))}
         {folderMenu && createPortal(
           <div className="material-library-menu" role="menu" style={libraryMenuPosition(folderMenu.x, folderMenu.y, window.innerWidth, window.innerHeight)}
             onPointerDown={event => event.stopPropagation()}>
             <button type="button" role="menuitem" onClick={() => { setFolderId(folderMenu.id); setFolderMenu(null); }}><FolderOpen size={14} /><span>{t("打开")}</span></button>
-            <button type="button" role="menuitem" onClick={() => { const folder = folders.find(item => item.id === folderMenu.id); if (folder) setFolderEdit({ id: folder.id, name: folder.name }); setFolderMenu(null); }}><Pencil size={14} /><span>{t("重命名")}</span></button>
-            <button type="button" role="menuitem" onClick={() => { const id = folderMenu.id; setFolderMenu(null); void onDeleteFolder?.(id).catch(onError); }}><Trash2 size={14} /><span>{t("删除文件夹（保留素材）")}</span></button>
+            {onColor && <ObjectColor value={colors?.[folderMenu.id]} onChange={value=>{onColor([folderMenu.id],value);setFolderMenu(null);}} />}
+            {!folders.find(folder => folder.id === folderMenu.id)?.system && <>
+              <button type="button" role="menuitem" onClick={() => { const folder = folders.find(item => item.id === folderMenu.id); if (folder) setFolderEdit({ id: folder.id, name: folder.name }); setFolderMenu(null); }}><Pencil size={14} /><span>{t("重命名")}</span></button>
+              <button type="button" role="menuitem" onClick={() => { const id = folderMenu.id; setFolderMenu(null); void onDeleteFolder?.(id).catch(onError); }}><Trash2 size={14} /><span>{t("删除文件夹（保留素材）")}</span></button>
+            </>}
           </div>,
           document.body,
         )}
-        {sorted.filter(item => (item.folderId ?? null) === (openFolder?.id ?? null)).length ? (
-          sorted.filter(item => (item.folderId ?? null) === (openFolder?.id ?? null)).map((item) => (
+        {visibleItems.length ? (
+          visibleItems.map((item) => (
             <MaterialLibraryCard
               key={item.id}
               item={item}
+              color={colors?.[colorKey(item.id)]}
+              onColor={onColor ? value=>onColor(selectedIds.includes(item.id) ? selectedIds : [item.id],value) : undefined}
               busy={busy || deleting}
               selected={selectedIds.includes(item.id)}
+              exportIds={selectedIds.includes(item.id) ? selectedTimelines : undefined}
               selectionCount={
                 selectedIds.includes(item.id) ? selectedIds.length : 1
               }
@@ -1079,13 +1132,18 @@ export default function MaterialLibrary({
             />
           ))
         ) : (
-          <div className="material-library-empty">
+          (openFolder || !folders.length) && <div className="material-library-empty">
             <FileVideo size={28} />
             <strong>{t("还没有素材")}</strong>
             <p>{t("录制或导入视频后，素材会显示在这里。")}</p>
           </div>
         )}
       </div>
+      {preferences.view==="icons" && <div className="material-size-control">
+        <input className="material-library-size-slider" type="range" aria-label={t("素材预览尺寸")} title={t("素材预览尺寸")}
+          min={96} max={192} step={48} value={preferences.previewSize}
+          onChange={event => update({ ...preferences, previewSize: Number(event.target.value) })} />
+      </div>}
       <div
         className="material-library-resizer"
         role="separator"

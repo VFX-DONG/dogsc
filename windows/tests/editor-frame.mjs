@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { build } from "esbuild";
+import { radixAdapter } from "./radix-adapter.mjs";
 
 const { outputFiles } = await build({
   stdin: {
@@ -30,15 +31,15 @@ const { outputFiles } = await build({
   bundle: true, format: "esm", platform: "node", write: false,
   loader: { ".css": "empty", ".json": "json" },
   external: [],
-  plugins: [{
+  plugins: [radixAdapter, {
     name: "stubs",
     setup(builder) {
       builder.onResolve({ filter: /^(react|react\/jsx-runtime|lucide-react|@tauri-apps\/.+)$/ }, args => ({ path: args.path, namespace: "stub" }));
       builder.onLoad({ filter: /.*/, namespace: "stub" }, args => ({
         contents: args.path === "react" ? "export const useState=v=>[v,()=>{}],useEffect=()=>{},useMemo=f=>f(),useRef=v=>({current:v}),useCallback=f=>f,useLayoutEffect=()=>{};"
           : args.path === "react/jsx-runtime" ? "export const jsx=(type,props)=>({type,props}),jsxs=jsx,Fragment='f';"
-          : args.path === "lucide-react" ? "export const Check=()=>null,ChevronLeft=()=>null,ChevronRight=()=>null,Film=()=>null,FolderOpen=()=>null,LayoutPanelTop=()=>null,Monitor=()=>null,PanelRight=()=>null,Share=()=>null,SlidersHorizontal=()=>null,Sparkles=()=>null,LoaderCircle=()=>null,RefreshCw=()=>null,GripHorizontal=()=>null,RefreshCw2=()=>null,RotateCcw=()=>null,Music=()=>null,ChevronDown=()=>null,Trash2b=()=>null,ArrowLeft=()=>null,Clock3=()=>null,FolderSearch=()=>null,MoreHorizontal=()=>null,Pencil=()=>null,Plus=()=>null,Search=()=>null,Trash2=()=>null,Video=()=>null,X=()=>null,BookmarkPlus=()=>null,LockKeyhole=()=>null,AppWindow=()=>null,Scan=()=>null;"
-          : "export const invoke=async()=>[],convertFileSrc=p=>p,listen=async()=>()=>{};",
+          : args.path === "lucide-react" ? "export const Check=()=>null,ChevronUp=()=>null,ChevronLeft=()=>null,ChevronRight=()=>null,Film=()=>null,FolderOpen=()=>null,LayoutPanelTop=()=>null,Monitor=()=>null,PanelRight=()=>null,Share=()=>null,SlidersHorizontal=()=>null,Sparkles=()=>null,LoaderCircle=()=>null,RefreshCw=()=>null,GripHorizontal=()=>null,RefreshCw2=()=>null,RotateCcw=()=>null,Music=()=>null,ChevronDown=()=>null,Trash2b=()=>null,ArrowLeft=()=>null,Clock3=()=>null,FolderSearch=()=>null,MoreHorizontal=()=>null,Pencil=()=>null,Plus=()=>null,Search=()=>null,Trash2=()=>null,Video=()=>null,X=()=>null,BookmarkPlus=()=>null,LockKeyhole=()=>null,AppWindow=()=>null,Scan=()=>null;"
+          : "export const invoke=async()=>[],convertFileSrc=p=>p,listen=async()=>()=>{},getCurrentWindow=()=>({});",
       }));
     },
   }],
@@ -275,9 +276,37 @@ await check("library imports stay off the timeline; folders group without deleti
   assert.equal(removed.mediaAssets.length, 2, "deleting a folder keeps its media");
   assert.throws(() => library.moveToFolder(removed, ["a"], "missing"));
 });
-await check("music clips fit the timeline", () => {
+await check("music clips retain the independent source duration", () => {
   const clip = m.makeMusicClip({ id: "a", name: "song", sourcePath: "s.mp3", duration: 30 }, 2, 10);
-  assert.deepEqual([clip.start, clip.duration, clip.sourceStart, clip.sourceDuration, clip.volume], [2, 8, 0, 30, 1]);
+  assert.deepEqual([clip.start, clip.duration, clip.sourceStart, clip.sourceDuration, clip.volume], [2, 30, 0, 30, 1]);
+});
+await check("subtitle position edits share effective values and global changes clear only matching overrides", () => {
+  const { subs } = m;
+  const p = {subtitleStyle:{x:.5,y:.88},subtitles:[{id:"a",style:{color:"#f00"}},{id:"b",style:{x:.1}}]};
+  subs.applySubtitleStyle(p,"a",{x:.67,y:.7,maxWidth:.55});
+  const dragged = structuredClone(p);
+  assert.equal(subs.subtitleStyle(p,p.subtitles[0]).x,.67);
+  assert.equal(subs.subtitleStyle(p,p.subtitles[1]).x,.1);
+  subs.applySubtitleStyle(p,undefined,{x:.28});
+  assert.deepEqual(p.subtitles[0].style,{color:"#f00",y:.7,maxWidth:.55});
+  assert.equal(p.subtitles[1].style,undefined);
+  for(const item of p.subtitles) assert.equal(subs.subtitleStyle(p,item).x,.28);
+  subs.applySubtitleStyle(p,undefined,{x:.5,y:.12,maxWidth:.8});
+  assert.deepEqual(p.subtitles[0].style,{color:"#f00"});
+  assert.equal(subs.subtitleStyle(dragged,dragged.subtitles[0]).y,.7);
+  const before=structuredClone(p);
+  subs.applySubtitleStyle(p,"deleted",{y:.9});
+  assert.deepEqual(p,before);
+});
+await check("maximum subtitle width wraps long words while short captions keep their natural width", () => {
+  const { subs } = m;
+  const ctx = {measureText: text => ({width:Array.from(text).length*20})};
+  const style = {...subs.DEFAULT_SUBTITLE_STYLE, background:false, maxWidth:.1};
+  const short = subs.layoutSubtitle(ctx,"Hi",style,1000,1080).box;
+  const long = subs.layoutSubtitle(ctx,"abcdefghij",style,1000,1080).box;
+  assert.equal(short.width,40);
+  assert.equal(long.width,100);
+  assert.equal(long.height,short.height*2);
 });
 await check("subtitles round-trip through SRT and split into constant intervals", () => {
   const { subs } = m;
@@ -297,10 +326,10 @@ await check("subtitles round-trip through SRT and split into constant intervals"
 });
 await check("track order is normalized and reorderable; disabled tracks render empty", () => {
   const { tracks, newProject } = m;
-  assert.deepEqual(tracks.DEFAULT_TRACK_ORDER, ["zooms", "screenMotions", "stickers", "redactions", "subtitles", "music", "cameraMotions"]);
-  assert.deepEqual(tracks.normalizeTrackOrder(["music", "bogus", "music", "zooms"]), ["music", "zooms", "screenMotions", "stickers", "redactions", "subtitles", "cameraMotions"]);
+  assert.deepEqual(tracks.DEFAULT_TRACK_ORDER, ["zooms", "subtitles", "screenMotions", "stickers", "redactions", "music", "cameraMotions"]);
+  assert.deepEqual(tracks.normalizeTrackOrder(["music", "bogus", "music", "zooms"]), ["music", "zooms", "subtitles", "screenMotions", "stickers", "redactions", "cameraMotions"]);
   assert.deepEqual(tracks.moveTrack(tracks.DEFAULT_TRACK_ORDER, "music", "zooms").slice(0, 2), ["music", "zooms"]);
-  assert.deepEqual(tracks.moveTrack(tracks.DEFAULT_TRACK_ORDER, "zooms", "stickers").slice(0, 3), ["screenMotions", "stickers", "zooms"]);
+  assert.deepEqual(tracks.moveTrack(tracks.DEFAULT_TRACK_ORDER, "zooms", "stickers").slice(0, 4), ["subtitles", "screenMotions", "stickers", "zooms"]);
   const p = newProject("p", "p.mp4", 4, 320, 180);
   p.stickers = [{ id: "s", start: 0, duration: 1 }];
   p.music = [{ id: "m", start: 0, duration: 1 }];

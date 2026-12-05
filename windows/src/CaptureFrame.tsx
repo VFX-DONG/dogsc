@@ -20,6 +20,7 @@ export interface CaptureFrameState {
   locked: boolean;
   recordingState: "idle" | "recording" | "paused";
   borderWidth: number;
+  cornerRadius?: number;
 }
 export type FrameDragDirection =
   | "Move"
@@ -108,6 +109,7 @@ export function CaptureFrameView({
       style={
         {
           "--capture-border": `${state?.borderWidth || 8}px`,
+          "--capture-radius": `${(state?.cornerRadius || 0)/(window.devicePixelRatio||1)}px`,
         } as React.CSSProperties
       }
     >

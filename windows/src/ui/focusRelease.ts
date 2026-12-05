@@ -5,6 +5,8 @@ const RELEASE = 'button, [role="button"], [role="radio"], [role="tab"], [role="m
 
 export function installFocusRelease(root: Document = document) {
   const release = (element: Element | null) => {
+    // Focus-managed library widgets must keep their roving focus and modal trap.
+    if (element?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="menubar"], [role="listbox"], [role="group"][data-orientation]')) return;
     if (element instanceof HTMLElement && element === root.activeElement) element.blur();
   };
   const click = (event: MouseEvent) => {

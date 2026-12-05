@@ -62,9 +62,9 @@ await check("pointer release uses final position and latest segment data rather 
   h.start();h.emit("pointermove",h.pointer(180,300));assert.equal(h.api.indicator.beforeSegmentId,"b");
   h.segments=[seg("replacement",20)];h.render();h.emit("pointerup",h.pointer(120,300));assert.deepEqual(h.commits,[{id:"asset",before:"replacement"}]);
 });
-await check("pointer drop supports empty timelines and appending past the last midpoint",h=>{
+await check("pointer drop starts empty timelines at zero and leaves space beyond the last clip",h=>{
   h.segments=[];h.render();h.start();h.emit("pointermove",h.pointer(200,300));assert.deepEqual(h.api.indicator,{beforeSegmentId:undefined,time:0});h.emit("pointerup",h.pointer(200,300));assert.deepEqual(h.commits,[{id:"asset",before:undefined}]);
-  h.segments=[seg("short",1)];h.render();h.start("second");h.emit("pointermove",h.pointer(450,300));assert.deepEqual(h.api.indicator,{beforeSegmentId:undefined,time:1});h.emit("pointerup",h.pointer(450,300));assert.deepEqual(h.commits[1],{id:"second",before:undefined});
+  h.segments=[seg("short",1)];h.render();h.start("second");h.emit("pointermove",h.pointer(450,300));assert.deepEqual(h.api.indicator,{beforeSegmentId:undefined,time:350/64});h.emit("pointerup",h.pointer(450,300));assert.deepEqual(h.commits[1],{id:"second",before:undefined});
 });
 await check("outside release, cancellation, lost capture and window blur never commit",h=>{
   for(const type of ["outside","pointercancel","lostpointercapture","blur"]){

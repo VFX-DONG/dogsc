@@ -35,17 +35,49 @@ struct StyleDef {
 #[serde(tag = "type", rename_all = "lowercase")]
 enum ShapeDef {
     #[serde(rename_all = "camelCase")]
-    Polygon { points: Vec<[f64; 2]>, fill: String, stroke: String, stroke_width: f64 },
+    Polygon { points: Vec<[f64; 2]>, fill: String, stroke: String, stroke_width: f64, fill_gradient: Option<GradientDef> },
     #[serde(rename_all = "camelCase")]
-    Ellipse { cx: f64, cy: f64, rx: f64, ry: f64, fill: String, stroke: String, stroke_width: f64 },
+    Ellipse { cx: f64, cy: f64, rx: f64, ry: f64, fill: String, stroke: String, stroke_width: f64, fill_gradient: Option<GradientDef> },
+}
+
+#[derive(Debug, Deserialize)]
+struct GradientDef { cx: f64, cy: f64, radius: f64, stops: Vec<GradientStop> }
+#[derive(Debug, Deserialize)]
+struct GradientStop { offset: f64, color: String }
+struct Gradient { cx: f64, cy: f64, radius: f64, stops: Vec<(f64, [f64; 4])> }
+impl Gradient {
+    fn new(def: &GradientDef) -> Self {
+        Self { cx: def.cx, cy: def.cy, radius: def.radius, stops: def.stops.iter().map(|s| (s.offset, rgba(&s.color))).collect() }
+    }
+    fn sample(&self, x: f64, y: f64) -> [f64; 4] {
+        let t = ((x - self.cx).hypot(y - self.cy) / self.radius.max(0.001)).clamp(0.0, 1.0);
+        let Some(first) = self.stops.first() else { return [0.0; 4] };
+        if t <= first.0 { return first.1; }
+        for pair in self.stops.windows(2) {
+            let [(a, ca), (b, cb)] = pair else { unreachable!() };
+            if t <= *b {
+                let f = (t - a) / (b - a).max(0.000001);
+                return std::array::from_fn(|i| ca[i] + (cb[i] - ca[i]) * f);
+            }
+        }
+        self.stops.last().unwrap().1
+    }
 }
 
 /// A shape as a closed polygon in style units, with straight RGBA colours.
 struct Shape {
     points: Vec<(f64, f64)>,
+    bounds: [f64; 4],
     fill: [f64; 4],
+    fill_gradient: Option<Gradient>,
     stroke: [f64; 4],
     stroke_width: f64,
+}
+impl Shape {
+    fn near(&self, x: f64, y: f64, reach: f64) -> bool {
+        x >= self.bounds[0] - reach && x <= self.bounds[2] + reach
+            && y >= self.bounds[1] - reach && y <= self.bounds[3] + reach
+    }
 }
 pub struct CursorSprite {
     view_box: f64,
@@ -79,13 +111,18 @@ impl CursorSprite {
             .shapes
             .iter()
             .map(|shape| match shape {
-                ShapeDef::Polygon { points, fill, stroke, stroke_width } => Shape {
+                ShapeDef::Polygon { points, fill, stroke, stroke_width, fill_gradient } => Shape {
                     points: points.iter().map(|p| (p[0], p[1])).collect(),
+                    bounds: points.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| {
+                        [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]
+                    }),
                     fill: rgba(fill),
+                    fill_gradient: fill_gradient.as_ref().map(Gradient::new),
                     stroke: rgba(stroke),
                     stroke_width: *stroke_width,
                 },
-                ShapeDef::Ellipse { cx, cy, rx, ry, fill, stroke, stroke_width } => Shape {
+                ShapeDef::Ellipse { cx, cy, rx, ry, fill, stroke, stroke_width, fill_gradient } => Shape {
+                    bounds: [cx - rx, cy - ry, cx + rx, cy + ry],
                     points: (0..72)
                         .map(|i| {
                             let a = i as f64 / 72.0 * std::f64::consts::TAU;
@@ -93,6 +130,7 @@ impl CursorSprite {
                         })
                         .collect(),
                     fill: rgba(fill),
+                    fill_gradient: fill_gradient.as_ref().map(Gradient::new),
                     stroke: rgba(stroke),
                     stroke_width: *stroke_width,
                 },
@@ -110,20 +148,23 @@ impl CursorSprite {
     fn sample(&self, x: f64, y: f64) -> [f64; 4] {
         let mut out = [0.0; 4];
         if let Some(((dx, dy), blur, color)) = self.shadow {
+            // Outside this radius the existing smoothstep shadow is exactly zero.
+            let sigma = (blur / 2.0).max(0.25);
             let distance = self
                 .shapes
                 .iter()
+                .filter(|shape| shape.near(x - dx, y - dy, sigma * 2.0))
                 .map(|shape| signed_distance(&shape.points, x - dx, y - dy))
                 .fold(f64::INFINITY, f64::min);
             // CSS drop-shadow blur is a radius; its Gaussian sigma is half of it.
-            let sigma = (blur / 2.0).max(0.25);
             let coverage = 1.0 - smoothstep((distance + sigma) / (sigma * 3.0));
             over(&mut out, [color[0], color[1], color[2], color[3] * coverage]);
         }
         for shape in &self.shapes {
+            if !shape.near(x, y, shape.stroke_width / 2.0) { continue; }
             let distance = signed_distance(&shape.points, x, y);
             if distance < 0.0 {
-                over(&mut out, shape.fill);
+                over(&mut out, shape.fill_gradient.as_ref().map_or(shape.fill, |g| g.sample(x, y)));
             }
             if distance.abs() <= shape.stroke_width / 2.0 {
                 over(&mut out, shape.stroke);
@@ -208,10 +249,12 @@ fn signed_distance(points: &[(f64, f64)], x: f64, y: f64) -> f64 {
         }
         let (ex, ey) = (bx - ax, by - ay);
         let t = (((x - ax) * ex + (y - ay) * ey) / (ex * ex + ey * ey).max(1e-12)).clamp(0.0, 1.0);
-        best = best.min((x - ax - ex * t).hypot(y - ay - ey * t));
+        let (dx, dy) = (x - ax - ex * t, y - ay - ey * t);
+        best = best.min(dx * dx + dy * dy);
         j = i;
     }
-    if inside { -best } else { best }
+    let distance = best.sqrt();
+    if inside { -distance } else { distance }
 }
 
 /// Caches rotated sprites; tilt angles are quantized to a quarter degree.
@@ -271,5 +314,24 @@ mod tests {
     #[test]
     fn not_allowed_draws_a_ring() {
         assert!(style_ids().contains(&"not-allowed"));
+    }
+
+    #[test]
+    fn glass_touch_is_translucent_with_a_directional_highlight() {
+        let sprite = CursorSprite::new("touch-glass");
+        let centre = sprite.sample(16.0, 16.0);
+        assert!(centre[3] > 0.2 && centre[3] < 0.65, "content must remain visible: {centre:?}");
+        assert!(sprite.sample(11.5, 8.2)[3] > centre[3], "upper highlight");
+        let frame = sprite.rasterize(96, 64.0, 0.0);
+        assert!(alpha(&frame, 96, 48, 48) < 170);
+        assert_eq!(alpha(&frame, 96, 0, 0), 0);
+    }
+
+    #[test]
+    fn dark_arrow_has_a_triangle_body_without_a_tail() {
+        let sprite = CursorSprite::new("arrow-dark");
+        assert!(sprite.sample(8.0, 16.0)[3] > 0.95);
+        assert!(sprite.sample(14.0, 27.0)[3] < 0.1);
+        assert_eq!(sprite.shapes[0].points.len(), 3);
     }
 }

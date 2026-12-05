@@ -34,8 +34,8 @@ export const GUIDE_STEPS: GuideStep[] = [
     body: "移动播放指针定位内容，拖动片段边缘调整长度。吸附和预览可以在时间线上方开关。" },
   { id: "export", target: '[data-tour="export"]', side: "below", radius: 12, icon: Share, title: "完成后导出",
     body: "从这里选择导出格式和画质，生成成片。项目会继续保留，方便回来修改。" },
-  { id: "menu", target: '[data-region="menubar"] .menubar', side: "below", radius: 8, icon: LayoutPanelTop, title: "菜单与布局",
-    body: "在「视图」菜单中显示或隐藏素材、参数、时间轴和状态栏；「帮助」菜单可以重看本引导或检查更新。" },
+  { id: "menu", target: '[data-region="menubar"] .topbar', side: "below", radius: 8, icon: LayoutPanelTop, title: "工具与布局",
+    body: "在「设置 › 编辑器」中调整界面大小和面板布局；「通用」可重看引导，「关于」可检查更新。" },
 ];
 
 const CARD_WIDTH = 320, GAP = 24, INSET = 14;

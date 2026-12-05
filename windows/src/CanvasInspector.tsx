@@ -1,3 +1,5 @@
+import { MediaCropControls } from "./ui/MediaCropControls";
+import { SegmentedControl } from "./ui/primitives";
 import FocusPicker from "./FocusPicker";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -7,16 +9,15 @@ import { t } from "./i18n";
 import {
   Copy,
   Image,
-  Layers,
   Monitor,
   Move,
-  PanelTop,
   Scan,
   Check,
   Film,
 } from "lucide-react";
 import { Slider } from "./EffectInspector";
 import { applyClipPlacementMode } from "./timelineSelection";
+import { placementAroundCrop } from "./projectSources";
 import WallpaperLibrary from "./WallpaperLibrary";
 import ProjectFormatControl from "./ProjectFormatControl";
 import ScreenGroupPanel from "./ScreenGroupPanel";
@@ -43,22 +44,22 @@ export function updateSelectedClipPlacement(
   project: Project,
   ids: string[],
   patch: Partial<
-    Pick<InspectorClipPlacement, "scale" | "positionX" | "positionY">
+    Pick<InspectorClipPlacement, "scale" | "positionX" | "positionY" | "offsetX" | "offsetY" | "rotation">
   >,
 ) {
   const selected = new Set(ids);
   for (const segment of project.segments) {
     if (!selected.has(segment.id)) continue;
     const placement = inspectorClipPlacement(segment);
-    for (const key of ["scale", "positionX", "positionY"] as const) {
+    for (const key of ["scale", "positionX", "positionY", "offsetX", "offsetY", "rotation"] as const) {
       const value = patch[key];
       if (value === undefined || !Number.isFinite(value)) continue;
       placement[key] = Math.max(
-        key === "scale" ? 0.01 : 0,
-        Math.min(key === "scale" ? 10 : 1, value),
+        key === "scale" ? 0.01 : key === "rotation" ? -180 : key.startsWith("offset") ? -2 : 0,
+        Math.min(key === "scale" ? 10 : key === "rotation" ? 180 : key.startsWith("offset") ? 2 : 1, value),
       );
     }
-    segment.placement = placement;
+    segment.placement = placementAroundCrop(project, segment, placement);
   }
 }
 const colors = [
@@ -81,7 +82,7 @@ export default function CanvasInspector({
   onPanel,
   onError,
   selectedSegmentId,
-  selectedSegmentIds,
+  selectedSegmentIds, matchSourceId, matchStickerId,
   editLive,
 }: {
   project: Project | null;
@@ -91,6 +92,7 @@ export default function CanvasInspector({
   onError: (e: unknown) => void;
   selectedSegmentId?: string;
   selectedSegmentIds?: string[];
+  matchSourceId?: string | null; matchStickerId?: string | null;
 }) {
   const [tab, setTab] = useState("layout");
   const ids =
@@ -103,7 +105,7 @@ export default function CanvasInspector({
   const placement = inspectorClipPlacement(primary);
   const updatePlacement = (
     patch: Partial<
-      Pick<InspectorClipPlacement, "scale" | "positionX" | "positionY">
+      Pick<InspectorClipPlacement, "scale" | "positionX" | "positionY" | "offsetX" | "offsetY" | "rotation">
     >,
   ) => {
     if (!project || !selectedSegments.length) return;
@@ -179,33 +181,17 @@ export default function CanvasInspector({
   }
   return (
     <>
-      <ProjectFormatControl project={project} edit={edit} />
-      <div className="segmented inspector-tabs">
-        <button
-          className={tab === "layout" ? "selected" : ""}
-          onClick={() => setTab("layout")}
-        >
-          <PanelTop size={13} />
-          {t("布局")}
-        </button>
-        <button
-          className={tab === "background" ? "selected" : ""}
-          onClick={() => setTab("background")}
-        >
-          <Layers size={13} />
-          {t("背景")}
-        </button>
-        <button
-          className={tab === "frame" ? "selected" : ""}
-          onClick={() => setTab("frame")}
-        >
-          <Monitor size={13} />
-          {t("样机")}
-        </button>
-      </div>
+      <ProjectFormatControl project={project} edit={edit} sourceId={matchSourceId} stickerId={matchStickerId} segmentId={selectedSegments.length === 1 ? primary?.id : undefined} />
+      <SegmentedControl className="inspector-tabs" label={t("画面设置")} value={tab} onChange={setTab}
+        options={[
+          { value: "layout", label: t("布局") },
+          { value: "background", label: t("背景") },
+          { value: "frame", label: t("样机") },
+        ]} />
       <div className="inspector-body">
         {tab === "background" ? (
           <>
+            <button className={`button transparent-swatch ${c?.background === "transparent" ? "selected" : ""}`} disabled={!project} onClick={() => update("background", "transparent")}>{t("透明背景")}</button>
             <WallpaperLibrary native={isNative()} background={c?.background || ""} disabled={!project}
               onSelect={value => update("background", value)} onError={onError} />
             {usesMedia && (
@@ -365,6 +351,7 @@ export default function CanvasInspector({
         ) : (
           <>
             <h3>{t("片段摆放")}</h3>
+            <p className="inspector-scope">{primary ? t("仅影响所选片段。") : t("请先在时间轴选择需要调整的片段。")}</p>
             <fieldset
               disabled={!primary}
               style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
@@ -404,6 +391,11 @@ export default function CanvasInspector({
                 defaultValue={1}
                 onChange={(v) => updatePlacement({ scale: v })}
               />
+              <Slider label={t("水平位移")} min={-200} max={200} step={0.01} unit="%" value={(placement.offsetX||0)*100} defaultValue={0} onChange={v=>updatePlacement({offsetX:v/100})}/>
+              <Slider label={t("垂直位移")} min={-200} max={200} step={0.01} unit="%" value={(placement.offsetY||0)*100} defaultValue={0} onChange={v=>updatePlacement({offsetY:v/100})}/>
+              <Slider label={t("素材旋转")} min={-180} max={180} step={0.01} unit="°" value={placement.rotation||0} defaultValue={0} onChange={v=>updatePlacement({rotation:v})}/>
+              {primary && <MediaCropControls value={primary.crop} onChange={crop=>edit(p=>{for(const s of p.segments)if(selectedSegments.some(v=>v.id===s.id))s.crop={...crop};})}/>}
+              <button className="button full" onClick={()=>edit(p=>{for(const s of p.segments)if(selectedSegments.some(v=>v.id===s.id)){s.placement={mode:'fit',scale:1,positionX:.5,positionY:.5,offsetX:0,offsetY:0,rotation:0};delete s.crop;}})}>{t("复位素材变换")}</button>
             </fieldset>
             <p className="fine-print">
               {primary
@@ -412,6 +404,7 @@ export default function CanvasInspector({
             </p>
             {project && primary && <ScreenGroupPanel project={project} segmentId={primary.id} edit={edit} />}
             <h3>{t("画面留白")}</h3>
+            <p className="inspector-scope">{t("作用于整个项目")}</p>
             <Slider
               label={t("边距")}
               max={240}
@@ -420,10 +413,7 @@ export default function CanvasInspector({
               defaultValue={0}
               onChange={(v) => update("padding", v)}
             />
-            <h3>
-              <Copy size={14} />
-              {t("圆角、描边与阴影")}
-            </h3>
+            <details className="graphite-disclosure"><summary>{t("圆角、描边与阴影")}</summary>
             <Slider
               label={t("内容圆角")}
               max={100}
@@ -456,6 +446,7 @@ export default function CanvasInspector({
               defaultValue={0}
               onChange={(v) => update("shadow", v)}
             />
+            </details>
             <details className="crop-details">
               <summary>{t("裁切素材")}</summary>
               {(["x", "y", "width", "height"] as const).map((key, i) => (
@@ -500,7 +491,7 @@ export default function CanvasInspector({
             </button>
           </>
         )}
-        <h3>{t("图层与效果")}</h3>
+        <details className="graphite-disclosure"><summary>{t("图层与效果 · 贴图 / 柔化")}</summary>
         <div className="layer-actions">
           <button className="button" onClick={() => onPanel("sticker")}>
             <Image size={14} />
@@ -511,6 +502,7 @@ export default function CanvasInspector({
             {t("柔化")}
           </button>
         </div>
+        </details>
         {!project && <p className="fine-print">{t("导入视频后即可调整画面。")}</p>}
       </div>
     </>

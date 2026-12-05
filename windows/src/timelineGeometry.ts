@@ -68,6 +68,7 @@ export function segmentInsertionIndex(segments: readonly Segment[], movingId: st
   for (const segment of segments) {
     nonnegative(segment.sourceDuration, "sourceDuration");
     positive(segment.playbackRate, "playbackRate");
+    clock = Math.max(clock, segment.start ?? 0);
     const duration = segment.sourceDuration / segment.playbackRate;
     if (segment.id !== movingId && dropTime >= clock + duration / 2) insertion++;
     clock += duration;

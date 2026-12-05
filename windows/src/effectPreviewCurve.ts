@@ -80,13 +80,13 @@ function sample(
  * scene evaluator. Boundary removal is represented by the clip edge, not a fake
  * fade: zero-transition and animation:none clips remain horizontal throughout.
  */
-export function effectPreviewCurve(kind: EffectKind, item: EffectPreviewItem, sampleCount = 33, motion: MotionSettings = defaultMotion): EffectPreviewCurve {
+export function effectPreviewCurve(kind: EffectKind, item: EffectPreviewItem, sampleCount = 257, motion: MotionSettings = defaultMotion): EffectPreviewCurve {
   const duration = item.duration;
   if (!Number.isFinite(duration) || duration <= 0) return {
     label: t("无效时间范围"), summary: t("效果时长必须为正数"), clipDuration: 0,
     valueRange: [0, 1], points: [], boundaries: [], constant: true,
   };
-  const count = Math.max(2, Math.min(129, Math.floor(finite(sampleCount, 33))));
+  const count = Math.max(2, Math.min(1025, Math.floor(finite(sampleCount, 33))));
   const transition = Math.max(0, finite(item.transition, 0));
   // A redaction's mask strength, as rendered; at the clip end the left limit
   // (removal belongs to the next clip).

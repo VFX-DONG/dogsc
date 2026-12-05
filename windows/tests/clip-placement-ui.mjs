@@ -1,6 +1,7 @@
 // Run from windows/: node tests/clip-placement-ui.mjs
 import assert from "node:assert/strict";
 import { build } from "esbuild";
+import { radixAdapter } from "./radix-adapter.mjs";
 let active;
 const listeners = new Map();
 globalThis.window = {
@@ -46,6 +47,7 @@ globalThis.__placementHooks = {
   },
 };
 const icons = [
+  "ChevronUp",
   "RotateCcw",
   "Film",
   "BookmarkPlus",
@@ -78,6 +80,7 @@ const compiled = await build({
   write: false,
   loader: { ".css": "empty" },
   plugins: [
+    radixAdapter,
     {
       name: "placement-adapters",
       setup(builder) {
@@ -91,7 +94,7 @@ const compiled = await build({
         builder.onLoad({ filter: /.*/, namespace: "adapter" }, (args) => ({
           contents:
             args.path === "react"
-              ? "export const {useState,useRef,useEffect}=globalThis.__placementHooks; export const useMemo=fn=>fn(); export const useLayoutEffect=()=>{};"
+              ? "export const {useState,useRef,useEffect}=globalThis.__placementHooks; export const useMemo=fn=>fn(); export const useLayoutEffect=()=>{}; export const useId=()=> 'test-id';"
               : args.path === "react/jsx-runtime"
                 ? "export const {jsx,jsxs,Fragment}=globalThis.__placementHooks;"
                 : args.path === "react-dom"
@@ -250,6 +253,26 @@ await check(
     assert.equal(value.segments[1].placement.positionX, 0);
   },
 );
+await check("cropped clips keep their own visible centre through successive scale and rotation edits", () => {
+  const value = project();
+  value.segments[0].crop = { x: .5, y: .1, width: .3, height: .4 };
+  value.segments[1].crop = { x: .1, y: .3, width: .4, height: .6 };
+  const centre = segment => {
+    const p = api.inspectorClipPlacement(segment), c = segment.crop;
+    const dx = (c.x + c.width / 2 - .5) * value.width * p.scale;
+    const dy = (c.y + c.height / 2 - .5) * value.height * p.scale;
+    const angle = (p.rotation ?? 0) * Math.PI / 180;
+    return [
+      value.width * ((1-p.scale)*p.positionX + p.scale/2 + (p.offsetX??0)) + dx*Math.cos(angle)-dy*Math.sin(angle),
+      value.height * ((1-p.scale)*p.positionY + p.scale/2 + (p.offsetY??0)) + dx*Math.sin(angle)+dy*Math.cos(angle),
+    ];
+  };
+  const clips = value.segments.slice(0,2), initial = clips.map(centre);
+  for (const patch of [{scale:.93},{rotation:90},{scale:1.2},{rotation:-37}]) {
+    api.updateSelectedClipPlacement(value, clips.map(s=>s.id), patch);
+    clips.forEach((s,i)=>centre(s).forEach((coord,j)=>assert.ok(Math.abs(coord-initial[i][j])<1e-8)));
+  }
+});
 await check(
   "inspector displays primary placement and scale updates selected clips in one edit",
   () => {
@@ -446,5 +469,16 @@ await check(
     });
   },
 );
+await check("nested and effect context actions close before dispatch; paste can be disabled", () => {
+  const actions=[];const host=menu({showPlacement:false,actions:[
+    {label:"进入子轨道编辑",onClick:()=>actions.push("edit")},
+    {label:"在素材库选中",onClick:()=>actions.push("reveal")},
+    {label:"粘贴",disabled:true,onClick:()=>actions.push("paste")},
+  ]});
+  const buttons=host.nodes.filter(n=>n.type==="button");
+  assert.equal(buttons.length,3);assert.equal(buttons[2].props.disabled,true);
+  buttons[0].props.onClick();assert.equal(host.closed,1);assert.deepEqual(actions,["edit"]);
+  buttons[1].props.onClick();assert.equal(host.closed,2);assert.deepEqual(actions,["edit","reveal"]);
+});
 delete globalThis.__placementHooks;
 console.log(`PASS: ${count} clip placement UI regressions.`);

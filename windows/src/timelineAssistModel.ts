@@ -20,6 +20,7 @@ export function recordingMarkerRows(project: Project | null): RecordingMarkerRow
   const primaryId = project.sources?.[0]?.id ?? null;
   let offset = 0;
   for (const segment of project.segments) {
+    offset = Math.max(offset, segment.start ?? 0);
     const source = segment.sourceId == null ? project : project.sources?.find(s => s.id === segment.sourceId);
     if (source && segment.playbackRate > 0 && Number.isFinite(segment.playbackRate)) {
       for (const marker of project.markers) {

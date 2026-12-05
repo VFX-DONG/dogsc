@@ -14,7 +14,10 @@ pub mod audio_stream;
 pub mod audio_out;
 #[cfg(windows)]
 mod gpu_export;
+#[cfg(windows)]
+mod rgba_export;
 mod export;
+mod nested_audio;
 #[cfg(test)]
 mod export_acceptance;
 mod hardware;

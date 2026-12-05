@@ -1,11 +1,31 @@
 // Run from windows/: node tests/export-target.mjs
 import assert from "node:assert/strict";
 import { build } from "esbuild";
-const compiled = await build({ stdin: { contents: "export * from './src/exportTarget';", resolveDir: process.cwd(), loader: "ts" }, bundle: true, platform: "node", format: "esm", write: false });
+const compiled = await build({ stdin: { contents: "export * from './src/exportTarget'; export * from './src/exportModes';", resolveDir: process.cwd(), loader: "ts" }, bundle: true, platform: "node", format: "esm", write: false });
 const m = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString("base64")}`);
 const store = () => { const map = new Map(); return { map, getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: k => map.delete(k) }; };
 let passed = 0;
 const test = (name, fn) => { fn(); passed++; console.log(`PASS ${name}`); };
+
+test("batch defaults to the library name and keeps naming and encoding independent",()=>{
+  const previous=globalThis.localStorage;
+  globalThis.localStorage=store();
+  try {
+    const current=m.loadMode("current");
+    m.saveMode("current",{...current,videoFormat:"mov",suffix:{date:true}});
+    const batch=m.loadMode("batch");
+    const facts={width:1280,height:720,fps:30,qualityLabel:"画面均衡",audioOnly:false,date:new Date(2026,11,4,15,30)};
+    assert.equal(m.batchFileName("项目","轨道",batch,facts),"轨道");
+    m.saveMode("batch",{...batch,projectPrefix:true,exportScale:.5,suffix:{resolution:true,fps:true,quality:true,date:true}});
+    const saved=m.loadMode("batch");
+    assert.equal(m.batchFileName("项目","轨道",saved,facts),"项目_轨道_1280x720_30fps_画面均衡_20261204-1530");
+    assert.equal(m.batchFileName("项目","改名后",saved,{...facts,audioOnly:true}),"项目_改名后_20261204-1530");
+    assert.equal(saved.exportScale,.5);
+    assert.equal(m.loadMode("current").exportScale,1);
+    assert.equal(m.loadMode("current").videoFormat,"mov");
+    assert.deepEqual(m.loadMode("current").suffix,{date:true});
+  } finally {globalThis.localStorage=previous;}
+});
 
 test("a typed name and folder are remembered per project", () => {
   const s = store();

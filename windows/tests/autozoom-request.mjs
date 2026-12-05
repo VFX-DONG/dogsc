@@ -1,0 +1,18 @@
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+const compiled = await build({ stdin: { contents: `export {newProject} from './src/model'; export {prepareAutoZoom} from './src/autoZoom';`, resolveDir: process.cwd(), loader: "ts" }, bundle:true, platform:"node", format:"esm", write:false });
+const {newProject,prepareAutoZoom} = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString("base64")}`);
+const p = newProject("Selection", "screen.mp4", 30, 1920, 1080);
+p.segments = [0,10,20].map((start,i)=>({...p.segments[0],id:`clip-${i}`,sourceStart:start,sourceDuration:10}));
+p.pointerEvents = [{time:12,x:.5,y:.5,kind:"leftClick"}];
+assert.equal(prepareAutoZoom(null,[]).status,"selectVideo");
+assert.equal(prepareAutoZoom(p,[]).status,"selectVideo");
+assert.equal(prepareAutoZoom(p,["missing"]).status,"selectVideo");
+assert.equal(prepareAutoZoom(p,["clip-0"]).status,"noActivity");
+assert.deepEqual(prepareAutoZoom(p,["clip-1","clip-1"]),{status:"ready",segmentIds:["clip-1"],zoomCount:0});
+const zoom=(id,start,duration)=>({id,start,duration,transition:.7,exitDuration:.7,scale:2,x:.5,y:.5});
+p.zooms=[zoom("outside",1,2),zoom("return-across-boundary",9,0.8),zoom("manual",14,1),{...zoom("auto",17,1),origin:"automatic"}];
+assert.equal(prepareAutoZoom(p,["clip-1"]).zoomCount,3,"Include manual, automatic and incoming return tails, not unrelated zooms");
+p.zooms=[zoom("after-boundary",20,2)];
+assert.equal(prepareAutoZoom(p,["clip-1"]).zoomCount,0,"An effect starting at the next clip is not in the selection");
+console.log("PASS: empty/stale video selection, missing pointer data, duplicate IDs and existing zoom/return detection");

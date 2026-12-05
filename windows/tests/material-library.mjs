@@ -44,6 +44,11 @@ globalThis.__libraryHooks = {
           typeof next === "function" ? next(host.slots[index]) : next),
     ];
   },
+  useMemo(factory, deps) {
+    const h = active, i = h.cursor++, previous = h.slots[i];
+    if (!previous || deps.some((value, index) => !Object.is(value, previous.deps[index]))) h.slots[i] = { value: factory(), deps };
+    return h.slots[i].value;
+  },
   useRef(initial) {
     const host = active,
       index = host.cursor++;
@@ -65,6 +70,7 @@ globalThis.__libraryHooks = {
   createPortal: (node) => node,
 };
 const icons = [
+  "LayoutGrid", "List", "Film", "Image", "Video",
   "ChevronLeft", "Folder", "FolderInput", "FolderOpen", "FolderPlus", "Music",
   "ArrowDownWideNarrow",
   "ArrowUpWideNarrow",
@@ -96,9 +102,9 @@ const compiled = await build({
         builder.onLoad({ filter: /.*/, namespace: "adapter" }, (args) => ({
           contents:
             args.path === "lucide-react"
-              ? icons.map((icon) => `export const ${icon}=()=>null;`).join("\n")
+              ? icons.map((icon) => `export const ${icon}=props=>({type:"svg",props:{...props,icon:"${icon}"}});`).join("\n")
               : args.path === "react"
-                ? "export const {useState,useRef,useEffect}=globalThis.__libraryHooks;"
+                ? "export const {useState,useRef,useEffect,useMemo}=globalThis.__libraryHooks;"
                 : args.path === "react-dom"
                   ? "export const {createPortal}=globalThis.__libraryHooks;"
                   : "export const {jsx,jsxs,Fragment}=globalThis.__libraryHooks;",
@@ -182,6 +188,7 @@ function mount(overrides = {}, options = {}) {
       busy: host.busy,
       onError: (err) => host.errors.push(err),
       onSelect: () => host.selected++,
+      exportIds: options.exportIds,
       onPointerDragStart: options.onPointerDragStart,
     });
     host.nodes = nodes(host.tree);
@@ -297,12 +304,12 @@ await check(
   },
 );
 await check(
-  "preview double-click appends, name double-click renames without bubbling append",
+  "preview double-click does not append, name double-click still renames",
   async () => {
     const host = mount();
-    host.tree.props.onDoubleClick(event());
+    host.tree.props.onDoubleClick?.(event());
     await settle();
-    assert.equal(host.appended, 1);
+    assert.equal(host.appended, 0);
     const e = event();
     host.nodes
       .find((node) => node.props.className === "material-library-name")
@@ -310,7 +317,7 @@ await check(
     host.render();
     assert.ok(e.stopped);
     assert.ok(host.input());
-    assert.equal(host.appended, 1);
+    assert.equal(host.appended, 0);
   },
 );
 await check(
@@ -520,13 +527,15 @@ await check(
       JSON.stringify({ previewSize: 160, sort: "duration", descending: true }),
     );
     assert.deepEqual(api.readLibraryPreferences(), {
+      view: "icons",
       previewSize: 144,
       sort: "duration",
       descending: true,
     });
     storage.set(api.libraryPreferencesKey, "bad json");
     assert.deepEqual(api.readLibraryPreferences(), {
-      previewSize: 96,
+      view: "icons",
+      previewSize: 144,
       sort: "import",
       descending: false,
     });
@@ -560,7 +569,7 @@ await check(
     }
     let view = render();
     assert.match(text(view.tree), /还没有素材/);
-    view.nodes.find((n) => n.props["aria-label"] === "中预览").props.onClick();
+    view.nodes.find((n) => n.props["aria-label"] === "素材预览尺寸").props.onChange({ target: { value: "144" } });
     view = render();
     view.nodes
       .find((n) => n.props["aria-label"] === "素材排序")
@@ -571,6 +580,7 @@ await check(
       .props.onClick();
     view = render();
     assert.deepEqual(JSON.parse(storage.get(api.libraryPreferencesKey)), {
+      view: "icons",
       previewSize: 144,
       sort: "name",
       descending: true,
@@ -580,10 +590,13 @@ await check(
       view.nodes.find((n) => n.props["aria-label"] === "折叠素材库"),
       undefined,
     );
-    assert.equal(
-      view.nodes.find((n) => n.type === "input" && n.props.type === "range"),
-      undefined,
-    );
+    assert.equal(view.nodes.find(n => n.type === "input" && n.props.type === "range").props.value, 144);
+    view.nodes.find(n=>n.props["aria-label"]==="列表视图").props.onClick();
+    view=render();
+    assert.equal(view.nodes.find(n=>n.props.role==="listbox").props["data-view"],"list");
+    assert.equal(api.readLibraryPreferences().view,"list");
+    view.nodes.find(n=>n.props["aria-label"]==="图标视图").props.onClick();
+    assert.equal(api.readLibraryPreferences().view,"icons");
     assert.equal(closed, 0);
   },
 );
@@ -649,7 +662,7 @@ await check(
       double = event(),
       nameDouble = event();
     host.tree.props.onClick(click);
-    host.tree.props.onDoubleClick(double);
+    host.tree.props.onDoubleClickCapture(double);
     host.nodes
       .find((n) => n.props.className === "material-library-name")
       .props.onDoubleClick(nameDouble);
@@ -669,9 +682,12 @@ await check(
     host.tree.props.onClick(event());
     assert.equal(host.selected, 2);
     callbacks[0](); // A stale drag completion must not suppress the new pointer session.
-    host.tree.props.onDoubleClick(event());
+    host.tree.props.onDoubleClick?.(event());
     await settle();
-    assert.equal(host.appended, 1);
+    assert.equal(host.appended, 0);
+    host.nodes.find((n) => n.props.className === "material-library-name").props.onDoubleClick(event());
+    host.render();
+    assert.ok(host.input());
   },
 );
 await check(
@@ -993,5 +1009,64 @@ await check(
     assert.equal(host.errors.length, 1);
   },
 );
+await check("folders preview their contents and the timeline directory contains only saved objects", () => {
+  const folderId="system-timelines";
+  const host=mountLibrary({items:[{id:"seq",name:"Sequence",folderId,thumbnail:"cover.png",timeline:true}],
+    folders:[{id:folderId,name:"时间轨道"}]});
+  const folder=nodes(host.tree).find(n=>n.props["data-library-folder"]===folderId);
+  assert.equal(nodes(folder).find(n=>n.type==="img").props.src,"cover.png");
+  folder.props.onDoubleClick();
+  host.render();
+  assert.doesNotMatch(text(host.tree),/从当前时间轴创建/);
+  assert.equal(host.card("seq").props.item.thumbnail,"cover.png");
+});
+await check("context export includes only selected timelines and resets on an outside right click",()=>{
+  const calls=[];
+  const track=id=>({id,name:id,timeline:true,onExport:ids=>calls.push(ids)});
+  const host=mountLibrary({items:[track("a"),track("b"),track("c"),{id:"video",name:"video"}]});
+  host.select("a");host.select("b",{ctrlKey:true});host.select("video",{ctrlKey:true});
+  function run(id,label){
+    host.select(id,{},"context");
+    const props=host.card(id).props;
+    const card=mount(props.item,{exportIds:props.exportIds});
+    card.menu();
+    card.nodes.find(n=>n.props.role==="menuitem"&&text(n).includes(label)).props.onClick();
+  }
+  run("b","导出所选时间轨道");
+  run("c","导出此时间轨道");
+  assert.deepEqual(calls,[["a","b"],["c"]]);
+});
+await check("timeline reveal opens the asset folder, selects and focuses its card", () => {
+  const callbacks = new Map(); let seq = 0, focused = 0, scrolled = 0;
+  globalThis.requestAnimationFrame = fn => { callbacks.set(++seq, fn); return seq; };
+  globalThis.cancelAnimationFrame = id => callbacks.delete(id);
+  document.querySelectorAll = () => [{ dataset: {materialId:"target"}, focus(){focused++;}, scrollIntoView(){scrolled++;} }];
+  const host = mountLibrary({ items:[{id:"target",name:"Nested",folderId:"sequences"}], folders:[{id:"sequences",name:"时间轨道"}],
+    revealRequest:{id:"target",nonce:1} });
+  host.render(); for(const fn of callbacks.values()) fn(); callbacks.clear();
+  assert.deepEqual(host.selected(),["target"]); assert.match(text(host.tree),/时间轨道/);
+  assert.equal(focused,1);assert.equal(scrolled,1);
+  host.props.revealRequest={id:"target",nonce:2};host.render();
+  for(const fn of callbacks.values())fn();
+  assert.equal(focused,2,"repeated reveal focuses again");
+});
 delete globalThis.__libraryHooks;
+await check("timeline card opens for editing and keeps the duration inside its preview", async () => {
+  let opened=0;
+  const host=mount({timeline:true,onOpen:async()=>{opened++;}});
+  host.tree.props.onDoubleClick(event());
+  await settle();
+  assert.equal(opened,1);
+  assert.equal(host.appended,0);
+  const preview=host.nodes.find(n=>n.props.className==="material-library-thumbnail");
+  assert.ok(nodes(preview).some(n=>n.props.className==="material-library-duration"));
+  assert.ok(nodes(preview).some(n=>n.props.className==="material-kind-mark" && n.props.icon==="Film"));
+});
+await check("larger default keeps previous sorting and respects a subsequent small size",()=>{
+  storage.clear();
+  storage.set("dogsc.material-library.v1",JSON.stringify({view:"list",sort:"name",previewSize:96}));
+  assert.deepEqual(api.readLibraryPreferences(),{view:"list",sort:"name",previewSize:144,descending:false});
+  storage.set(api.libraryPreferencesKey,JSON.stringify({previewSize:96}));
+  assert.equal(api.readLibraryPreferences().previewSize,96);
+});
 console.log(`PASS: ${count} material library component regressions.`);

@@ -1,6 +1,7 @@
 //! Portable project model and editing rules. Seconds use a source clock for
 //! recorded events and an output clock for authored animation.
 mod autozoom;
+mod screen_autozoom;
 mod camera;
 mod canvas;
 mod cursor;
@@ -10,6 +11,7 @@ mod intro;
 mod legacy;
 mod motion;
 mod package;
+mod nested;
 mod placement;
 mod pointer;
 mod prepared;
@@ -18,6 +20,8 @@ mod screens;
 mod sources;
 mod stickers;
 mod timeline;
+mod video_transition;
+pub use video_transition::*;
 pub use autozoom::*;
 pub use camera::*;
 pub use canvas::*;
@@ -76,6 +80,10 @@ pub struct Segment {
     pub extra: Extra,
 }
 impl Segment {
+    /// Older projects butt each clip against the preceding one.
+    pub fn timeline_start(&self, previous_end: f64) -> f64 {
+        self.extra.get("start").and_then(Value::as_f64).unwrap_or(previous_end).max(previous_end)
+    }
     pub fn new(source_start: f64, source_duration: f64) -> Self {
         Self {
             id: new_id(),
@@ -415,10 +423,29 @@ impl Project {
             extra: Extra::new(),
         }
     }
+    pub fn video_duration(&self) -> f64 {
+        self.segments.iter().fold(0.0, |end, s| s.timeline_start(end) + s.output_duration())
+    }
+    /// Independent content tracks extend the canvas, including silent/background tails.
     pub fn output_duration(&self) -> f64 {
-        self.segments.iter().map(Segment::output_duration).sum()
+        let mut end = self.video_duration();
+        for sticker in &self.stickers {
+            end = end.max(sticker.start + sticker.duration);
+        }
+        for kind in ["subtitles", "music"] {
+            if let Some(items) = self.extra.get(kind).and_then(Value::as_array) {
+                for item in items {
+                    if let (Some(start), Some(duration)) = (item.get("start").and_then(Value::as_f64), item.get("duration").and_then(Value::as_f64)) {
+                        end = end.max(start + duration);
+                    }
+                }
+            }
+        }
+        // Render-only copies retain the clock when a content track is disabled.
+        end.max(self.extra.get("renderDuration").and_then(Value::as_f64).unwrap_or(0.0))
     }
     pub fn validate(&self) -> CoreResult<()> {
+        self.validate_video_transitions()?;
         self.validate_effects()?;
         self.validate_canvas()?;
         // Top-level screens describe the top-level media; once that media is a

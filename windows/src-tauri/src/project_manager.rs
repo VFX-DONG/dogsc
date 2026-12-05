@@ -416,17 +416,16 @@ fn directory_key(path: &str) -> String {
 }
 
 /// Format, duration and modification time from a workspace's main timeline.
-fn summarize(project: WorkspaceProject, recent: bool) -> ProjectSummary {
+fn summarize(project: WorkspaceProject, recent: bool, quick: bool) -> ProjectSummary {
     let directory = Path::new(&project.directory);
     let available = directory.is_dir();
     let main = directory.join("main.dogscproject");
     let manifest = [main.join("windows-project.json"), main.join("project.json")]
         .into_iter()
         .find(|p| p.is_file());
-    let value = manifest
-        .as_ref()
+    let value = manifest.as_ref().filter(|_| !quick)
         .and_then(|p| workspace::read_json(p).ok().flatten());
-    let format = value.as_ref().and_then(|v| v.pointer("/canvas/format"));
+    let format = value.as_ref().and_then(|v| v.pointer("/canvas/format")).or(project.format.as_ref());
     let number = |key: &str| {
         format
             .and_then(|f| f.get(key))
@@ -457,7 +456,7 @@ fn summarize(project: WorkspaceProject, recent: bool) -> ProjectSummary {
         .unwrap_or(0)
         .max(modified_millis(&directory.join(MANIFEST)))
         .max(project.last_opened_at);
-    let recordings = if available {
+    let recordings = if available && !quick {
         list_recordings(directory).map(|r| r.len()).unwrap_or(0)
     } else {
         0
@@ -478,11 +477,16 @@ fn summarize(project: WorkspaceProject, recent: bool) -> ProjectSummary {
 /// Recently opened projects plus every workspace in the default directory,
 /// without duplicates, most recently modified first.
 pub fn summaries(state: &WorkspaceState) -> Vec<ProjectSummary> {
+    summaries_with_detail(state, false)
+}
+
+/// Startup only needs identity and file metadata; defer parsing every timeline/take.
+pub fn summaries_with_detail(state: &WorkspaceState, quick: bool) -> Vec<ProjectSummary> {
     let mut seen = std::collections::HashSet::new();
     let mut rows = Vec::new();
     for project in &state.recent {
         if seen.insert(directory_key(&project.directory)) {
-            rows.push(summarize(project.clone(), true));
+            rows.push(summarize(project.clone(), true, quick));
         }
     }
     if let Ok(entries) = fs::read_dir(&state.default_directory) {
@@ -504,7 +508,7 @@ pub fn summaries(state: &WorkspaceState) -> Vec<ProjectSummary> {
             if seen.insert(directory_key(&project.directory))
                 && !state.recent.iter().any(|r| r.id == project.id)
             {
-                rows.push(summarize(project, false));
+                rows.push(summarize(project, false, quick));
             }
         }
     }
@@ -542,6 +546,25 @@ pub fn rename(state: &mut WorkspaceState, directory: &Path, name: &str) -> Resul
     Ok(project)
 }
 
+/// Promote in place, preserving the workspace's identity, name and media paths.
+pub fn make_permanent(state: &mut WorkspaceState, directory: &Path) -> Result<WorkspaceProject> {
+    let directory = workspace::existing_directory(directory)?;
+    let manifest = directory.join(MANIFEST);
+    let value = workspace::read_json(&manifest)?.ok_or("这不是 DogSC 项目文件夹。")?;
+    let mut project: WorkspaceProject =
+        serde_json::from_value(value).map_err(|e| format!("项目索引损坏，原始文件未修改：{e}"))?;
+    project.temporary = false;
+    project.directory = plain_path(&directory.to_string_lossy());
+    workspace::atomic_json(&manifest, &project)?;
+    let key = directory_key(&project.directory);
+    for entry in state.recent.iter_mut().chain(state.current.iter_mut()) {
+        if entry.id == project.id || directory_key(&entry.directory) == key {
+            entry.temporary = false;
+        }
+    }
+    Ok(project)
+}
+
 /// Remove a workspace from the recent list; its files are untouched.
 pub fn forget(state: &mut WorkspaceState, directory: &str) {
     let key = directory_key(directory);
@@ -558,6 +581,25 @@ pub fn forget(state: &mut WorkspaceState, directory: &str) {
 /// Whether a folder is a DogSC workspace (guards destructive commands).
 pub fn is_workspace(directory: &Path) -> bool {
     directory.join(MANIFEST).is_file()
+}
+
+/// Re-read the manifest at execution time: a reviewed temporary project may have
+/// since been promoted. Never recycle the active project or a folder containing it.
+pub fn validate_trash(directory: &Path, current: Option<&WorkspaceProject>, temporary_only: bool) -> Result<()> {
+    let directory = workspace::existing_directory(directory)?;
+    if !is_workspace(&directory) { return Err("只能把 DogSC 项目文件夹移到回收站。".into()); }
+    let value = workspace::read_json(&directory.join(MANIFEST))?.ok_or("只能把 DogSC 项目文件夹移到回收站。")?;
+    let project: WorkspaceProject = serde_json::from_value(value).map_err(|e| format!("项目索引损坏：{e}"))?;
+    if let Some(current) = current {
+        let active = workspace::existing_directory(Path::new(&current.directory))?;
+        if current.id == project.id || active.starts_with(&directory) {
+            return Err("已跳过当前项目，请先切换到其他项目。".into());
+        }
+    }
+    if temporary_only && !project.temporary {
+        return Err("项目已转为正式项目，已跳过。".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -733,6 +775,27 @@ mod tests {
             .all(|c| Path::new(&c.project_path).starts_with(root)));
         assert!(open(Path::new(&clips[0].project_path)).is_err());
         assert!(!Path::new(&clips[0].project_path).join(MANIFEST).exists());
+    }
+
+    #[test]
+    fn trash_validation_protects_current_and_promoted_projects() {
+        let temp = Temp::new();
+        let temporary = create(&temp.0, "Temporary", true).unwrap();
+        let formal = create(&temp.0, "Formal", false).unwrap();
+        let path = Path::new(&temporary.directory);
+        assert!(validate_trash(path, Some(&formal), true).is_ok());
+        assert!(validate_trash(path, Some(&temporary), true).is_err());
+        assert!(validate_trash(Path::new(&formal.directory), None, true).is_err());
+        assert!(validate_trash(Path::new(&formal.directory), None, false).is_ok());
+        assert!(validate_trash(&temp.0, None, true).is_err());
+        let child = create(path, "Nested current", true).unwrap();
+        assert!(validate_trash(path, Some(&child), true).is_err());
+        let mut registry = WorkspaceState { default_directory: temp.0.to_string_lossy().into_owned(), current: None, recent: vec![temporary.clone()] };
+        make_permanent(&mut registry, path).unwrap();
+        // The original candidate still says temporary; the disk manifest wins.
+        assert!(temporary.temporary);
+        assert!(validate_trash(path, None, true).is_err());
+        assert!(path.exists());
     }
 
     #[test]

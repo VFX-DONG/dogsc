@@ -376,3 +376,5 @@ mod tests {
         }
     }
 }
+
+pub(super) fn alt_pressed()->bool {unsafe {GetAsyncKeyState(0x12)<0}}

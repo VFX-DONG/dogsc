@@ -1,3 +1,4 @@
+import { MediaCropControls } from "./ui/MediaCropControls";
 import { NumberSlider } from "./ui/NumberSlider";
 import { ColorField } from "./ui/ColorField";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
@@ -18,6 +19,7 @@ import {
   isNative,
   locate,
   totalDuration,
+  videoDuration,
   uid,
   type Project,
   type ScreenMotion,
@@ -150,7 +152,7 @@ export default function EffectInspector({
   useEffect(() => {
     if (selection) setSelected(selection);
   }, [selection]);
-  const duration = totalDuration(project);
+  const duration = videoDuration(project);
   const target = project ? (sourceId !== undefined ? { projectId: project.id, sourceId } : inspectorSourceTarget(project, time ?? 0)) : null;
   const activeProject = useMemo(
     () =>
@@ -220,7 +222,7 @@ export default function EffectInspector({
     try {
       const path = await pickAsset(["png", "jpg", "jpeg", "webp"]);
       if (!path) return;
-      const s = makeSticker(path, now(), duration, project?.stickers?.length || 0);
+      const s = makeSticker(path, now(), now() + 5, project?.stickers?.length || 0);
       edit((p) => {
         p.stickers = [...(p.stickers || []), s];
       });
@@ -313,7 +315,7 @@ export default function EffectInspector({
             min={0.4}
             max={8}
             step={0.1}
-            value={intro.duration}
+            defaultValue={defaults.intro.duration} value={intro.duration}
             unit="s"
             onChange={(v) => effectEdit("intro", "duration", v)}
           />
@@ -330,7 +332,7 @@ export default function EffectInspector({
             min={0}
             max={1.2}
             step={0.02}
-            value={intro.stagger ?? 0.16}
+            defaultValue={.16} value={intro.stagger ?? 0.16}
             unit="s"
             onChange={(v) => effectEdit("intro", "stagger", v)}
           />
@@ -397,7 +399,7 @@ export default function EffectInspector({
               <h3>{t("位置与大小")}</h3>
               <Slider
                 label={t("水平位置")}
-                value={camera.x * 100}
+                defaultValue={96} value={camera.x * 100}
                 max={100}
                 step={1}
                 unit="%"
@@ -405,7 +407,7 @@ export default function EffectInspector({
               />
               <Slider
                 label={t("垂直位置")}
-                value={camera.y * 100}
+                defaultValue={47} value={camera.y * 100}
                 max={100}
                 step={1}
                 unit="%"
@@ -413,7 +415,7 @@ export default function EffectInspector({
               />
               <Slider
                 label={t("画面大小")}
-                value={camera.size * 100}
+                defaultValue={29} value={camera.size * 100}
                 min={5}
                 max={100}
                 step={1}
@@ -423,7 +425,7 @@ export default function EffectInspector({
               {camera.shape !== "circle" && (
                 <Slider
                   label={t("圆角")}
-                  value={camera.roundness}
+                  defaultValue={defaults.camera.roundness} value={camera.roundness}
                   onChange={(v) => effectEdit("camera", "roundness", v)}
                 />
               )}
@@ -440,19 +442,19 @@ export default function EffectInspector({
                 value={camera.mirrored}
                 onChange={(v) => effectEdit("camera", "mirrored", v)}
               />
-              <Slider label={t("缩放时大小")} min={0.3} max={1.5} step={0.05} unit="×" value={camera.scaleDuringZoom}
+              <Slider label={t("缩放时大小")} min={0.3} max={1.5} step={0.05} unit="×" defaultValue={defaults.camera.scaleDuringZoom} value={camera.scaleDuringZoom}
                 onChange={(v) => effectEdit("camera", "scaleDuringZoom", v)} />
               <h3>{t("边框与阴影")}</h3>
-              <Slider label={t("描边宽度")} min={0} max={18} step={0.5} value={camera.borderWidth ?? 0}
+              <Slider label={t("描边宽度")} min={0} max={18} step={0.5} defaultValue={defaults.camera.borderWidth} value={camera.borderWidth ?? 0}
                 onChange={(v) => effectEdit("camera", "borderWidth", v)} />
-              <Slider label={t("阴影")} value={camera.shadowStrength ?? 0}
+              <Slider label={t("阴影")} defaultValue={defaults.camera.shadowStrength} value={camera.shadowStrength ?? 0}
                 onChange={(v) => effectEdit("camera", "shadowStrength", v)} />
               <h3>{t("画面内容")}</h3>
-              <Slider label={t("内容水平位置")} value={camera.contentX ?? 0.5}
+              <Slider label={t("内容水平位置")} defaultValue={defaults.camera.contentX} value={camera.contentX ?? 0.5}
                 onChange={(v) => effectEdit("camera", "contentX", v)} />
-              <Slider label={t("内容垂直位置")} value={camera.contentY ?? 0.5}
+              <Slider label={t("内容垂直位置")} defaultValue={defaults.camera.contentY} value={camera.contentY ?? 0.5}
                 onChange={(v) => effectEdit("camera", "contentY", v)} />
-              <Slider label={t("内容缩放")} min={1} max={4} step={0.05} unit="×" value={camera.contentScale ?? 1}
+              <Slider label={t("内容缩放")} min={1} max={4} step={0.05} unit="×" defaultValue={defaults.camera.contentScale} value={camera.contentScale ?? 1}
                 onChange={(v) => effectEdit("camera", "contentScale", v)} />
               <h3>{t("时间同步")}</h3>
               <Slider
@@ -506,7 +508,7 @@ export default function EffectInspector({
                           ][i]
                         }
                         min={key === "size" ? 0.05 : 0}
-                        value={cameraMotion[key]}
+                        defaultValue={[.86,.82,.35,defaults.camera.roundness,1][i]} value={cameraMotion[key]}
                         onChange={(v) => cameraMotionEdit(cameraMotion.id, (m) => { m[key] = v; })}
                       />
                     ),
@@ -519,9 +521,9 @@ export default function EffectInspector({
                       ))}
                     </select>
                   </label>
-                  <Slider label={t("进入过渡")} min={0} max={3} step={0.05} unit="s" value={cameraMotion.transition}
+                  <Slider label={t("进入过渡")} min={0} max={3} step={0.05} unit="s" defaultValue={.7} value={cameraMotion.transition}
                     onChange={(v) => cameraMotionEdit(cameraMotion.id, (m) => { m.transition = v; delete m.preferredLeadInDuration; })} />
-                  <Slider label={t("回归过渡")} min={0} max={3} step={0.05} unit="s" value={cameraMotion.returnDuration}
+                  <Slider label={t("回归过渡")} min={0} max={3} step={0.05} unit="s" defaultValue={.7} value={cameraMotion.returnDuration}
                     onChange={(v) => cameraMotionEdit(cameraMotion.id, (m) => { m.returnDuration = v; delete m.preferredReturnDuration; })} />
                   <EasingControls easing={cameraMotion.easing} curve={cameraMotion.customCurve}
                     onChange={(easing, customCurve) => cameraMotionEdit(cameraMotion.id, (m) => { Object.assign(m, { easing, customCurve }); })} />
@@ -530,7 +532,7 @@ export default function EffectInspector({
                     max={duration}
                     step={0.1}
                     unit="s"
-                    value={cameraMotion.start}
+                    defaultValue={0} value={cameraMotion.start}
                     onChange={(v) =>
                       edit((p) => {
                         const m = p.cameraMotions?.find(
@@ -546,7 +548,7 @@ export default function EffectInspector({
                     max={Math.max(0.1, duration - cameraMotion.start)}
                     step={0.1}
                     unit="s"
-                    value={cameraMotion.duration}
+                    defaultValue={Math.min(3,Math.max(.1,duration-cameraMotion.start))} value={cameraMotion.duration}
                     onChange={(v) =>
                       edit((p) => {
                         const m = p.cameraMotions?.find(
@@ -617,6 +619,11 @@ export default function EffectInspector({
               <span>{t("始终隐藏")}</span>
             </button>
           </div>
+          {(cursor.style === "touch-dot" || cursor.style === "touch-glass") && <>
+            <label className="select-row">{t("光标颜色")}<ColorField label={t("光标颜色")} value={cursor.color || "#E5EDF2"} onLive={value => effectEdit("cursor", "color", value)} onCommit={value => effectEdit("cursor", "color", value)} /></label>
+            <Slider label={t("光标不透明度")} min={0} max={1} step={0.01} defaultValue={.55} value={cursor.opacity ?? 0.55} onChange={value => effectEdit("cursor", "opacity", value)} />
+            {cursor.style === "touch-glass" && <Slider label={t("磨砂强度")} min={0} max={24} step={0.01} defaultValue={8} value={cursor.frost ?? 8} onChange={value => effectEdit("cursor", "frost", value)} />}
+          </>}
           {/* macOS sizes the cursor as a multiple of its 44-pixel arrow at a
               1080-pixel short side; the arrow fills 26.5 of 32 sprite units. */}
           <Slider
@@ -679,7 +686,7 @@ export default function EffectInspector({
               max={8}
               step={0.1}
               unit="s"
-              value={cursor.idleDelay}
+              defaultValue={defaults.cursor.idleDelay} value={cursor.idleDelay}
               onChange={(v) => effectEdit("cursor", "idleDelay", v)}
             />
           )}
@@ -739,9 +746,9 @@ export default function EffectInspector({
                 onChange={(v) => updateMusic({ fadeIn: v })} />
               <Slider label={t("淡出")} defaultValue={0} min={0} max={Math.min(10, music.duration)} step={0.1} unit="s" value={music.fadeOut}
                 onChange={(v) => updateMusic({ fadeOut: v })} />
-              <Slider label={t("开始时间")} min={0} max={Math.max(0, duration - 0.1)} step={0.1} unit="s" value={music.start}
+              <Slider label={t("开始时间")} min={0} max={Math.max(totalDuration(project), music.start) + 30} step={0.1} unit="s" defaultValue={0} value={music.start}
                 onChange={(v) => updateMusic({ start: v })} />
-              <Slider label={t("持续时长")} min={0.1} max={Math.max(0.1, music.sourceDuration - music.sourceStart)} step={0.1} unit="s" value={music.duration}
+              <Slider label={t("持续时长")} min={0.1} max={Math.max(0.1, music.sourceDuration - music.sourceStart)} step={0.1} unit="s" defaultValue={Math.max(.1,music.sourceDuration-music.sourceStart)} value={music.duration}
                 onChange={(v) => updateMusic({ duration: v })} />
               <Slider label={t("素材入点")} defaultValue={0} min={0} max={Math.max(0, music.sourceDuration - 0.1)} step={0.1} unit="s" value={music.sourceStart}
                 onChange={(v) => updateMusic({ sourceStart: v, duration: Math.min(music.duration, music.sourceDuration - v) })} />
@@ -843,6 +850,7 @@ export default function EffectInspector({
           {motion && (
             <>
               <h3>{t("构图")}</h3>
+              {(["x","y"] as const).map((key,i)=><Slider key={key} label={[t("水平位置"),t("垂直位置")][i]} defaultValue={.5} value={motion[key]} onChange={v=>updateArray("screenMotions",motion.id,key,v)}/>)}
               <Slider
                 label={t("目标大小")} defaultValue={1}
                 min={0.3}
@@ -875,7 +883,7 @@ export default function EffectInspector({
                 label={t("透视")}
                 min={0.1}
                 max={1.5}
-                value={motion.perspective}
+                defaultValue={.65} value={motion.perspective}
                 onChange={(v) =>
                   updateArray("screenMotions", motion.id, "perspective", v)
                 }
@@ -884,7 +892,7 @@ export default function EffectInspector({
                 label={t("开始时间")}
                 max={duration}
                 step={0.1}
-                value={motion.start}
+                defaultValue={0} value={motion.start}
                 unit="s"
                 onChange={(v) =>
                   updateArray("screenMotions", motion.id, "start", v)
@@ -895,7 +903,7 @@ export default function EffectInspector({
                 min={0.2}
                 max={Math.max(0.2, duration - motion.start)}
                 step={0.1}
-                value={motion.duration}
+                defaultValue={Math.min(3,Math.max(.2,duration-motion.start))} value={motion.duration}
                 unit="s"
                 onChange={(v) =>
                   updateArray("screenMotions", motion.id, "duration", v)
@@ -906,7 +914,7 @@ export default function EffectInspector({
                 min={0}
                 max={2}
                 step={0.1}
-                value={motion.transition}
+                defaultValue={.7} value={motion.transition}
                 unit="s"
                 onChange={(v) =>
                   updateArray("screenMotions", motion.id, "transition", v)
@@ -917,7 +925,7 @@ export default function EffectInspector({
                 min={0}
                 max={2}
                 step={0.1}
-                value={motion.returnDuration}
+                defaultValue={.7} value={motion.returnDuration}
                 unit="s"
                 onChange={(v) =>
                   updateArray("screenMotions", motion.id, "returnDuration", v)
@@ -985,6 +993,7 @@ export default function EffectInspector({
                 <Slider
                   key={key}
                   label={[t("水平位置"), t("垂直位置"), t("宽度"), t("不透明度")][i]}
+                  defaultValue={[.5,.5,.38,1][i]}
                   min={key === "width" ? 0.02 : 0}
                   value={sticker[key]}
                   onChange={(v) => updateArray("stickers", sticker.id, key, v)}
@@ -1001,6 +1010,8 @@ export default function EffectInspector({
                   updateArray("stickers", sticker.id, "rotation", v)
                 }
               />
+              <MediaCropControls value={sticker.crop} onChange={crop=>edit(p=>{const s=p.stickers?.find(v=>v.id===sticker.id);if(s)s.crop=crop;})}/>
+              <button className="button full" onClick={()=>edit(p=>{const s=p.stickers?.find(v=>v.id===sticker.id);if(s){Object.assign(s,{x:.5,y:.5,width:.38,rotation:0,opacity:1});delete s.crop;}})}>{t("复位素材变换")}</button>
               <h3>{t("动画")}</h3>
               <label className="select-row">
                 {t("进入")}
@@ -1036,14 +1047,14 @@ export default function EffectInspector({
                   <option value="gentle">{t("轻柔")}</option>
                 </select>
               </label>
-              <Slider label={t("进入时长")} min={0} max={3} step={0.05} unit="s" value={sticker.enterDuration}
+              <Slider label={t("进入时长")} min={0} max={3} step={0.05} unit="s" defaultValue={.7} value={sticker.enterDuration}
                 onChange={(v) => updateArray("stickers", sticker.id, "enterDuration", v)} />
-              <Slider label={t("退出时长")} min={0} max={3} step={0.05} unit="s" value={sticker.exitDuration}
+              <Slider label={t("退出时长")} min={0} max={3} step={0.05} unit="s" defaultValue={.22} value={sticker.exitDuration}
                 onChange={(v) => updateArray("stickers", sticker.id, "exitDuration", v)} />
               <h3>{t("卡片")}</h3>
-              <Slider label={t("圆角")} min={0} max={160} step={1} value={sticker.cornerRadius}
+              <Slider label={t("圆角")} min={0} max={160} step={1} defaultValue={18} value={sticker.cornerRadius}
                 onChange={(v) => updateArray("stickers", sticker.id, "cornerRadius", v)} />
-              <Slider label={t("描边宽度")} min={0} max={40} step={1} value={sticker.borderWidth}
+              <Slider label={t("描边宽度")} min={0} max={40} step={1} defaultValue={0} value={sticker.borderWidth}
                 onChange={(v) => updateArray("stickers", sticker.id, "borderWidth", v)} />
               {sticker.borderWidth > 0 && (
                 <label className="select-row">
@@ -1053,20 +1064,22 @@ export default function EffectInspector({
                     onCommit={(value) => (editLive ? (fn: (p: Project) => void) => editLive(fn, true) : edit)((p) => { const s = p.stickers?.find((x) => x.id === sticker.id); if (s) s.borderColor = value; })} />
                 </label>
               )}
-              <Slider label={t("阴影")} value={sticker.shadowOpacity}
+              <Slider label={t("阴影")} defaultValue={.28} value={sticker.shadowOpacity}
                 onChange={(v) => updateArray("stickers", sticker.id, "shadowOpacity", v)} />
               {sticker.shadowOpacity > 0 && (
                 <>
-                  <Slider label={t("阴影柔和")} min={0} max={120} step={1} value={sticker.shadowRadius}
+                  <Slider label={t("阴影柔和")} min={0} max={120} step={1} defaultValue={24} value={sticker.shadowRadius}
                     onChange={(v) => updateArray("stickers", sticker.id, "shadowRadius", v)} />
-                  <Slider label={t("阴影水平偏移")} min={-80} max={80} step={1} value={sticker.shadowOffsetX}
+                  <Slider label={t("阴影水平偏移")} min={-80} max={80} step={1} defaultValue={0} value={sticker.shadowOffsetX}
                     onChange={(v) => updateArray("stickers", sticker.id, "shadowOffsetX", v)} />
-                  <Slider label={t("阴影垂直偏移")} min={-80} max={80} step={1} value={sticker.shadowOffsetY}
+                  <Slider label={t("阴影垂直偏移")} min={-80} max={80} step={1} defaultValue={10} value={sticker.shadowOffsetY}
                     onChange={(v) => updateArray("stickers", sticker.id, "shadowOffsetY", v)} />
                 </>
               )}
               <h3>{t("背景处理")}</h3>
-              <Slider label={t("背景模糊")} min={0} max={80} step={1} value={sticker.backdropBlur}
+              <Slider label={t("背景压暗")} min={0} max={100} step={0.01} unit="%" defaultValue={0} value={(sticker.backdropDimming ?? 0) * 100}
+                onChange={v => updateArray("stickers", sticker.id, "backdropDimming", v / 100)} />
+              <Slider label={t("背景模糊")} min={0} max={80} step={1} defaultValue={20} value={sticker.backdropBlur}
                 onChange={(v) => updateArray("stickers", sticker.id, "backdropBlur", v)} />
               <Toggle label={t("同时模糊摄像头")} value={!!sticker.backdropBlurIncludesCamera}
                 onChange={(v) => updateArray("stickers", sticker.id, "backdropBlurIncludesCamera", v)} />
@@ -1076,10 +1089,10 @@ export default function EffectInspector({
                 onChange={(v) => updateArray("stickers", sticker.id, "hidesCamera", v)} />
               <Slider
                 label={t("开始时间")}
-                max={duration}
+                max={Math.max(totalDuration(project), sticker.start) + 30}
                 step={0.1}
                 unit="s"
-                value={sticker.start}
+                defaultValue={0} value={sticker.start}
                 onChange={(v) =>
                   updateArray("stickers", sticker.id, "start", v)
                 }
@@ -1087,10 +1100,10 @@ export default function EffectInspector({
               <Slider
                 label={t("持续时长")}
                 min={0.2}
-                max={Math.max(0.2, duration - sticker.start)}
+                max={Math.max(sticker.duration, totalDuration(project) - sticker.start) + 30}
                 step={0.1}
                 unit="s"
-                value={sticker.duration}
+                defaultValue={Math.max(.2,totalDuration(project)-sticker.start)} value={sticker.duration}
                 onChange={(v) =>
                   updateArray("stickers", sticker.id, "duration", v)
                 }
@@ -1166,6 +1179,7 @@ export default function EffectInspector({
                               ? 1 - redaction.height
                               : 1
                     }
+                    defaultValue={[.35,.39,.3,.22,.55][i]}
                     value={redaction[key]}
                     onChange={(v) =>
                       updateArray("redactions", redaction.id, key, v)
@@ -1173,10 +1187,11 @@ export default function EffectInspector({
                   />
                 ),
               )}
-              <Slider label={t("圆角")} min={0} max={0.5} value={redaction.cornerRadius ?? 0}
+              <Slider label={t("圆角")} min={0} max={0.5} defaultValue={.08} value={redaction.cornerRadius ?? 0}
                 onChange={(v) => updateArray("redactions", redaction.id, "cornerRadius", v)} />
+              <button className="button full" onClick={()=>edit(p=>{const r=p.redactions?.find(v=>v.id===redaction.id);if(r)Object.assign(r,{x:.35,y:.39,width:.3,height:.22,intensity:.55,cornerRadius:.08,spotlightDimming:.22});})}>{t("复位柔化区域")}</button>
               {redaction.style === "spotlight" && (
-                <Slider label={t("周围暗化")} value={redaction.spotlightDimming ?? 0.22}
+                <Slider label={t("周围暗化")} defaultValue={.22} value={redaction.spotlightDimming ?? 0.22}
                   onChange={(v) => updateArray("redactions", redaction.id, "spotlightDimming", v)} />
               )}
               <h3>{t("过渡")}</h3>
@@ -1197,9 +1212,9 @@ export default function EffectInspector({
               </div>
               {(redaction.transitionStyle || "none") !== "none" && (
                 <>
-                  <Slider label={t("进入时长")} min={0} max={2} step={0.05} unit="s" value={redaction.transitionIn}
+                  <Slider label={t("进入时长")} min={0} max={2} step={0.05} unit="s" defaultValue={.3} value={redaction.transitionIn}
                     onChange={(v) => updateArray("redactions", redaction.id, "transitionIn", v)} />
-                  <Slider label={t("退出时长")} min={0} max={2} step={0.05} unit="s" value={redaction.transitionOut}
+                  <Slider label={t("退出时长")} min={0} max={2} step={0.05} unit="s" defaultValue={.3} value={redaction.transitionOut}
                     onChange={(v) => updateArray("redactions", redaction.id, "transitionOut", v)} />
                 </>
               )}
@@ -1207,7 +1222,7 @@ export default function EffectInspector({
                 label={t("开始时间")}
                 max={duration}
                 step={0.1}
-                value={redaction.start}
+                defaultValue={0} value={redaction.start}
                 unit="s"
                 onChange={(v) =>
                   updateArray("redactions", redaction.id, "start", v)
@@ -1218,7 +1233,7 @@ export default function EffectInspector({
                 min={0.2}
                 max={Math.max(0.2, duration - redaction.start)}
                 step={0.1}
-                value={redaction.duration}
+                defaultValue={Math.max(.2,duration-redaction.start)} value={redaction.duration}
                 unit="s"
                 onChange={(v) =>
                   updateArray("redactions", redaction.id, "duration", v)
@@ -1311,7 +1326,7 @@ export function EasingControls({
           <Slider
             key={key}
             label={names[i]}
-            value={handles[key]}
+            defaultValue={CURVES.cubic[key]} value={handles[key]}
             onChange={(v) => onChange("custom", { ...handles, [key]: v })}
           />
         ))}
@@ -1321,7 +1336,11 @@ export function EasingControls({
 export function FocusControls({
   value,
   onChange,
+  title = "聚焦柔化",
+  toggleLabel = "弱化焦点之外的画面",
 }: {
+  title?: string;
+  toggleLabel?: string;
   value: FocusEffect | undefined;
   onChange: (f: FocusEffect | undefined) => void;
 }) {
@@ -1338,9 +1357,9 @@ export function FocusControls({
   };
   return (
     <>
-      <h3>{t("聚焦柔化")}</h3>
+      <h3>{t(title)}</h3>
       <Toggle
-        label={t("弱化焦点之外的画面")}
+        label={t(toggleLabel)}
         value={!!value}
         onChange={(v) => onChange(v ? fallback : undefined)}
       />
@@ -1375,12 +1394,12 @@ export function FocusControls({
             <>
               <Slider
                 label={t("焦点 X")}
-                value={value.x}
+                defaultValue={fallback.x} value={value.x}
                 onChange={(v) => onChange({ ...value, x: v })}
               />
               <Slider
                 label={t("焦点 Y")}
-                value={value.y}
+                defaultValue={fallback.y} value={value.y}
                 onChange={(v) => onChange({ ...value, y: v })}
               />
             </>
@@ -1388,22 +1407,22 @@ export function FocusControls({
           <Slider
             label={t("清晰范围")}
             min={0.05}
-            value={value.size}
+            defaultValue={fallback.size} value={value.size}
             onChange={(v) => onChange({ ...value, size: v })}
           />
           <Slider
             label={t("模糊强度")}
-            value={value.blur}
+            defaultValue={fallback.blur} value={value.blur}
             onChange={(v) => onChange({ ...value, blur: v })}
           />
           <Slider
             label={t("边缘柔和")}
-            value={value.softness}
+            defaultValue={fallback.softness} value={value.softness}
             onChange={(v) => onChange({ ...value, softness: v })}
           />
           <Slider
             label={t("暗化")}
-            value={value.dimming}
+            defaultValue={fallback.dimming} value={value.dimming}
             onChange={(v) => onChange({ ...value, dimming: v })}
           />
           {value.shape === "linear" && (

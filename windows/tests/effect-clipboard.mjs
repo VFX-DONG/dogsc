@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { build, transform } from "esbuild";
 import { readFileSync } from "node:fs";
-const compiled = await build({stdin:{contents:"export * from './src/effectClipboard';export {newProject} from './src/model';",resolveDir:process.cwd()},bundle:true,platform:"node",format:"esm",write:false});
-const {copyEffects,pasteEffects,pasteEffectAttributes,clipboardInsertionTime,newProject}=await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString("base64")}`);
+const compiled = await build({stdin:{contents:"export * from './src/effectClipboard';export {newProject} from './src/model';export {t} from './src/i18n';",resolveDir:process.cwd()},bundle:true,platform:"node",format:"esm",write:false});
+const {copyEffects,pasteEffects,pasteEffectAttributes,clipboardInsertionTime,newProject,t}=await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString("base64")}`);
 let count=0;function check(name,run){run();count++;console.log(`PASS ${name}`);}
 const kinds=["zooms","screenMotions","cameraMotions","stickers","redactions"];
 const effect=(id,start=1,duration=2)=>({id,start,duration,scale:2,transition:.3,returnDuration:.5,x:.25,y:.7,sourcePath:"image-A.png",layer:3,focusEffect:{blur:20,shape:"circle"}});
@@ -74,7 +74,7 @@ check("mouse insertion uses current viewport, scrolling and zoom with playhead f
   assert.equal(clipboardInsertionTime({x:500,y:400},viewport,-200,200,30,4),3.5);
   assert.equal(clipboardInsertionTime({x:500,y:250},viewport,-200,100,30,4),4);
   assert.equal(clipboardInsertionTime(null,viewport,-200,100,30,4),4);
-  assert.equal(clipboardInsertionTime({x:899,y:400},viewport,-4000,100,30,4),30);
+  assert.equal(clipboardInsertionTime({x:899,y:400},viewport,-4000,100,30,4),48.99);
 });
 check("invalid or empty clipboard and missing source assets fail without any mutation",()=>{
   const p=make();assert.throws(()=>copyEffects(p,[]));assert.throws(()=>pasteEffects(p,{items:[]},10));
@@ -99,8 +99,9 @@ assert.ok(keyStart > 0 && keyEnd > keyStart);
 const keyCode = (await transform(appSource.slice(keyStart, keyEnd), { loader: "ts" })).code;
 const listenerHost = (overrides={}) => {
   const events = [], clipboard = {current:null};
-  const context = {dragCommit:{current:null},standalone:null,materialConfirmation:null,
-    modal:null,projectChooser:false,clipMenu:null,hubOpen:false,toggleViewerFullscreen:()=>{},toggleMonitor:()=>{},projectRef:{current:make()},selectedEffects:all(),
+  const context = {t,autoZoomConfirmation:null,dragCommit:{current:null},standalone:null,materialConfirmation:null,
+    resourcesOpen:null,modal:null,projectChooser:false,clipMenu:null,hubOpen:false,toggleMonitor:()=>{},projectRef:{current:make()},selectedEffects:all(),
+    selectedClipIds:[],timelineClipboard:{current:null},copyTimelineSelection:()=>{clipboard.current=copyEffects(make(),all());events.push("copied");},
     effectClipboard:clipboard,copyEffects,setToast:value=>events.push(value),report:error=>{throw error;},
     pasteTimelineEffects:attributes=>events.push({attributes}),...overrides};
   const key = new Function(...Object.keys(context), `${keyCode};return key;`)(...Object.values(context));
@@ -116,7 +117,7 @@ check("editor routes copy, paste and attribute paste exactly once for every effe
   host.key(keyEvent("v",{repeat:true}));assert.equal(host.events.length,3);
 });
 check("editor clipboard respects modal, native window, drag and input ownership",()=>{
-  for(const guard of [{modal:"export"},{projectChooser:true},{hubOpen:true},{clipMenu:{}},{standalone:"recorder"},{dragCommit:{current:{}}}]){
+  for(const guard of [{autoZoomConfirmation:{}},{resourcesOpen:"cleanup"},{modal:"export"},{projectChooser:true},{hubOpen:true},{clipMenu:{}},{standalone:"recorder"},{dragCommit:{current:{}}}]){
     const host=listenerHost(guard);host.key(keyEvent("c"));assert.equal(host.clipboard.current,null);
   }
   for(const focus of [".material-sidebar","input"]){

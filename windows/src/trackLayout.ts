@@ -1,12 +1,12 @@
 // Timeline track order (a UI preference) and disabled tracks (a project setting:
 // a disabled track's items stay in the project but are left out of preview and export).
-import type { Project } from "./model";
+import { totalDuration, type Project } from "./model";
 import type { EffectKind } from "./TimelineEffectTracks";
 
 export const DEFAULT_TRACK_ORDER: readonly EffectKind[] = [
-  "zooms", "screenMotions", "stickers", "redactions", "subtitles", "music", "cameraMotions",
+  "zooms", "subtitles", "screenMotions", "stickers", "redactions", "music", "cameraMotions",
 ];
-const ORDER_KEY = "dogsc-track-order-v2";
+const ORDER_KEY = "dogsc-track-order-v3";
 
 /** Keep known kinds once each, in the stored order, appending any new kinds. */
 export function normalizeTrackOrder(value: unknown): EffectKind[] {
@@ -37,7 +37,7 @@ export function disabledTracks(project: Pick<Project, "disabledTracks"> | null):
 export function withoutDisabledTracks<T extends Project | null>(project: T): T {
   const disabled = disabledTracks(project);
   if (!project || !disabled.length) return project;
-  const next = { ...project } as Project;
+  const next = { ...project, renderDuration: totalDuration(project) } as Project;
   for (const kind of disabled) (next as Record<string, unknown>)[kind] = [];
   return next as T;
 }

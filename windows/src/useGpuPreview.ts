@@ -5,7 +5,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
-import type { Project } from "./model";
+import { totalDuration, type Project } from "./model";
+import { requireFiniteProjectNumbers } from "./projectNumbers";
+import { createPreviewProjectTransport } from "./previewProjectTransport";
+import type { CachedSourceRanges } from "./previewCache";
+
+// Serialize native start/stop even across StrictMode cleanup and quick remounts.
+let lifecycle: Promise<unknown> = Promise.resolve();
 
 export interface GpuPreviewOptions {
   /** Draw on the GPU at all (main editor window only). */
@@ -14,6 +20,10 @@ export interface GpuPreviewOptions {
   canvas: HTMLElement | null;
   project: Project | null;
   time: number;
+  playing?: boolean;
+  cacheRanges?: boolean;
+  /** Read the native clock without rendering the entire editor per frame. */
+  currentTime?: () => number;
   /** Preview volume, 0 when muted. */
   gain: number;
   /** Fraction of the full preview size drawn: 1 (the export's), 0.5 or 0.25. */
@@ -22,6 +32,10 @@ export interface GpuPreviewOptions {
 
 /** The renderer's timings over its last second of drawing. */
 export interface GpuPreviewStats {
+  /** Latest presented output time and whether decoding reached that frame. */
+  time?: number;
+  exact?: boolean;
+  playing?: boolean;
   frames: number;
   seconds: number;
   /** Time to draw and present one frame, on average and at most. */
@@ -30,6 +44,7 @@ export interface GpuPreviewStats {
 }
 
 export interface GpuPreviewState {
+  cachedSources: CachedSourceRanges[];
   /** Frames are on screen: the page may hide its own picture. */
   active: boolean;
   error: string | null;
@@ -118,17 +133,44 @@ function underlay(canvas: HTMLElement): () => void {
   };
 }
 
-export function useGpuPreview({ enabled, canvas, project, time, gain, quality }: GpuPreviewOptions): GpuPreviewState {
+export function useGpuPreview({ enabled, canvas, project, time, playing = false, cacheRanges = true, currentTime, gain, quality }: GpuPreviewOptions): GpuPreviewState {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Render-ready events from the old scene must not dismiss a rejected edit.
+  const [projectError, setProjectError] = useState<string | null>(null);
+  const projectQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const acceptedProject = useRef<Project | null | undefined>(undefined);
+  const transport = useRef(createPreviewProjectTransport());
+  const validatedProject = useRef<Project | null>(null);
+  const playback = useRef({ playing, currentTime });
+  playback.current = { playing, currentTime };
+  const collectCache = useRef(cacheRanges);
+  collectCache.current = cacheRanges;
+  const latestTime = useRef(time);
+  latestTime.current = time;
   const [started, setStarted] = useState(false);
   const [stats, setStats] = useState<GpuPreviewStats | null>(null);
+  const [cachedSources, setCachedSources] = useState<CachedSourceRanges[]>([]);
 
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
+    setError(null);
+    setProjectError(null);
     const unlisten = [
-      listen("gpu-preview-ready", () => alive && setReady(true)),
+      listen("gpu-preview-ready", () => {
+        if (!alive) return;
+        setReady(true);
+        setError(null);
+      }),
+      listen("gpu-preview-idle", () => {
+        if (!alive) return;
+        setReady(false);
+        setError(null);
+        setStats(null);
+        setCachedSources([]);
+      }),
+      listen<CachedSourceRanges[]>("gpu-preview-cache", event => { if (alive && collectCache.current) setCachedSources(event.payload); }),
       listen<GpuPreviewStats>("gpu-preview-stats", event => {
         if (!alive) return;
         setStats(event.payload);
@@ -138,40 +180,83 @@ export function useGpuPreview({ enabled, canvas, project, time, gain, quality }:
       listen<string>("gpu-preview-error", event => {
         if (!alive) return;
         console.error("GPU preview:", event.payload);
+        setReady(false);
         setError(event.payload);
+        setCachedSources([]);
       }),
     ];
-    invoke("gpu_preview_start").then(() => alive && setStarted(true)).catch(e => alive && setError(String(e)));
+    lifecycle = lifecycle.catch(() => {}).then(async () => {
+      await Promise.all(unlisten);
+      if (!alive) return;
+      await invoke("gpu_preview_start");
+      if (alive) setStarted(true);
+    }).catch(e => { if (alive) setError(String(e)); });
     return () => {
       alive = false;
-      unlisten.forEach(u => u.then(f => f()));
+      unlisten.forEach(u => { void u.then(f => f()).catch(() => {}); });
       setStarted(false);
+      acceptedProject.current = undefined;
+      transport.current.reset();
+      validatedProject.current = null;
       setReady(false);
       setStats(null);
-      invoke("gpu_preview_stop").catch(() => {});
+      setCachedSources([]);
+      setError(null);
+      lifecycle = lifecycle.catch(() => {}).then(() => invoke("gpu_preview_stop")).catch(() => {});
     };
   }, [enabled]);
 
   // Everything below is sent once the renderer runs (and sent again when it
   // starts anew); before that there is nobody to receive it.
   // The project, at most once per frame however fast it is edited.
-  const pending = useRef<Project | null>(null);
   useEffect(() => {
-    if (!started || !project) return;
-    const first = pending.current === null;
-    pending.current = project;
-    if (!first) return;
+    if (!started) return;
+    let current = true;
     const frame = requestAnimationFrame(() => {
-      const p = pending.current;
-      pending.current = null;
-      if (p) invoke("gpu_preview_project", { project: p }).catch(e => console.error("GPU preview:", e));
+      // Serialize updates and discard superseded edits before sending. A late
+      // failure/reset must never replace a newer accepted scene.
+      projectQueue.current = projectQueue.current.catch(() => {}).then(async () => {
+        if (!current) return;
+        try {
+          requireFiniteProjectNumbers(project, validatedProject.current);
+          validatedProject.current = project;
+          const frameTime = playback.current.currentTime?.() ?? latestTime.current;
+          const update = transport.current.prepare(project ? { ...project, previewCheckerboard: true } : project);
+          await invoke("gpu_preview_project", { ...update.args, time: frameTime });
+          update.commit();
+          if (current) {
+            acceptedProject.current = project;
+            setProjectError(null);
+            if (project && !playback.current.playing && latestTime.current !== frameTime)
+              await invoke("gpu_preview_time", { time: latestTime.current });
+          }
+        } catch (e) {
+          transport.current.reset();
+          if (!current) return;
+          console.error("GPU preview project:", e);
+          setProjectError(e instanceof Error ? e.message : String(e));
+          setReady(false);
+          acceptedProject.current = undefined;
+          // Both the viewer and floating monitor must stop showing the old
+          // animation after an edit is rejected. Editor data stays untouched.
+          await invoke("gpu_preview_project", { project: null }).catch(() => {});
+        }
+      });
     });
-    return () => { cancelAnimationFrame(frame); pending.current = null; };
+    return () => { current = false; cancelAnimationFrame(frame); };
   }, [started, project]);
 
   useEffect(() => {
-    if (started && project) invoke("gpu_preview_time", { time }).catch(() => {});
-  }, [started, project, time]);
+    if (!started || playing || !project) return;
+    let current = true;
+    // Keep seeks behind scene updates. Otherwise an older scene's frameTime
+    // can land after the newest seek and leave the paused viewer on an old frame.
+    projectQueue.current = projectQueue.current.catch(() => {}).then(async () => {
+      if (current && !playback.current.playing && acceptedProject.current === project)
+        await invoke("gpu_preview_time", { time: playback.current.currentTime?.() ?? latestTime.current });
+    }).catch(e => { if (current) setError(String(e)); });
+    return () => { current = false; };
+  }, [started, project, time, playing]);
 
   useEffect(() => {
     if (started) invoke("gpu_preview_quality", { scale: quality }).catch(() => {});
@@ -183,13 +268,15 @@ export function useGpuPreview({ enabled, canvas, project, time, gain, quality }:
   }, [started, gain]);
 
   // Follow the canvas every frame: layout moves it without resizing it too.
-  const showing = enabled && ready && !error && !!canvas;
+  const showing = enabled && totalDuration(project) > 0 && ready && !error && !projectError && !!canvas;
   useEffect(() => {
     if (!started) return;
     let frame = 0, last = "";
     const follow = () => {
       const rect = canvas?.getBoundingClientRect();
-      const visible = !!rect && rect.width > 1 && rect.height > 1 && !error;
+      // Keep rendering behind the opaque error notice so a corrected project
+      // can produce the successful frame that dismisses it.
+      const visible = !!rect && rect.width > 1 && rect.height > 1;
       const ratio = window.devicePixelRatio || 1;
       const key = visible ? [rect.left, rect.top, rect.width, rect.height, ratio].join(",") : "hidden";
       if (key !== last) {
@@ -203,7 +290,7 @@ export function useGpuPreview({ enabled, canvas, project, time, gain, quality }:
     };
     frame = requestAnimationFrame(follow);
     return () => cancelAnimationFrame(frame);
-  }, [started, canvas, error]);
+  }, [started, canvas]);
 
   // The hole only once frames are there, so the canvas never shows empty.
   useEffect(() => {
@@ -211,5 +298,5 @@ export function useGpuPreview({ enabled, canvas, project, time, gain, quality }:
     return underlay(canvas);
   }, [showing, canvas]);
 
-  return { active: showing, error, stats };
+  return { active: showing, error: projectError ?? error, stats, cachedSources: showing && cacheRanges ? cachedSources : [] };
 }

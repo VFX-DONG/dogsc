@@ -39,6 +39,7 @@ fn main() -> Result<(), String> {
         camera: None,
         region: None,
         screens,
+        window_corner_radius: None,
     })?;
     // Settled first: the measured stretch excludes starting up.
     thread::sleep(Duration::from_secs(2));

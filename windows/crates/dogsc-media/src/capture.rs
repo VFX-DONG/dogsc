@@ -303,6 +303,9 @@ pub struct RecordingOptions {
     /// Additional displays recorded together with `source_id` (screen group).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub screens: Vec<String>,
+    /// None detects standard window corners; zero keeps square corners.
+    #[serde(default)]
+    pub window_corner_radius: Option<f64>,
 }
 fn default_fps() -> u32 {
     30
@@ -698,7 +701,7 @@ impl MediaEngine {
             fs::write(
                 path,
                 serde_json::to_vec_pretty(
-                    &serde_json::json!({"version":1,"cameraActiveRanges":s.camera_ranges}),
+                    &serde_json::json!({"version":1,"cameraActiveRanges":s.camera_ranges,"captureCornerRadius":s.options.window_corner_radius}),
                 )
                 .map_err(|e| e.to_string())?,
             )

@@ -61,7 +61,7 @@ fn main() -> Result<(), String> {
             border_color: [1.0, 1.0, 1.0, 0.6],
             shadow: Some(Shadow { offset: [0.0, 10.7], opacity: 0.35, sigma: 16.0 }),
             layers: vec![(&source, [0.0, 0.0, sw, sh])],
-            cursor: None,
+            cursor: None, cursor_frost: [0.0;4], cursor_tint: [1.0;4],
             chrome: false,
             insets: [0.0; 4],
             outer_radius: 0.0,

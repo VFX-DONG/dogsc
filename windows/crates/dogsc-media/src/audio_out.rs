@@ -68,7 +68,12 @@ impl Player {
 
     /// Let a prepared player's sound out.
     pub fn begin(&self) {
-        *self.shared.late.lock().unwrap() = Some(Instant::now());
+        self.begin_at(Instant::now());
+    }
+
+    /// Join a running preview at its original wall-clock anchor.
+    pub fn begin_at(&self, began: Instant) {
+        *self.shared.late.lock().unwrap() = Some(began);
         self.shared.go.store(true, Ordering::Relaxed);
     }
 

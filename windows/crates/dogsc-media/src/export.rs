@@ -66,7 +66,7 @@ pub fn export(
     progress: impl Fn(ExportProgress),
 ) -> Result<String> {
     project.validate()?;
-    if project.segments.is_empty() {
+    if project.output_duration() <= 0.0 {
         return Err("The timeline is empty".into());
     }
     if options.width < 2
@@ -82,6 +82,10 @@ pub fn export(
     check_target(project, Path::new(&options.output_path))?;
     if options.audio_only {
         return mix_audio(engine, project, options, cancel, &progress);
+    }
+    #[cfg(windows)]
+    if Path::new(&options.output_path).extension().is_some_and(|e| e.eq_ignore_ascii_case("mov") || e.eq_ignore_ascii_case("gif")) {
+        return crate::rgba_export::export(engine, project, options, cancel, &progress);
     }
     #[cfg(windows)]
     return crate::gpu_export::export(engine, project, options, cancel, &progress);
@@ -138,6 +142,12 @@ pub(crate) fn mix_audio(
     let log = File::create(&log_path).map_err(|e| e.to_string())?;
     let mut cmd = command(&engine.ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "warning", "-y"]);
+    let graph = if project.has_nested_timeline() {
+        let plan = crate::nested_audio::plan(engine, project)?;
+        if !plan.audible { return Err("Sources have no audio track".into()); }
+        for file in &plan.files { cmd.arg("-i").arg(file); }
+        plan.graph
+    } else {
     let mut inputs = crate::effects::Inputs::default();
     let mut registry = Vec::<(std::path::PathBuf, crate::MediaInfo)>::new();
     for segment in &project.segments {
@@ -168,8 +178,10 @@ pub(crate) fn mix_audio(
     if !inputs.clips.iter().any(|v| v.has_audio || v.microphone.is_some()) && inputs.music.is_empty() {
         return Err("Sources have no audio track".into());
     }
+    audio_graph(project, &inputs)
+    };
     let graph_path = temp.join("filters.txt");
-    fs::write(&graph_path, audio_graph(project, &inputs)).map_err(|e| e.to_string())?;
+    fs::write(&graph_path, graph).map_err(|e| e.to_string())?;
     cmd.arg("-/filter_complex").arg(graph_path);
     cmd.args(["-map", "[aout]", "-vn", "-c:a", "aac", "-b:a", "192k"]);
     cmd.args(["-t", &project.output_duration().to_string(), "-movflags", "+faststart"]);
@@ -239,12 +251,25 @@ pub(crate) fn audio_graph(p: &Project, extra: &crate::effects::Inputs) -> String
     let has_audio = extra.clips.iter().any(|v| v.has_audio);
     let has_microphone = extra.clips.iter().any(|v| v.microphone.is_some());
     // With music, the voice mix becomes [abase] and is mixed with the music into [aout].
-    let voice = if extra.music.is_empty() { "[aout]" } else { "[abase]" };
+    let voice = "[voice]";
+    // Insert silence after tempo conversion, on the final 48 kHz clock.
+    // Round absolute boundaries so fractional samples cannot accumulate.
+    let mut end = 0.0;
+    let samples = |time: f64| (time * 48000.0).round() as u64;
+    let timing: Vec<_> = p.segments.iter().map(|s| {
+        let start = s.timeline_start(end);
+        let gap = samples(start) - samples(end);
+        end = start + s.output_duration();
+        let length = samples(end) - samples(start);
+        let delay = if gap > 0 { format!(",adelay={gap}S:all=1") } else { String::new() };
+        format!("atrim=end_sample={length}{delay}")
+    }).collect();
+    let total = (p.output_duration() - extra.music_from).max(p.video_duration());
     for (i, s) in p.segments.iter().enumerate() {
         let input = &extra.clips[i];
         let screen = input.screen;
         if has_audio {
-            graph.push(if input.has_audio{format!("[{screen}:a]atrim=start={}:duration={},asetpts=PTS-STARTPTS,{},aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration={}[a{i}]",s.source_start,s.source_duration,atempo(s.playback_rate),s.output_duration())}else{format!("anullsrc=r=48000:cl=stereo,atrim=duration={}[a{i}]",s.output_duration())});
+            graph.push(if input.has_audio{format!("[{screen}:a]atrim=start={}:duration={},asetpts=PTS-STARTPTS,{},aresample=48000,aformat=channel_layouts=stereo,apad,{}[a{i}]",s.source_start,s.source_duration,atempo(s.playback_rate),timing[i])}else{format!("anullsrc=r=48000:cl=stereo,{}[a{i}]",timing[i])});
             audio_inputs.push_str(&format!("[a{i}]"));
         }
     }
@@ -270,7 +295,7 @@ pub(crate) fn audio_graph(p: &Project, extra: &crate::effects::Inputs) -> String
             let available = (s.source_start + s.source_duration - input.microphone_offset)
                 .min(input.microphone_duration)
                 - start;
-            graph.push(if let Some(mic)=input.microphone.filter(|_|available>0.0){format!("[{mic}:a]atrim=start={start}:duration={available},asetpts=PTS-STARTPTS,{},adelay={}:all=1,aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration={}[mic{i}]",atempo(s.playback_rate),delay*1000.0,s.output_duration())}else{format!("anullsrc=r=48000:cl=stereo,atrim=duration={}[mic{i}]",s.output_duration())});
+            graph.push(if let Some(mic)=input.microphone.filter(|_|available>0.0){format!("[{mic}:a]atrim=start={start}:duration={available},asetpts=PTS-STARTPTS,{},adelay={}:all=1,aresample=48000,aformat=channel_layouts=stereo,apad,{}[mic{i}]",atempo(s.playback_rate),delay*1000.0,timing[i])}else{format!("anullsrc=r=48000:cl=stereo,{}[mic{i}]",timing[i])});
             refs.push_str(&format!("[mic{i}]"));
         }
         graph.push(format!(
@@ -292,11 +317,13 @@ pub(crate) fn audio_graph(p: &Project, extra: &crate::effects::Inputs) -> String
     } else if has_audio {
         graph.push(format!("[systemaudio]anull{voice}"));
     }
+    let base = if extra.music.is_empty() { "[aout]" } else { "[abase]" };
+    if has_audio || has_microphone {
+        graph.push(format!("{voice}apad,atrim=duration={total}{base}"));
+    } else {
+        graph.push(format!("anullsrc=r=48000:cl=stereo,atrim=duration={total}{base}"));
+    }
     if !extra.music.is_empty() {
-        let total = p.output_duration();
-        if !has_audio && !has_microphone {
-            graph.push(format!("anullsrc=r=48000:cl=stereo,atrim=duration={total}[abase]"));
-        }
         let mut refs = String::from("[abase]");
         for (j, (input, clip)) in extra.music.iter().enumerate() {
             let mut chain = format!(
@@ -327,32 +354,35 @@ pub(crate) fn audio_graph(p: &Project, extra: &crate::effects::Inputs) -> String
     graph.join(";\n")
 }
 fn atempo(mut rate: f64) -> String {
+    // Even at 1x, atempo can move the first audible sample across a silent
+    // boundary. Avoid compounding that shift in nested timelines.
+    if rate == 1.0 {
+        return "anull".into();
+    }
+    // FFmpeg can fail while draining atempo when a cut is shorter than its
+    // analysis window. Top up only short inputs, including intermediate
+    // stages of fast playback. Both audio paths trim back to the clip length.
+    const PAD: &str = "apad=whole_dur=0.1";
     let mut filters = vec![];
     while rate > 2.0 {
-        filters.push("atempo=2".into());
+        filters.push(format!("{PAD},atempo=2"));
         rate /= 2.0;
     }
     while rate < 0.5 {
-        filters.push("atempo=0.5".into());
+        filters.push(format!("{PAD},atempo=0.5"));
         rate /= 0.5;
     }
-    filters.push(format!("atempo={rate}"));
+    filters.push(format!("{PAD},atempo={rate}"));
     filters.join(",")
 }
-/// Output frames of each clip: frame n of the export shows timeline time n/fps,
-/// so a clip spans the frames between its rounded start and end. Rounding each
-/// clip's own length instead let whole frames accumulate, pushing later clips
-/// (and their effects) out of step with the editor and the sound.
-pub(crate) fn segment_frames(p: &Project, fps: u32) -> Vec<u64> {
-    let mut clock = 0.0;
-    p.segments
-        .iter()
-        .map(|s| {
-            let start = (clock * fps as f64).round() as u64;
-            clock += s.output_duration();
-            ((clock * fps as f64).round() as u64).saturating_sub(start)
-        })
-        .collect()
+/// Round both boundaries on the same frame clock, including gaps.
+pub(crate) fn segment_frames(p: &Project, fps: u32) -> Vec<(u64, u64)> {
+    let mut end = 0.0;
+    p.segments.iter().map(|s| {
+        let start = s.timeline_start(end);
+        end = start + s.output_duration();
+        ((start * fps as f64).round() as u64, (end * fps as f64).round() as u64)
+    }).collect()
 }
 
 /// Zoom scale and focus (fractions of the cropped frame) at output time `t`;
@@ -386,8 +416,40 @@ mod tests {
     }
     #[test]
     fn atempo_handles_extremes() {
-        assert_eq!(atempo(8.0), "atempo=2,atempo=2,atempo=2");
-        assert_eq!(atempo(0.125), "atempo=0.5,atempo=0.5,atempo=0.5");
+        assert_eq!(atempo(8.0), ["apad=whole_dur=0.1,atempo=2"; 3].join(","));
+        assert_eq!(atempo(0.125), ["apad=whole_dur=0.1,atempo=0.5"; 3].join(","));
+    }
+    #[test]
+    fn subframe_audio_survives_tempo_and_concat_without_extending_the_cut() {
+        let engine = MediaEngine::default();
+        if !engine.capabilities().ffmpeg {
+            return;
+        }
+        let mut p = Project::new("Short cut", "screen.mp4", 1.0, 320, 180, 30.0);
+        let mut next = p.segments[0].clone();
+        p.segments[0].source_start = 0.55;
+        p.segments[0].source_duration = 0.003875;
+        p.segments[0].playback_rate = 1.25;
+        next.source_duration = 0.5;
+        next.playback_rate = 1.5;
+        p.segments.push(next);
+        let mut inputs = crate::effects::Inputs::default();
+        for _ in &p.segments {
+            inputs.clips.push(crate::effects::ClipInput {
+                screen: 0, has_audio: true, microphone: None,
+                microphone_offset: 0.0, microphone_duration: 0.0,
+            });
+        }
+        let result = std::process::Command::new(&engine.ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=1",
+                "-filter_complex", &audio_graph(&p, &inputs), "-map", "[aout]",
+                "-ac", "1", "-f", "s16le", "pipe:1"])
+            .output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        // 149 samples for the short cut, then 16,000 for the following clip.
+        assert_eq!(result.stdout.len(), (149 + 16_000) * 2);
+        assert!(result.stdout[..149 * 2].iter().any(|&b| b != 0));
+        assert!(result.stdout[15_000 * 2..].iter().any(|&b| b != 0));
     }
     #[test]
     fn music_clips_are_mixed_with_fades_and_offsets() {
@@ -399,15 +461,15 @@ mod tests {
             {"sourcePath": "late.mp3", "start": 12.0, "duration": 3.0}
         ]));
         let clips = crate::effects::music_clips(&p);
-        assert_eq!(clips.len(), 1, "muted, pathless and out-of-range clips are dropped");
-        assert_eq!(clips[0].duration, 8.0, "cut at the output end");
+        assert_eq!(clips.len(), 2, "muted and pathless clips are dropped; late music extends the timeline");
+        assert_eq!(clips[0].duration, 20.0, "music retains its authored duration");
         let mut inputs = crate::effects::Inputs::default();
         inputs.clips.push(crate::effects::ClipInput { screen: 0, has_audio: false, microphone: None, microphone_offset: 0.0, microphone_duration: 0.0 });
         inputs.music.push((1, clips[0].clone()));
         let graph = audio_graph(&p, &inputs);
-        assert!(graph.contains("anullsrc=r=48000:cl=stereo,atrim=duration=10[abase]"), "{graph}");
-        assert!(graph.contains("[1:a]atrim=start=1.5:duration=8,"), "{graph}");
-        assert!(graph.contains("volume=0.8,afade=t=in:st=0:d=1,afade=t=out:st=6:d=2,adelay=2000:all=1[music0]"), "{graph}");
+        assert!(graph.contains("anullsrc=r=48000:cl=stereo,atrim=duration=22[abase]"), "{graph}");
+        assert!(graph.contains("[1:a]atrim=start=1.5:duration=20,"), "{graph}");
+        assert!(graph.contains("volume=0.8,afade=t=in:st=0:d=1,afade=t=out:st=18:d=2,adelay=2000:all=1[music0]"), "{graph}");
         assert!(graph.contains("[abase][music0]amix=inputs=2:duration=first:normalize=0[aout]"), "{graph}");
     }
 }

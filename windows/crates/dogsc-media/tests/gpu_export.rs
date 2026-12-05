@@ -140,6 +140,63 @@ fn gpu_export_shows_each_screens_frame_on_time() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn overlapping_spotlights_fade_independently_with_clip_focus() {
+    let engine = MediaEngine::default();
+    if !engine.ffmpeg.is_file() {
+        eprintln!("Set DOGSC_FFMPEG to run the spotlight GPU export test");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("dogsc-spotlights-{}", dogsc_core::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("white.mp4");
+    assert!(Command::new(&engine.ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "color=white:s=320x180:r=30:d=4", "-c:v", "libx264"])
+        .arg(&source).status().unwrap().success());
+    let mut project = Project::new("spotlights", source.to_string_lossy(), 4.0, W, H, 30.0);
+    project.cursor.visible = false;
+    let first = dogsc_core::Redaction {
+        start: 0.0, duration: 4.0, x: 0.1, y: 0.25, width: 0.4, height: 0.5,
+        style: "spotlight".into(), spotlight_dimming: 0.3, transition_style: "none".into(),
+        ..Default::default()
+    };
+    let second = dogsc_core::Redaction {
+        id: dogsc_core::new_id(), start: 1.0, duration: 2.0, x: 0.35, spotlight_dimming: 0.6,
+        transition_style: "linear".into(), transition_in: 0.5, transition_out: 1.0,
+        ..first.clone()
+    };
+    project.redactions = vec![second, first]; // Deliberately opposite to entry order.
+    let mut zoom = dogsc_core::Zoom::new(0.5, 3.0, 1.0, 0.5, 0.5);
+    zoom.transition = 0.25;
+    zoom.focus_effect = Some(dogsc_core::FocusEffect {
+        target: "fixed".into(), x: 0.85, y: 0.5, size: 0.15, dimming: 0.4,
+        ..Default::default()
+    });
+    project.zooms.push(zoom);
+    let video = dir.join("overlap.mp4");
+    let options = ExportOptions {
+        output_path: video.to_string_lossy().into_owned(), width: W, height: H, fps: 30,
+        audio_only: false, quality: Default::default(),
+    };
+    engine.export_project(&project, &options, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    let decoded = Command::new(&engine.ffmpeg).args(["-v", "error", "-i"]).arg(&video)
+        .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "-"]).output().unwrap();
+    assert!(decoded.status.success(), "{}", String::from_utf8_lossy(&decoded.stderr));
+    for frame in 30..=91 {
+        let t = frame as f64 / 30.0;
+        let progress = ((t - 1.0) / 0.5).min(3.0 - t).clamp(0.0, 1.0);
+        let background = 1.0 - (0.6 * progress).max(0.4);
+        let second_only = 1.0 - 0.4 * (1.0 - progress);
+        // Background, first only, both spotlights, second only, clip focus.
+        for (x, light) in [(10, background), (64, 1.0), (130, 1.0), (200, second_only), (272, 1.0)] {
+            let pixel = ((frame * H as usize + 90) * W as usize + x) * 3;
+            let actual = decoded.stdout[pixel];
+            assert!((f64::from(actual) - 255.0 * light).abs() < 5.0, "frame {frame} x={x}: {actual}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Per-frame SSIM (luma and chroma together) between two videos.
 fn ssim(engine: &MediaEngine, a: &Path, b: &Path, stats: &Path) -> Vec<f64> {
     let status = Command::new(&engine.ffmpeg)
@@ -510,4 +567,79 @@ fn compact_quality_is_smaller() {
     println!("balanced {balanced} bytes, compact {compact} bytes");
     assert!(compact * 10 < balanced * 8, "compact {compact} vs balanced {balanced}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+#[test]
+fn content_tail_exports_background_overlays_and_music_without_video() {
+    let engine = MediaEngine::default();
+    if !engine.capabilities().ffmpeg || engine.ffmpeg.parent().is_none_or(|d| d.as_os_str().is_empty()) {
+        eprintln!("No bundled FFmpeg runtime; skipping content tail test");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("dogsc-content-tail-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("video.mp4");
+    let music = dir.join("music.wav");
+    let image = dir.join("overlay.png");
+    for (filter, path, args) in [
+        ("color=red:s=640x360:r=30:d=1", &source, vec!["-c:v", "libx264", "-pix_fmt", "yuv420p"]),
+        ("sine=frequency=440:duration=4", &music, vec!["-c:a", "pcm_s16le"]),
+        ("color=blue:s=32x32,format=rgba", &image, vec!["-frames:v", "1"]),
+    ] {
+        let mut command = Command::new(&engine.ffmpeg);
+        command.args(["-hide_banner","-loglevel","error","-y","-f","lavfi","-i",filter]);
+        if path == &source { command.args(["-f","lavfi","-i","sine=frequency=220:duration=1","-shortest"]); }
+        assert!(command.args(args).arg(path).status().unwrap().success());
+    }
+    let mut p = Project::new("tail", source.to_string_lossy(), 1.0, 640, 360, 30.0);
+    p.canvas.background = "#00ff00".into();
+    p.canvas.padding = 0.0; p.canvas.shadow = 0.0; p.cursor.visible = false;
+    p.extra.insert("subtitles".into(), serde_json::json!([{"start":1.0,"duration":2.0,"text":"tail"}]));
+    p.extra.insert("music".into(), serde_json::json!([{"sourcePath":music.to_string_lossy(),"start":0.0,"duration":4.0,"volume":1.0}]));
+    p.stickers.push(dogsc_core::Sticker { start:1.0,duration:2.0,source_path:image.to_string_lossy().into_owned(),x:0.25,y:0.5,width:0.1,animation:"none".into(),enter_duration:0.0,exit_duration:0.0,corner_radius:0.0,shadow_opacity:0.0,backdrop_blur:0.0,..Default::default() });
+    let manifest = dir.join("subtitles.json");
+    std::fs::write(&manifest,serde_json::json!({"entries":[{"start":1.0,"end":3.0,"image":image.to_string_lossy(),"rect":[0.7,0.7,0.1,0.1]}]}).to_string()).unwrap();
+    p.extra.insert("exportSubtitleTrack".into(),manifest.to_string_lossy().into_owned().into());
+    p.set_playback_rate(&p.segments[0].id.clone(),2.0).unwrap();
+    // The same overlays must survive a middle gap. The second clip resumes
+    // at 3s, with its own audio, while the independent music continues.
+    let mut last = p.segments[0].clone();
+    last.id = "after-gap".into();
+    last.extra.insert("start".into(), 3.0.into());
+    p.segments.push(last);
+    for content_only in [false,true] {
+        if content_only { p.segments.clear(); }
+        let out = dir.join(format!("tail-{content_only}.mp4"));
+        engine.export_project(&p,&ExportOptions {output_path:out.to_string_lossy().into_owned(),width:640,height:360,fps:30,audio_only:false,quality:Default::default()},Arc::new(AtomicBool::new(false)),|_|{}).unwrap();
+        let info = engine.probe(&out).unwrap();
+        assert!((info.duration-4.0).abs()<0.1,"full content duration: {}",info.duration);
+        let pixels = Command::new(&engine.ffmpeg).args(["-hide_banner","-loglevel","error","-ss","2","-i"]).arg(&out).args(["-frames:v","1","-pix_fmt","rgb24","-f","rawvideo","-"]).output().unwrap();
+        assert!(pixels.status.success());
+        let rgb = |x:usize,y:usize| &pixels.stdout[(y*640+x)*3..(y*640+x)*3+3];
+        let bg=rgb(320,180); assert!(bg[1]>200 && bg[0]<50 && bg[2]<50,"background {bg:?}");
+        for (x,y) in [(160,180),(480,270)] { let v=rgb(x,y);assert!(v[2]>200 && v[0]<50,"tail overlay {x},{y}: {v:?}"); }
+        if !content_only {
+            let frame = Command::new(&engine.ffmpeg).args(["-v","error","-ss","3.2","-i"]).arg(&out)
+                .args(["-frames:v","1","-vf","scale=1:1","-pix_fmt","rgb24","-f","rawvideo","-"]).output().unwrap();
+            assert!(frame.status.success() && frame.stdout[0] > 180, "video must resume after gap");
+            for (time, audible) in [("2",false),("3.1",true)] {
+                let pcm = Command::new(&engine.ffmpeg).args(["-v","error","-ss",time,"-i"]).arg(&out)
+                    .args(["-t","0.2","-vn","-ac","1","-ar","48000","-f","f32le","-"]).output().unwrap();
+                assert!(pcm.status.success() && pcm.stdout.len() >= 38000);
+                for (hz,expected) in [(220.0,audible),(440.0,true)] {
+                    let (mut x,mut y) = (0.0,0.0);
+                    for (i,b) in pcm.stdout.chunks_exact(4).enumerate() {
+                        let sample = f32::from_le_bytes(b.try_into().unwrap()) as f64;
+                        let angle = std::f64::consts::TAU * hz * i as f64 / 48000.0;
+                        x += sample*angle.cos(); y += sample*angle.sin();
+                    }
+                    assert_eq!(x.hypot(y)>60.0,expected,"{hz} Hz at {time}");
+                }
+            }
+        }
+        let audio = Command::new(&engine.ffmpeg).args(["-hide_banner","-loglevel","error","-ss","3","-i"]).arg(&out).args(["-t","0.5","-vn","-ac","1","-ar","48000","-f","f32le","-"]).output().unwrap();
+        assert!(audio.stdout.len()>80000,"music reaches tail");
+        let peak=audio.stdout.chunks_exact(4).map(|b|f32::from_le_bytes(b.try_into().unwrap()).abs()).fold(0.0_f32,f32::max);
+        assert!(peak>0.05,"tail music audible: {peak}");
+    }
+    println!("Content tail verified (with video and without video): {}",dir.display());
 }

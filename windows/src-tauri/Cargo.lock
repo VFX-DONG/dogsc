@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "dogsc-windows"
-version = "0.1.47"
+version = "0.1.85"
 dependencies = [
  "dogsc-core",
  "dogsc-gpu",
@@ -842,6 +842,8 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
  "uuid",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
 ]
 
 [[package]]

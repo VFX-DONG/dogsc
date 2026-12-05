@@ -18,7 +18,60 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 type Result<T> = std::result::Result<T, String>;
 
+#[tauri::command]
+pub async fn project_resources_overview(app: AppHandle, state: State<'_, Arc<AppState>>, project: Project) -> Result<crate::project_resources::Overview> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let _guard = state.workspace.lock().map_err(|e| e.to_string())?;
+        let selected = selected_project_directory(&app, &state)?;
+        let root = crate::project_resources::resource_root(&project, selected.as_deref())?;
+        let (overview, plan) = crate::project_resources::scan(&root, &project)?;
+        *state.resource_plan.lock().map_err(|e| e.to_string())? = Some(plan);
+        Ok(overview)
+    }).await
+}
+#[tauri::command]
+pub async fn cleanup_project_resources(app: AppHandle, state: State<'_, Arc<AppState>>, project: Project, token: String, ids: Vec<String>) -> Result<crate::project_resources::Cleanup> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let _recorder = require_idle_project_switch(&state)?;
+        let exporting = state.export_cancel.lock().map_err(|e| e.to_string())?;
+        if exporting.is_some() { return Err("请等待导出结束后清理资源。".into()) }
+        let _guard = state.workspace.lock().map_err(|e| e.to_string())?;
+        let selected = selected_project_directory(&app, &state)?;
+        let root = crate::project_resources::resource_root(&project, selected.as_deref())?;
+        let mut plans = state.resource_plan.lock().map_err(|e| e.to_string())?;
+        let plan = plans.as_ref().ok_or("请先扫描资源。")?;
+        if plan.token != token || plan.root != root.canonicalize().map_err(|e|e.to_string())? { return Err("项目或清理清单已变化，请重新扫描。".into()) }
+        let paths = crate::project_resources::selected(plan, &ids, &project)?;
+        if paths.is_empty() { return Err("请选择需要清理的文件。".into()) }
+        let cleaned = crate::project_resources::prune(&project, &paths, &root)?;
+        crate::project_resources::remember_saved(&root, &project, &project)?;
+        // Commit the manifest and recovery snapshot before irreversible file removal.
+        let (saved, project_path) = workspace::autosave(&cleaned, None, Some(&root))?;
+        let _session = state.session_lock.lock().map_err(|e| e.to_string())?;
+        workspace::save_session(&session_path(&app)?, &EditorSession { project: saved.clone(), project_path: Some(project_path.clone()), time: 0.0, saved_at: workspace::epoch_millis() })?;
+        let (deleted, bytes, mut failures, removed) = crate::project_resources::remove_files(&paths, plan);
+        if let Err(e) = crate::project_resources::forget_deleted(&root, &removed) { failures.push(e); }
+        *plans = None;
+        Ok(crate::project_resources::Cleanup { project: saved, project_path, deleted, bytes, failures })
+    }).await
+}
+#[tauri::command]
+pub async fn open_project_resources(app: AppHandle, state: State<'_, Arc<AppState>>, project: Project) -> Result<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let state = state.inner().clone();
+    blocking(move || {
+        let selected = selected_project_directory(&app, &state)?;
+        let root = crate::project_resources::resource_root(&project, selected.as_deref())?;
+        let media = root.join("media");
+        fs::create_dir_all(&media).map_err(|e|e.to_string())?;
+        app.opener().open_path(media.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
+    }).await
+}
+
 pub struct AppState {
+    pub resource_plan: Mutex<Option<crate::project_resources::Plan>>,
     pub ffmpeg: PathBuf,
     pub ffprobe: PathBuf,
     pub recorder: Mutex<MediaEngine>,
@@ -37,6 +90,7 @@ impl AppState {
     pub fn new(ffmpeg: PathBuf, ffprobe: PathBuf) -> Self {
         Self {
             recorder: Mutex::new(MediaEngine::new(&ffmpeg, &ffprobe)),
+            resource_plan: Mutex::new(None),
             ffmpeg,
             ffprobe,
             export_cancel: Mutex::new(None),
@@ -217,6 +271,7 @@ pub async fn create_temporary_project(
 pub async fn list_workspace_projects(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
+    quick: Option<bool>,
 ) -> Result<Vec<project_manager::ProjectSummary>> {
     let state = state.inner().clone();
     blocking(move || {
@@ -224,7 +279,11 @@ pub async fn list_workspace_projects(
             let _guard = state.preferences_lock.lock().map_err(|e| e.to_string())?;
             workspace_state_locked(&app)?.1
         };
-        Ok(project_manager::summaries(&registry))
+        Ok(if quick.unwrap_or(false) {
+            project_manager::summaries_with_detail(&registry, true)
+        } else {
+            project_manager::summaries(&registry)
+        })
     })
     .await
 }
@@ -249,6 +308,27 @@ pub async fn rename_workspace_project(
         if current.is_some_and(|c| c.id == project.id) {
             emit_workspace_project(&app, &project)?;
         }
+        Ok(project)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn make_workspace_project_permanent(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    directory: String,
+) -> Result<WorkspaceProject> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let project = {
+            let _guard = state.preferences_lock.lock().map_err(|e| e.to_string())?;
+            let (mut preferences, mut registry) = workspace_state_locked(&app)?;
+            let project = project_manager::make_permanent(&mut registry, Path::new(&directory))?;
+            project_manager::store(&mut preferences, &registry);
+            workspace::atomic_json(&preferences_path(&app)?, &preferences)?;
+            project
+        };
+        app.emit("workspace-state-changed", json!({})).map_err(|e| e.to_string())?;
         Ok(project)
     })
     .await
@@ -282,51 +362,56 @@ pub async fn trash_workspace_project(
     let state = state.inner().clone();
     blocking(move || {
         let recorder_guard = require_idle_project_switch(&state)?;
-        let path = workspace::existing_directory(Path::new(&directory))?;
-        if !project_manager::is_workspace(&path) {
-            return Err("只能把 DogSC 项目文件夹移到回收站。".into());
-        }
-        recycle(&path)?;
-        {
-            let _guard = state.preferences_lock.lock().map_err(|e| e.to_string())?;
-            let (mut preferences, mut registry) = workspace_state_locked(&app)?;
-            project_manager::forget(&mut registry, &directory);
-            project_manager::forget(&mut registry, &path.to_string_lossy());
-            project_manager::store(&mut preferences, &registry);
-            workspace::atomic_json(&preferences_path(&app)?, &preferences)?;
-        }
+        trash_workspace_directory(&app, &state, &directory, false)?;
         drop(recorder_guard);
         app.emit("workspace-state-changed", json!({})).map_err(|e| e.to_string())
     })
     .await
 }
-#[cfg(windows)]
-fn recycle(path: &Path) -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    // The path travels in an environment variable, never in the script text.
-    let output = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:DOGSC_RECYCLE_PATH, 'OnlyErrorDialogs', 'SendToRecycleBin')",
-        ])
-        .env("DOGSC_RECYCLE_PATH", path.to_string_lossy().trim_start_matches(r"\\?\"))
-        .creation_flags(0x0800_0000)
-        .output()
-        .map_err(|e| format!("无法移到回收站：{e}"))?;
-    if output.status.success() && !path.exists() {
-        Ok(())
-    } else {
-        Err(format!(
-            "无法移到回收站，项目文件夹未改动：{}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    }
+// Caller holds the recorder lock; keep promotion/rename and the current-project
+// registry stable between validation and the Shell operation.
+fn trash_workspace_directory(app: &AppHandle, state: &AppState, directory: &str, temporary_only: bool) -> Result<()> {
+    let _guard = state.preferences_lock.lock().map_err(|e| e.to_string())?;
+    let (mut preferences, mut registry) = workspace_state_locked(app)?;
+    let path = workspace::existing_directory(Path::new(directory))?;
+    project_manager::validate_trash(&path, registry.current.as_ref(), temporary_only)?;
+    crate::recycle::directory(&path)?;
+    project_manager::forget(&mut registry, directory);
+    project_manager::forget(&mut registry, &path.to_string_lossy());
+    project_manager::store(&mut preferences, &registry);
+    workspace::atomic_json(&preferences_path(app)?, &preferences)
+        .map_err(|e| format!("项目已移到回收站，但更新项目列表失败：{e}"))
 }
-#[cfg(not(windows))]
-fn recycle(_path: &Path) -> Result<()> {
-    Err("回收站仅在 Windows 上可用。".into())
+
+#[derive(serde::Serialize)]
+pub struct TrashProjectResult {
+    directory: String,
+    error: Option<String>,
+}
+
+/// Only the explicit, reviewed paths are processed; never rescan and expand the
+/// deletion set after confirmation. One failure must not hide the other results.
+#[tauri::command]
+pub async fn trash_temporary_workspace_projects(
+    app: AppHandle, state: State<'_, Arc<AppState>>, directories: Vec<String>,
+) -> Result<Vec<TrashProjectResult>> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let _recorder = require_idle_project_switch(&state)?;
+        let mut seen = std::collections::HashSet::new();
+        let directories: Vec<_> = directories.into_iter().filter(|directory| {
+            let key = Path::new(directory).canonicalize().unwrap_or_else(|_| PathBuf::from(directory));
+            seen.insert(key)
+        }).collect();
+        let mut results = Vec::new();
+        for directory in directories {
+            let error = trash_workspace_directory(&app, &state, &directory, true).err();
+            results.push(TrashProjectResult { directory, error });
+        }
+        // Results are still returned if another window has already closed.
+        let _ = app.emit("workspace-state-changed", json!({}));
+        Ok(results)
+    }).await
 }
 /// Show a file or folder selected in Explorer.
 /// Open the folder holding per-recording diagnostics reports.
@@ -372,7 +457,7 @@ pub async fn reveal_path(path: String) -> Result<()> {
 pub async fn open_export_file(app: AppHandle, path: String) -> Result<()> {
     use tauri_plugin_opener::OpenerExt;
     let target = Path::new(&path);
-    let media = target.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "mp4" | "m4a" | "mov"));
+    let media = target.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "mp4" | "m4a" | "mov" | "gif"));
     if !media || !target.is_file() {
         return Err("找不到该导出文件。".into());
     }
@@ -670,6 +755,9 @@ pub async fn autosave_project(
         };
         let (saved, project_path) =
             workspace::autosave(&project, path.as_deref(), directory.as_deref())?;
+        let selected = selected_project_directory(&app, &state)?;
+        let root = crate::project_resources::resource_root(&saved, selected.as_deref())?;
+        crate::project_resources::remember_saved(&root, &project, &saved)?;
         allow_project_media(&app, &saved)?;
         // Only the first save of a project rewrites media paths. Returning an
         // identical project would make the editor replace its state, re-render
@@ -778,7 +866,7 @@ pub async fn get_media_properties(
     .await
 }
 fn allow_project_media(app: &AppHandle, project: &Project) -> Result<()> {
-    allow_media(app, &project.source_path)?;
+    if !project.source_path.is_empty() { allow_media(app, &project.source_path)?; }
     if let Some((_, path)) = project.canvas.background_file() {
         allow_media(app, path)?;
     }
@@ -856,6 +944,9 @@ fn project_from_media(info: MediaInfo) -> Result<Project> {
     project.screens = info.screens;
     let tracks = PathBuf::from(format!("{}.tracks.json", project.source_path));
     if let Some(tracks) = workspace::read_json(&tracks)? {
+        if let Some(radius)=tracks.get("captureCornerRadius").and_then(|v|v.as_f64()).filter(|v|v.is_finite()&&*v>0.0) {
+            project.extra.insert("captureCornerRadius".into(),json!(radius));
+        }
         if let Some(ranges) = tracks.get("cameraActiveRanges").filter(|v| !v.is_null()) {
             project.camera.active_ranges =
                 Some(serde_json::from_value(ranges.clone()).map_err(|e| {
@@ -915,6 +1006,7 @@ pub async fn import_media_files(
     blocking(move || {
         let directory = selected_project_directory(&app, &state)?
             .ok_or("请先在项目列表中新建或打开项目，再导入素材。")?;
+        let _guard = state.workspace.lock().map_err(|e| e.to_string())?;
         let media = directory.join("media");
         let mut result = MediaImportResult { imported: Vec::new(), skipped: Vec::new() };
         let total = paths.len();
@@ -967,6 +1059,7 @@ pub async fn import_media_files(
                     None
                 }
             };
+            crate::project_resources::remember(&directory, &copied_text, path)?;
             result.imported.push(ImportedMedia {
                 kind,
                 name,
@@ -1907,6 +2000,67 @@ pub async fn list_system_wallpapers(
     .await
 }
 
+// A child edit changes its parents' covers. Unrelated sequences can keep theirs.
+fn timeline_cover_key(project: &Project, id: &str) -> u64 {
+    let mut hash = DefaultHasher::new();
+    let mut pending = vec![id.to_owned()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id.clone()) { continue; }
+        id.hash(&mut hash);
+        if let Some(object) = project.timeline_objects().iter().find(|v| v["id"] == id) {
+            let content = &object["content"];
+            content.hash(&mut hash);
+            if let Some(segments) = content["segments"].as_array() {
+                for segment in segments {
+                    pending.push(segment["sourceId"].as_str().unwrap_or(&project.id).to_owned());
+                }
+            }
+        } else {
+            let source = project.sources.iter().find(|s| s.id == id);
+            let path = source.map_or(&project.source_path, |s| &s.source_path);
+            path.hash(&mut hash);
+            fs::metadata(path).and_then(|m| m.modified()).ok().hash(&mut hash);
+        }
+    }
+    hash.finish()
+}
+
+#[tauri::command]
+pub async fn timeline_previews(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    project: Project,
+) -> Result<Value> {
+    let engine = state.engine();
+    blocking(move || {
+        let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("timeline-previews");
+        fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        project.validate_timeline_graph()?;
+        let mut previews = serde_json::Map::new();
+        for object in project.timeline_objects() {
+            let Some(id) = object["id"].as_str() else { continue };
+            let output = cache.join(format!("{:016x}.png", timeline_cover_key(&project, id)));
+            if !output.is_file() {
+                let Ok(child) = project.timeline_object(id) else { continue };
+                let scale = 384.0 / child.width.max(child.height).max(1) as f64;
+                let dimension = |size: u32| ((size as f64 * scale / 2.0).round() as u32).max(1) * 2;
+                let time = (child.output_duration() * 0.25).min(2.0);
+                let temp = cache.join(format!("{}.png", dogsc_core::new_id()));
+                if engine.render_project_frame(&child, time, &temp, dimension(child.width), dimension(child.height)).is_err()
+                    || fs::rename(&temp, &output).is_err() {
+                    let _ = fs::remove_file(&temp);
+                }
+            }
+            let path = output.to_string_lossy().into_owned();
+            if output.is_file() && allow_media(&app, &path).is_ok() {
+                previews.insert(id.to_owned(), Value::String(path));
+            }
+        }
+        Ok(Value::Object(previews))
+    }).await
+}
+
 #[tauri::command]
 pub async fn get_media_preview(
     app: AppHandle,
@@ -1989,6 +2143,18 @@ pub async fn get_media_preview(
 /// project directory, else of Videos/DogSC), created if needed, with a `_vNN`
 /// version when the name is taken.
 #[tauri::command]
+pub async fn open_export_directory(
+    app: AppHandle,
+    directory: String,
+    project_directory: String,
+) -> Result<()> {
+    use tauri_plugin_opener::OpenerExt;
+    // Resolve and create the folder with the same defaults as an actual export.
+    let target = export_target(app.clone(), directory, project_directory, "导出".into(), "mp4".into()).await?;
+    let folder = Path::new(&target).parent().ok_or("找不到导出文件夹。")?;
+    app.opener().open_path(folder.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
+}
+#[tauri::command]
 pub async fn export_target(
     app: AppHandle,
     directory: String,
@@ -1996,7 +2162,7 @@ pub async fn export_target(
     name: String,
     extension: String,
 ) -> Result<String> {
-    if !matches!(extension.as_str(), "mp4" | "m4a") {
+    if !matches!(extension.as_str(), "mp4" | "m4a" | "mov" | "gif") {
         return Err("导出格式无效。".into());
     }
     let folder = if !directory.trim().is_empty() {
@@ -2019,11 +2185,24 @@ pub async fn export_target(
     .await
 }
 #[tauri::command]
+pub async fn timeline_object_target(project: Project) -> Result<String> {
+    blocking(move || {
+        let path = project.extra.get("workspaceProjectPath")
+            .or_else(|| project.extra.get("packageRoot"))
+            .and_then(Value::as_str).ok_or("请先保存项目，再保存时间轨道。")?;
+        let package = workspace::package_directory(Path::new(path))?;
+        let media = package.join("media");
+        fs::create_dir_all(&media).map_err(|e| e.to_string())?;
+        Ok(media.join(format!("timeline-{}.{}", uuid::Uuid::new_v4(), if project.canvas.background == "transparent" { "mov" } else { "mp4" })).to_string_lossy().into_owned())
+    }).await
+}
+#[tauri::command]
 pub async fn export_project(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     project: Project,
     options: ExportOptions,
+    job_id: Option<String>,
 ) -> Result<String> {
     project.validate()?;
     let state = state.inner().clone();
@@ -2039,7 +2218,10 @@ pub async fn export_project(
         // Pictures go through NVENC on the NVIDIA GPU: no encoder to choose.
         let engine = state.engine();
         let result = engine.export_project(&project, &options, cancel.clone(), |progress| {
-            let _ = app.emit("export-progress", progress);
+            if let Ok(mut payload) = serde_json::to_value(progress) {
+                payload["jobId"] = json!(job_id);
+                let _ = app.emit("export-progress", payload);
+            }
         });
         if let Ok(mut active) = state.export_cancel.lock() {
             *active = None;
@@ -2048,13 +2230,13 @@ pub async fn export_project(
             Ok(path) => {
                 let _ = app.emit(
                     "export-progress",
-                    json!({"progress":1.0,"done":true,"message":"导出完成","outputPath":path}),
+                    json!({"progress":1.0,"done":true,"message":"导出完成","outputPath":path,"jobId":job_id}),
                 );
             }
             Err(error) => {
                 let _ = app.emit(
                     "export-progress",
-                    json!({"error":error,"cancelled":cancel.load(Ordering::Relaxed),"done":true}),
+                    json!({"error":error,"cancelled":cancel.load(Ordering::Relaxed),"done":true,"jobId":job_id}),
                 );
             }
         }
@@ -2129,13 +2311,17 @@ pub async fn evaluate_scene(project: Project, time: f64) -> Result<Value> {
 }
 
 #[tauri::command]
-pub fn import_asset(app: AppHandle, path: String) -> Result<String> {
+pub fn import_asset(app: AppHandle, state: State<'_ , Arc<AppState>>, path: String) -> Result<String> {
     let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
     if !path.is_file() {
         return Err("请选择素材文件。".into());
     }
     let path = path.to_string_lossy().into_owned();
     allow_media(&app, &path)?;
+    if let Some(root) = selected_project_directory(&app, &state)? {
+        let _guard = state.workspace.lock().map_err(|e| e.to_string())?;
+        crate::project_resources::remember(&root, &path, &path)?;
+    }
     Ok(path)
 }
 
@@ -2230,8 +2416,8 @@ pub async fn toggle_monitor_window(app: AppHandle, width: Option<f64>, height: O
     .shadow(false)
     .resizable(true)
     .always_on_top(true)
-    // A monitor over the recorded screen must not end up in the recording.
-    .content_protected(true)
+    // The monitor is an output view: screenshots and screen capture must see it.
+    .content_protected(false)
     .inner_size(width, height)
     .min_inner_size(240.0, 135.0)
     .background_color(tauri::webview::Color(0, 0, 0, 255))

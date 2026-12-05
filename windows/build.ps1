@@ -34,12 +34,21 @@ if (-not $SkipTests) {
     Invoke-Checked { node tests/library-identity.mjs }
     Invoke-Checked { node tests/library-drop.mjs }
     Invoke-Checked { node tests/timeline-geometry.mjs }
+    Invoke-Checked { node tests/timeline-gaps.mjs }
     Invoke-Checked { node tests/timeline-selection.mjs }
     Invoke-Checked { node tests/timeline-interactions.mjs }
     Invoke-Checked { node tests/decoration-geometry.mjs }
     Invoke-Checked { node tests/clip-placement-ui.mjs }
     Invoke-Checked { node tests/effect-selection.mjs }
     Invoke-Checked { node tests/effect-preview-curve.mjs }
+    Invoke-Checked { node tests/graphite-interactions.mjs }
+    Invoke-Checked { node tests/timeline-objects.mjs }
+    Invoke-Checked { node tests/timeline-workflow.mjs }
+    Invoke-Checked { node tests/video-transitions.mjs }
+    Invoke-Checked { node tests/unused-materials.mjs }
+    Invoke-Checked { node tests/media-editing.mjs }
+    Invoke-Checked { node tests/gpu-preview.mjs }
+    Invoke-Checked { node tests/monitor-sizing.mjs }
     Invoke-Checked { node tests/effect-clipboard.mjs }
     Invoke-Checked { node tests/canvas-ratio.mjs }
     Invoke-Checked { node tests/timeline-assist.mjs }

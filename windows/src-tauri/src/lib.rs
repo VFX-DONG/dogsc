@@ -3,9 +3,12 @@ mod capture_settings;
 mod commands;
 mod export_target;
 mod gpu_preview;
+mod preview_project;
 mod media_import;
 mod media_properties;
 mod project_manager;
+mod recycle;
+mod project_resources;
 mod recorder_panel;
 mod wallpapers;
 mod workspace;
@@ -88,10 +91,15 @@ pub fn run() {
             prepare_recording_project,
             list_workspace_projects,
             rename_workspace_project,
+            make_workspace_project_permanent,
             forget_workspace_project,
             trash_workspace_project,
+            trash_temporary_workspace_projects,
             reveal_path,
             import_media_files,
+            project_resources_overview,
+            cleanup_project_resources,
+            open_project_resources,
             discard_recoverable_recordings,
             list_system_fonts,
             project_cover,
@@ -100,6 +108,8 @@ pub fn run() {
             toggle_monitor_window,
             prepare_subtitle_track,
             open_export_file,
+            open_export_directory,
+            timeline_object_target,
             export_files_info,
             store_subtitle_image,
             subtitle_images_present,
@@ -125,6 +135,7 @@ pub fn run() {
             recording_status,
             add_recording_marker,
             get_media_preview,
+            timeline_previews,
             get_media_properties,
             export_project,
             export_target,
@@ -148,6 +159,13 @@ pub fn run() {
         ])
         // The floating monitor is a copy of the editor viewer: it closes with the editor.
         .on_window_event(|window, event| {
+            if window.label() == "monitor" {
+                match event {
+                    tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) | tauri::WindowEvent::ScaleFactorChanged { .. } => gpu_preview::refresh_monitor(window),
+                    tauri::WindowEvent::Destroyed => gpu_preview::detach_monitor(&window.state::<gpu_preview::GpuPreview>()),
+                    _ => {}
+                }
+            }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 if let Some(monitor) = tauri::Manager::get_webview_window(window.app_handle(), "monitor") {
                     let _ = monitor.destroy();

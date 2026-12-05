@@ -1,0 +1,15 @@
+/* Available with the small startup entry, before any editor or hub chunk. */
+.startup-cover {
+  position: fixed; inset: 0; z-index: 10001;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 14px; padding: 32px; text-align: center;
+  background: var(--canvas, #191919); color: var(--text, #e5e8f0);
+}
+.startup-cover img { width: 64px; height: 64px; border-radius: 16px; }
+.startup-cover strong { font-size: 18px; font-weight: 600; }
+.startup-cover p { max-width: 480px; margin: 0; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; color: var(--muted, #96999f); }
+.startup-cover button { padding: 7px 18px; border: 1px solid var(--control-border, #44474c); border-radius: 6px; color: inherit; background: var(--soft, #303030); }
+.startup-progress { width: 160px; height: 3px; margin-top: 4px; border-radius: 3px; background: var(--border, #353535); overflow: hidden; }
+.startup-progress::after { content: ""; display: block; width: 40%; height: 100%; border-radius: inherit; background: var(--accent-strong, #8baae0); animation: startup-progress 1.3s ease-in-out infinite alternate; }
+@keyframes startup-progress { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { .startup-progress::after { animation: none; width: 100%; opacity: .6; } }

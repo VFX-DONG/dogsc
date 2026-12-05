@@ -35,8 +35,15 @@ pub enum EditAction {
         segment_id: String,
         rate: f64,
     },
+    Rates {
+        segment_ids: Vec<String>,
+        rate: f64,
+    },
     AutoZoom {
         scale: f64,
+        segment_ids: Vec<String>,
+        #[serde(default)]
+        existing: AutoZoomExisting,
     },
 }
 
@@ -60,7 +67,12 @@ pub fn apply_edit(project: &Project, action: EditAction) -> CoreResult<Project> 
             to_index,
         } => next.reorder_segment(&segment_id, to_index)?,
         EditAction::Rate { segment_id, rate } => next.set_playback_rate(&segment_id, rate)?,
-        EditAction::AutoZoom { scale } => next.generate_auto_zooms(scale)?,
+        EditAction::Rates { segment_ids, rate } => next.set_playback_rates(&segment_ids, rate)?,
+        EditAction::AutoZoom {
+            scale,
+            segment_ids,
+            existing,
+        } => next.generate_auto_zooms_for_segments_with_policy(scale, &segment_ids, existing)?,
     }
     next.validate()?;
     Ok(next)
@@ -100,7 +112,6 @@ impl Project {
         next.zooms.clear();
         next.screen_motions.clear();
         next.camera_motions.clear();
-        next.stickers.clear();
         next.redactions.clear();
         let mut offset = 0.0;
         let mut used = std::collections::HashSet::new();
@@ -111,6 +122,7 @@ impl Project {
             original_total += source.duration;
         }
         for segment in &self.segments {
+            offset = segment.timeline_start(offset);
             let end = offset + segment.output_duration();
             macro_rules! restore {
                 ($field:ident) => {
@@ -144,7 +156,6 @@ impl Project {
             restore!(zooms);
             restore!(screen_motions);
             restore!(camera_motions);
-            restore!(stickers);
             restore!(redactions);
             offset = end;
         }
@@ -169,7 +180,11 @@ impl Project {
     }
     pub fn duplicate_effect(&mut self, kind: &str, id: &str, time: f64) -> CoreResult<()> {
         self.validate()?;
-        let remaining = self.output_duration() - time;
+        let remaining = if kind == "sticker" {
+            f64::INFINITY
+        } else {
+            self.video_duration() - time
+        };
         if !time.is_finite() || time < 0.0 || remaining <= 1e-6 {
             return Err("Effect paste position must be inside the output timeline".into());
         }
@@ -210,6 +225,8 @@ impl Project {
         }
         let mut start = 0.0;
         for (i, s) in self.segments.iter().enumerate() {
+            start = s.timeline_start(start);
+            if time < start { return None; }
             let end = start + s.output_duration();
             if time < end || (i + 1 == self.segments.len() && (time - end).abs() < 1e-9) {
                 return Some((s, time - start));
@@ -226,6 +243,7 @@ impl Project {
         let mut at = 0.0;
         let mut result = vec![];
         for s in &self.segments {
+            at = s.timeline_start(at);
             if s.source_id.as_deref() == source_id
                 && source_time >= s.source_start
                 && source_time < s.source_start + s.source_duration
@@ -244,10 +262,15 @@ impl Project {
         let mut at = 0.0;
         for index in 0..self.segments.len() {
             let old = &self.segments[index];
+            at = old.timeline_start(at);
             let end = at + old.output_duration();
             if output_time > at + 1e-6 && output_time < end - 1e-6 {
+                if (output_time - at).min(end - output_time) + 1e-9 < 1.0 / self.fps.max(1.0) {
+                    return Err("Each side of a split must be at least one frame".into());
+                }
                 let left_length = (output_time - at) * old.playback_rate;
                 let mut right = old.clone();
+                right.extra.remove("start");
                 right.id = new_id();
                 right.source_start += left_length;
                 right.source_duration -= left_length;
@@ -306,22 +329,35 @@ impl Project {
             || source_start < 0.0
             || source_end > source_duration + 1e-9
             || source_end <= source_start
+            || source_end - source_start + 1e-9 < s.source_duration.min(s.playback_rate / self.fps.max(1.0))
         {
             return Err("Trim must retain a non-empty range inside the original media".into());
         }
         let mut entries: Vec<_> = self.segments.iter().cloned().enumerate().collect();
         entries[index].1.source_start = source_start;
         entries[index].1.source_duration = source_end - source_start;
-        self.apply_sequence(entries)
+        self.apply_linked_sequence(entries)
     }
     pub fn set_playback_rate(&mut self, id: &str, rate: f64) -> CoreResult<()> {
+        self.set_playback_rates(&[id.to_owned()], rate)
+    }
+    pub fn set_playback_rates(&mut self, ids: &[String], rate: f64) -> CoreResult<()> {
         if !rate.is_finite() || !(0.1..=100.0).contains(&rate) {
             return Err("Playback rate must be between 0.1 and 100".into());
         }
-        let index = self.index(id)?;
+        for id in ids {
+            self.index(id)?;
+        }
         let mut entries: Vec<_> = self.segments.iter().cloned().enumerate().collect();
-        entries[index].1.playback_rate = rate;
-        self.apply_sequence(entries)
+        for (_, segment) in &mut entries {
+            if ids.contains(&segment.id) {
+                if segment.source_duration / rate + 1e-9 < segment.output_duration().min(1.0 / self.fps.max(1.0)) {
+                    return Err("Playback rate would shorten a clip below one frame".into());
+                }
+                segment.playback_rate = rate;
+            }
+        }
+        self.apply_linked_sequence(entries)
     }
     pub fn reorder_segment(&mut self, id: &str, to_index: usize) -> CoreResult<()> {
         let from = self.index(id)?;
@@ -340,12 +376,71 @@ impl Project {
             .position(|s| s.id == id)
             .ok_or_else(|| format!("Clip {id} was not found"))
     }
+    /// Trim and speed preserve content aligned to both boundaries of a video span.
+    /// Other edits keep independent content on its authored project clock.
+    fn apply_linked_sequence(&mut self, entries: Vec<(usize, Segment)>) -> CoreResult<()> {
+        let mut next = self.clone();
+        next.apply_sequence(entries)?;
+        let bounds = |segments: &[Segment]| {
+            let mut clock = 0.0;
+            segments
+                .iter()
+                .map(|s| {
+                    let start = s.timeline_start(clock);
+                    clock = start + s.output_duration();
+                    [start, clock]
+                })
+                .collect::<Vec<_>>()
+        };
+        let old = bounds(&self.segments);
+        let new = bounds(&next.segments);
+        let tolerance = 0.5 / self.fps.max(1.0) + 1e-9;
+        let aligned = |start: f64, duration: f64| -> Option<(f64, f64)> {
+            let nearest = |time: f64, edge: usize| {
+                old.iter()
+                    .enumerate()
+                    .map(|(i, range)| (i, (range[edge] - time).abs()))
+                    .filter(|(_, distance)| *distance <= tolerance)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(i, _)| i)
+            };
+            let (first, last) = (nearest(start, 0)?, nearest(start + duration, 1)?);
+            (first <= last).then(|| (new[first][0], new[last][1] - new[first][0]))
+        };
+        for sticker in &mut next.stickers {
+            if let Some((start, duration)) = aligned(sticker.start, sticker.duration) {
+                sticker.start = start;
+                sticker.duration = duration;
+            }
+        }
+        if let Some(items) = next
+            .extra
+            .get_mut("subtitles")
+            .and_then(Value::as_array_mut)
+        {
+            for item in items {
+                if let (Some(start), Some(duration)) = (
+                    item.get("start").and_then(Value::as_f64),
+                    item.get("duration").and_then(Value::as_f64),
+                ) {
+                    if let Some((start, duration)) = aligned(start, duration) {
+                        item["start"] = start.into();
+                        item["duration"] = duration.into();
+                    }
+                }
+            }
+        }
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
     /// Transform animation ranges along with retained source material. Fragment
     /// IDs are unique when an animation crosses a cut or reordered boundary.
     fn apply_sequence(&mut self, entries: Vec<(usize, Segment)>) -> CoreResult<()> {
         let mut old_starts = vec![];
         let mut t = 0.0;
         for s in &self.segments {
+            t = s.timeline_start(t);
             old_starts.push(t);
             t += s.output_duration();
         }
@@ -354,11 +449,11 @@ impl Project {
         next.zooms.clear();
         next.screen_motions.clear();
         next.camera_motions.clear();
-        next.stickers.clear();
         next.redactions.clear();
         let mut new_start = 0.0;
         let mut used_ids = std::collections::HashSet::new();
         for (old_index, s) in entries {
+            new_start = s.timeline_start(new_start);
             let old = &self.segments[old_index];
             let begin =
                 old_starts[old_index] + (s.source_start - old.source_start) / old.playback_rate;
@@ -382,7 +477,10 @@ impl Project {
                     }
                     z.start = retained_start + (a - retained_begin) * factor;
                     z.duration = (b - a) * factor;
-                    let (enter, exit) = (z.requested_enter() * factor, z.requested_exit(self.motion.default_zoom_transition_duration) * factor);
+                    let (enter, exit) = (
+                        z.requested_enter() * factor,
+                        z.requested_exit(self.motion.default_zoom_transition_duration) * factor,
+                    );
                     z.preferred_enter_duration = Some(enter);
                     z.preferred_exit_duration = Some(exit);
                     // A cut-away start enters afresh; a kept start keeps its phase.
@@ -408,8 +506,12 @@ impl Project {
                     factor,
                 ) {
                     let mut clip = original.clone();
-                    let lead_in = clip.preferred_lead_in_duration.unwrap_or(clip.transition) * factor;
-                    let ret = clip.preferred_return_duration.unwrap_or(clip.return_duration) * factor;
+                    let lead_in =
+                        clip.preferred_lead_in_duration.unwrap_or(clip.transition) * factor;
+                    let ret = clip
+                        .preferred_return_duration
+                        .unwrap_or(clip.return_duration)
+                        * factor;
                     clip.preferred_lead_in_duration = Some(lead_in);
                     clip.preferred_return_duration = Some(ret);
                     // A cut-away start enters afresh from the junction; a cut-away
@@ -440,8 +542,12 @@ impl Project {
                     factor,
                 ) {
                     let mut clip = original.clone();
-                    let lead_in = clip.preferred_lead_in_duration.unwrap_or(clip.transition) * factor;
-                    let ret = clip.preferred_return_duration.unwrap_or(clip.return_duration) * factor;
+                    let lead_in =
+                        clip.preferred_lead_in_duration.unwrap_or(clip.transition) * factor;
+                    let ret = clip
+                        .preferred_return_duration
+                        .unwrap_or(clip.return_duration)
+                        * factor;
                     clip.preferred_lead_in_duration = Some(lead_in);
                     clip.preferred_return_duration = Some(ret);
                     // A cut-away start enters afresh from the junction; a cut-away
@@ -460,25 +566,6 @@ impl Project {
                         clip.id = new_id();
                     }
                     next.camera_motions.push(clip);
-                }
-            }
-            for original in &self.stickers {
-                if let Some((start, duration)) = retained_range(
-                    original.start,
-                    original.duration,
-                    retained_begin,
-                    retained_end,
-                    retained_start,
-                    factor,
-                ) {
-                    let mut clip = original.clone();
-                    clip.start = start;
-                    clip.duration = duration;
-                    clip.scale_transitions(factor);
-                    if !used_ids.insert(clip.id.clone()) {
-                        clip.id = new_id();
-                    }
-                    next.stickers.push(clip);
                 }
             }
             for original in &self.redactions {
@@ -541,9 +628,14 @@ impl Project {
         let pointer = zooms.cursor(self).evaluate(output_time, zooms);
         scene.pointer = pointer.position.map(|(x, y)| {
             let click = pointer.cursor.as_ref().and_then(|c| c.click);
-            PointerSample { x, y, clicking: click.is_some(), click_progress: click.unwrap_or(0.0) }
+            PointerSample {
+                x,
+                y,
+                clicking: click.is_some(),
+                click_progress: click.unwrap_or(0.0),
+            }
         });
-                Some(scene)
+        Some(scene)
     }
 }
 

@@ -60,6 +60,7 @@ pub struct Sticker {
     pub shadow_offset_y: f64,
     /// Blur of the picture behind (pixels), while shown.
     pub backdrop_blur: f64,
+    pub backdrop_dimming: f64,
     pub backdrop_blur_includes_camera: bool,
     /// Reveal only the canvas background behind it, or hide the camera.
     pub hides_screen: bool,
@@ -94,6 +95,7 @@ impl Default for Sticker {
             shadow_offset_x: 0.0,
             shadow_offset_y: 10.0,
             backdrop_blur: 20.0,
+            backdrop_dimming: 0.0,
             backdrop_blur_includes_camera: false,
             hides_screen: false,
             hides_camera: false,
@@ -154,6 +156,8 @@ struct StickerRecord {
     #[serde(default)]
     backdrop_blur: f64,
     #[serde(default)]
+    backdrop_dimming: f64,
+    #[serde(default)]
     backdrop_blur_includes_camera: bool,
     #[serde(default)]
     hides_screen: bool,
@@ -205,6 +209,7 @@ impl From<StickerRecord> for Sticker {
             shadow_offset_x: r.shadow_offset_x,
             shadow_offset_y: r.shadow_offset_y,
             backdrop_blur: r.backdrop_blur,
+            backdrop_dimming: r.backdrop_dimming,
             backdrop_blur_includes_camera: r.backdrop_blur_includes_camera,
             hides_screen: r.hides_screen,
             hides_camera: r.hides_camera,
@@ -244,10 +249,12 @@ pub struct StickerBackdrop {
     /// Blur of the picture behind (or of the camera), pixels.
     pub screen_blur: f64,
     pub camera_blur: f64,
+    pub dimming: f64,
 }
 impl StickerBackdrop {
     fn of(s: &Sticker, visibility: f64) -> Self {
         Self {
+            dimming: s.backdrop_dimming.clamp(0.0, 1.0) * visibility,
             screen_suppression: if s.hides_screen { visibility } else { 0.0 },
             camera_suppression: if s.hides_camera { visibility } else { 0.0 },
             screen_blur: if s.hides_screen { 0.0 } else { s.backdrop_blur.max(0.0) * visibility },
@@ -255,6 +262,7 @@ impl StickerBackdrop {
         }
     }
     fn merge(&mut self, o: Self) {
+        self.dimming = self.dimming.max(o.dimming);
         self.screen_suppression = self.screen_suppression.max(o.screen_suppression);
         self.camera_suppression = self.camera_suppression.max(o.camera_suppression);
         self.screen_blur = self.screen_blur.max(o.screen_blur);
@@ -262,6 +270,7 @@ impl StickerBackdrop {
     }
     fn interpolated(&self, to: &Self, t: f64) -> Self {
         Self {
+            dimming: mix(self.dimming, to.dimming, t),
             screen_suppression: mix(self.screen_suppression, to.screen_suppression, t),
             camera_suppression: mix(self.camera_suppression, to.camera_suppression, t),
             screen_blur: mix(self.screen_blur, to.screen_blur, t),
@@ -270,6 +279,7 @@ impl StickerBackdrop {
     }
     fn min(&self, o: &Self) -> Self {
         Self {
+            dimming: self.dimming.min(o.dimming),
             screen_suppression: self.screen_suppression.min(o.screen_suppression),
             camera_suppression: self.camera_suppression.min(o.camera_suppression),
             screen_blur: self.screen_blur.min(o.screen_blur),
@@ -687,6 +697,31 @@ mod tests {
         assert_eq!(backdrop.screen_blur, 20.0);
         let (_, half) = p.stickers_at(1.1, false);
         assert!(half.screen_blur > 0.0 && half.screen_blur < 20.0);
+    }
+    #[test]
+    fn backdrop_dimming_follows_entry_exit_and_does_not_stack() {
+        let mut p = Project::new("dim", "a.mp4", 10.0, 320, 180, 30.0);
+        let mut a = sticker(1.0, 3.0, "fade");
+        a.backdrop_dimming = 0.6;
+        p.stickers = vec![a.clone()];
+        assert_eq!(p.stickers_at(0.5, false).1.dimming, 0.0);
+        assert_eq!(p.stickers_at(1.0, false).1.dimming, 0.0);
+        let entering = p.stickers_at(1.1, false).1.dimming;
+        assert!(entering > 0.0 && entering < 0.6);
+        assert_eq!(p.stickers_at(2.0, false).1.dimming, 0.6);
+        let leaving = p.stickers_at(3.95, false).1.dimming;
+        assert!(leaving > 0.0 && leaving < 0.6);
+        assert_eq!(p.stickers_at(4.0, false).1.dimming, 0.0);
+        let mut b = a.clone(); b.id = new_id(); b.backdrop_dimming = 0.4;
+        p.stickers.push(b);
+        assert_eq!(p.stickers_at(2.0, false).1.dimming, 0.6);
+        p.stickers[1].start = 4.0; p.stickers[1].backdrop_dimming = 0.6;
+        for time in [3.95, 4.0, 4.1] { assert!((p.stickers_at(time, false).1.dimming - 0.6).abs() < 1e-9); }
+        let old: Sticker = serde_json::from_value(serde_json::json!({"start":0,"duration":2,"sourcePath":"old.png"})).unwrap();
+        assert_eq!(old.backdrop_dimming, 0.0);
+        a.backdrop_dimming = 0.123456789;
+        let saved: Sticker = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        assert_eq!(saved.backdrop_dimming, 0.123456789);
     }
     #[test]
     fn touching_stickers_keep_the_hidden_screen_through_the_handover() {

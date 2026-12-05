@@ -9,7 +9,7 @@ const {outputFiles} = await build({
     builder.onResolve({filter:/^(react\/jsx-runtime|lucide-react)$/},args=>({path:args.path,namespace:"adapter"}));
     builder.onLoad({filter:/.*/,namespace:"adapter"},args=>({contents:args.path==="react/jsx-runtime"
       ? "export const jsx=globalThis.__effectSelectionJsx; export const jsxs=jsx; export const Fragment='fragment';"
-      : ["Camera","ChevronDown","ChevronRight","Expand","Eye","EyeOff","Image","Music","Plus","Scan","Type","Volume2","VolumeX","ZoomIn"].map(name=>`export const ${name}=()=>null;`).join("\n")}));
+      : ["Link2","Camera","ChevronDown","ChevronRight","Expand","Eye","EyeOff","Image","Music","Plus","Scan","Type","Volume2","VolumeX","ZoomIn"].map(name=>`export const ${name}=()=>null;`).join("\n")}));
   }}],
 });
 const {effectSelectionOrder:orderFor, selectTimelineEffects:select, moveSelectedEffects:move,deleteSelectedEffects:remove,newProject,buildEffectTracks,EffectTrackRows}=await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
@@ -99,7 +99,7 @@ test("delete scopes identical IDs to their kind and tolerates legacy missing tra
   assert.equal(remove(p,[ref("zooms","same"),s1]),1);assert.equal(p.stickers.length,1);
 });
 function buttons(node){if(Array.isArray(node))return node.flatMap(buttons);if(!node||typeof node!=="object")return[];return [...(node.type==="button"&&node.props["aria-pressed"]!==undefined?[node]:[]),...buttons(node.props?.children)];}
-function rows(extra={}){return buttons(EffectTrackRows({tracks:buildEffectTracks(fixture(),{}),duration:20,selectedZoom:"z2",selectedEffect:"s1",onSelect(){},onDrag(){},onSeek(){},...extra}));}
+function rows(extra={}){return buttons(EffectTrackRows({tracks:buildEffectTracks(fixture(),{}),pps:40,selectedZoom:"z2",selectedEffect:"s1",onSelect(){},onDrag(){},onSeek(){},...extra}));}
 test("component group selection overrides legacy single selection and exposes aria state",()=>{
   const result=rows({selectedEffects:[z1,c1]});
   assert.deepEqual(result.map(b=>b.props["aria-pressed"]),[true,false,false,true,false,false]);
@@ -126,11 +126,60 @@ test("a clip touching the next one chains into it without a return tail",()=>{
 });
 test("return preview starts after the clip and uses its own temporal width",()=>{
   function nodes(node){if(Array.isArray(node))return node.flatMap(nodes);if(!node||typeof node!=="object")return[];return[node,...nodes(node.props?.children)];}
-  const result=nodes(EffectTrackRows({tracks:buildEffectTracks(fixture(),{}),duration:20,selectedZoom:"",selectedEffect:"",onSelect(){},onDrag(){},onSeek(){}}));
+  const result=nodes(EffectTrackRows({tracks:buildEffectTracks(fixture(),{}),pps:40,selectedZoom:"",selectedEffect:"",onSelect(){},onDrag(){},onSeek(){}}));
   const tail=result.find(n=>n.props?.className==="effect-return-tail screen");
-  assert.ok(tail);assert.equal(tail.props.style.left,"30%");assert.equal(tail.props.style.width,"4%");
+  assert.ok(tail);assert.equal(tail.props.style.left,240);assert.equal(tail.props.style.width,32);
   assert.equal(tail.props["aria-hidden"],"true");assert.equal(tail.props["data-effect-id"],undefined);
   const button=result.find(n=>n.props?.["data-effect-id"]==="s1");
-  assert.equal(button.props.style.width,"15%");assert.equal(button.props.title,"屏幕 3D · 3.0–6.0s");
+  assert.equal(button.props.style.width,120);assert.equal(button.props.title,"屏幕 3D · 3.0–6.0s");
+});
+function allNodes(node) { if(Array.isArray(node))return node.flatMap(allNodes); if(!node||typeof node!=="object")return []; return [node,...allNodes(typeof node.type === 'function' ? node.type(node.props) : node.props?.children)]; }
+function visibleText(node) { if(typeof node==='string')return node; if(Array.isArray(node))return node.map(visibleText).join(''); return node?.props ? visibleText(node.props.children) : ''; }
+test("image clips show thumbnails, effect clips show curves and subtitles show text",()=>{
+  const p=fixture();p.subtitles=[{id:'caption',start:0,duration:3,text:'字幕内容'}];p.music=[{id:'music',start:0,duration:3,name:'Song'}];
+  p.stickers.forEach(s=>s.sourcePath='fixture.png');
+  const tree=EffectTrackRows({tracks:buildEffectTracks(p,{}),pps:40,selectedZoom:'',selectedEffect:'',onSelect(){},onDrag(){},onSeek(){}});
+  for(const button of buttons(tree)) {
+    const subtitle=button.props['data-effect-kind']==='subtitles';
+    const image=button.props['data-effect-kind']==='stickers';
+    assert.equal(visibleText(button), subtitle ? '字幕内容' : '');
+    assert.equal(allNodes(button).some(n=>n.type==='svg'), !subtitle&&!image);
+    assert.equal(allNodes(button).some(n=>n.props.className==='sticker-filmstrip'),image);
+    assert.ok(button.props['aria-label']);assert.ok(button.props.title);
+  }
+  for(const node of allNodes(tree).filter(n=>n.props.className?.startsWith('effect-return-tail')))assert.equal(visibleText(node),'');
+});
+test("single and stacked effect lanes have equal small top and bottom insets",()=>{
+  const p=fixture();p.zooms.push({...p.zooms[0],id:'overlap',start:2.1});
+  const tracks=buildEffectTracks(p,{}), tree=EffectTrackRows({tracks,pps:40,selectedZoom:'',selectedEffect:'',onSelect(){},onDrag(){},onSeek(){}});
+  for(const track of tracks) {
+    for(const button of buttons(tree).filter(b=>b.props['data-effect-kind']===track.kind)) {
+      const header=track.kind==='stickers'?24:0;
+      assert.equal((button.props.style.top-header) % 40,2);assert.equal(button.props.style.height,36);
+      assert.ok(button.props.style.top+button.props.style.height<=track.height-2);
+    }
+  }
+  assert.equal(tracks.find(t=>t.kind==='zooms').height,80);
+});
+test("a video drag translates explicitly selected items without stretching any lane",()=>{
+  const p=fixture();
+  p.subtitles=[{id:"wide",start:0,duration:20,text:"Across both clips"}];
+  const segments=[{id:"a",sourceDuration:2,playbackRate:1},{id:"b",sourceDuration:18,playbackRate:1}];
+  const clipMove={shifts:{},items:orderFor(p).filter(s=>s.kind!=="subtitles"),dx:160};
+  for(const collapsed of [false,true]){
+    const tracks=buildEffectTracks(p,{}).map(track=>({...track,collapsed}));
+    const render=move=>allNodes(EffectTrackRows({tracks,pps:40,clipMove:move,selectedZoom:"",selectedEffect:""}));
+    const before=render(undefined), during=render(clipMove);
+    const boxes=nodes=>nodes.filter(n=>n.props?.style?.left!==undefined && n.props?.style?.width!==undefined);
+    const original=boxes(before), dragged=boxes(during);
+    assert.ok(original.some(n=>n.props.style.width===800),"full-length subtitle");
+    assert.ok(original.some(n=>n.props.style.left===120),"screen motion");
+    for(const [i,node] of original.entries()){
+      const {left,width}=node.props.style;
+      assert.equal(typeof width,"number");
+      assert.equal(dragged[i].props.style.width,width);
+      assert.equal(dragged[i].props.style.left,left+(left>=80?160:0));
+    }
+  }
 });
 console.log(`${count} effect selection and component checks passed.`);

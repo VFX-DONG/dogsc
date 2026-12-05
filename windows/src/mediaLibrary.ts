@@ -4,6 +4,17 @@ import { uid, type LibraryFolder, type MediaAsset, type Project } from "./model"
 import { appendSources } from "./projectSources";
 import { cloneProject } from "./projectClone";
 
+export const RECORDINGS_FOLDER = "system-screen-recordings";
+export const TIMELINES_FOLDER = "system-timelines";
+export const SYSTEM_FOLDERS = [
+  { id: RECORDINGS_FOLDER, name: "屏幕录制", system: true },
+  { id: TIMELINES_FOLDER, name: "时间轨道", system: true },
+] as const;
+export const isSystemFolder = (id: string) => SYSTEM_FOLDERS.some(folder => folder.id === id);
+export function libraryFolders(project: Project | null) {
+  return [...SYSTEM_FOLDERS, ...(project?.libraryFolders || []).filter(folder => !isSystemFolder(folder.id))];
+}
+
 /** Library item ids: workspace takes are listed as `take-<id>` but stored by `<id>`. */
 export const libraryKey = (itemId: string) => itemId.replace(/^take-/, "");
 
@@ -71,6 +82,7 @@ export function createFolder(project: Project, name: string): { project: Project
 }
 
 export function renameFolder(project: Project, id: string, name: string): Project {
+  if (isSystemFolder(id)) return project;
   const clean = name.trim().slice(0, 60);
   if (!clean) throw Error("Folder name cannot be empty");
   const next = cloneProject(project);
@@ -82,6 +94,7 @@ export function renameFolder(project: Project, id: string, name: string): Projec
 
 /** Delete a folder; its items go back to the library root (nothing is deleted). */
 export function deleteFolder(project: Project, id: string): Project {
+  if (isSystemFolder(id)) return project;
   const next = cloneProject(project);
   next.libraryFolders = (next.libraryFolders || []).filter(item => item.id !== id);
   for (const [key, folder] of Object.entries(next.libraryPlacement || {})) if (folder === id) delete next.libraryPlacement![key];
@@ -90,19 +103,20 @@ export function deleteFolder(project: Project, id: string): Project {
 
 /** Move library items into a folder, or to the root with `null`. */
 export function moveToFolder(project: Project, itemIds: readonly string[], folderId: string | null): Project {
-  if (folderId && !project.libraryFolders?.some(item => item.id === folderId)) throw Error(`Unknown folder ${folderId}`);
+  if (folderId && !libraryFolders(project).some(item => item.id === folderId)) throw Error(`Unknown folder ${folderId}`);
   const next = cloneProject(project);
   const placement = next.libraryPlacement ||= {};
   for (const id of itemIds) {
     if (folderId) placement[libraryKey(id)] = folderId;
-    else delete placement[libraryKey(id)];
+    else placement[libraryKey(id)] = ""; // Explicit root overrides a source's default category.
   }
   return next;
 }
 
-export function folderOf(project: Project | null, itemId: string): string | null {
+export function folderOf(project: Project | null, itemId: string, fallback: string | null = null): string | null {
   const folder = project?.libraryPlacement?.[libraryKey(itemId)];
-  return folder && project?.libraryFolders?.some(item => item.id === folder) ? folder : null;
+  if (folder === "") return null;
+  return folder && libraryFolders(project).some(item => item.id === folder) ? folder : fallback;
 }
 
 /** Where a dropped file goes: library only, or library plus the timeline. */
