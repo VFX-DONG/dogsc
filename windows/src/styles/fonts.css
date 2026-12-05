@@ -1,0 +1,33 @@
+/* Bundled UI and subtitle fonts (SIL OFL 1.1; licenses in public/fonts). */
+
+@font-face {
+  font-family: DogSCPuHui;
+  src: url("/fonts/AlibabaPuHuiTi-3-55-Regular.otf") format("opentype");
+  font-weight: 400 650;
+  font-display: swap;
+}
+
+body {
+  font-family: DogSCPuHui, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+
+@font-face {
+  font-family: "Source Han Sans SC";
+  src: url("/fonts/SourceHanSansCN-Regular.otf") format("opentype");
+  font-weight: 100 549;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Source Han Sans SC";
+  src: url("/fonts/SourceHanSansCN-Bold.otf") format("opentype");
+  font-weight: 550 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Smiley Sans";
+  src: url("/fonts/SmileySans-Oblique.ttf.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}

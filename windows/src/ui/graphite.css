@@ -1,43 +1,5 @@
 /* Graphite design system, matched to public/ui-prototype/graphite.
-   Geometry is shared by both themes; dark tokens reproduce the reference. */
-:root {
-  --accent: #e2eaf7;
-  --accent-ink: #345784;
-  --accent-strong: #8baae0;
-  --accent-strong-hover: #9bbce9;
-  --control: #eef1f6;
-  --control-border: #cbd2dd;
-  --selected: #dce6f5;
-  --popup-border: #bac4d3;
-  --viewer: #e8ebf0;
-  --primary-text: #17253b;
-  --playhead: #5f80bb;
-  --font-caption: 11px;
-  --font-control: 12px;
-  font-family: Inter, "Noto Sans SC", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-}
-[data-theme="dark"] {
-  --surface: #1f1f1f;
-  --raised: #282828;
-  --canvas: #191919;
-  --border: #353535;
-  --text: #e5e8f0;
-  --muted: #96999f;
-  --soft: #303030;
-  --accent: #314665;
-  --accent-ink: #adc3e7;
-  --accent-strong: #8baae0;
-  --accent-strong-hover: #9bbce9;
-  --control: #191919;
-  --control-border: #44474c;
-  --selected: #3a3a3a;
-  --popup-border: #484d59;
-  --viewer: #171717;
-  --shadow: 0 16px 48px #0006;
-  --dot: transparent;
-  --playhead: #adc4ed;
-  color-scheme: dark;
-}
+   Palette and typography tokens live in styles/tokens.css. */
 button { transition: background-color 100ms, border-color 100ms, color 100ms; }
 button:not(:disabled):hover { filter: none; }
 :is(button, input, select, textarea, [tabindex]):focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }

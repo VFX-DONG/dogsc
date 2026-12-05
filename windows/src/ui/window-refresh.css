@@ -1,12 +1,4 @@
-/* Final chrome rules. Loaded after every component's base styles in every window. */
-:root[data-theme="light"] {
-  --surface:#ffffff; --raised:#ffffff; --canvas:#f7f9fc; --viewer:#edf2f8;
-  --text:#192333; --muted:#526175; --border:#d8e0eb; --soft:#f0f4fa;
-  --control:#f7f9fc; --control-border:#bdcadd; --selected:#dce9fc;
-  --accent:#e7f0ff; --accent-ink:#1c56ac; --accent-strong:#2867ce; --accent-strong-hover:#1e58b4;
-  --primary-text:#ffffff; --popup-border:#c1cede; --playhead:#2867ce;
-  --shadow:0 12px 40px #19345324; color-scheme:light; color:var(--text);
-}
+/* Final chrome rules (light/dark tokens live in styles/tokens.css). */
 .app, .app > .app-shell { min-width:0; }
 .app-shell .menubar-region > .topbar { display:flex; flex-wrap:nowrap; height:54px; min-height:54px; padding:0 0 0 14px; gap:10px; }
 .topbar .topbar-side { flex-shrink:0; gap:8px; }

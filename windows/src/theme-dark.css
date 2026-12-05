@@ -1,24 +1,6 @@
 /*
- * Dark theme: neutral greys with a blue accent, modelled on Blender's default
- * theme. Loaded last so it replaces the older green-tinted dark overrides.
+ * Dark theme component refinements (palette tokens live in styles/tokens.css).
  */
-[data-theme="dark"] {
-  --surface: #2b2b2b;
-  --raised: #333333;
-  --canvas: #1f1f1f;
-  --border: #3d3d3d;
-  --text: #e3e3e3;
-  --muted: #9a9a9a;
-  --soft: #363636;
-  --accent: #2e4363;
-  --accent-ink: #9cbcec;
-  --accent-strong: #4772b3;
-  --accent-strong-hover: #5682c6;
-  --dot: #2c2c2c;
-  --shadow: 0 4px 18px #00000040;
-  --playhead: #5b8ee0;
-  background: var(--canvas);
-}
 
 /* Chrome */
 [data-theme="dark"] .browser-banner { background: #2a2f38; color: #a9b3c2; }

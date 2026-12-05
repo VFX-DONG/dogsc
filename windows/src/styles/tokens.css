@@ -1,0 +1,116 @@
+/*
+ * DogSC Windows Design Tokens — Single source of truth for typography,
+ * geometry, z-index layers, and light/dark palettes.
+ *
+ * Consolidated from legacy styles.css, theme-dark.css, ui/graphite.css,
+ * and ui/window-refresh.css so future UI work edits one place.
+ */
+
+:root {
+  /* Typography */
+  --font-sans: Inter, "Noto Sans SC", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --font-digits: "Segoe UI", "Segoe UI Variable", DogSCPuHui, sans-serif;
+  --font-caption: 11px;
+  --font-control: 12px;
+
+  /* Radii */
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  /* Z-index layers */
+  --z-dropdown: 60;
+  --z-marker-menu: 70;
+  --z-overlay: 51;
+  --z-gpu-required: 10000;
+  --z-tooltip: 100000;
+
+  /* Timeline geometry (synchronized with TIMELINE_LAYOUT) */
+  --timeline-ruler-height: 30px;
+  --timeline-video-height: 64px;
+  --timeline-marker-height: 36px;
+  --timeline-toolbar-height: 38px;
+  --timeline-status-height: 24px;
+
+  /* Light palette (default) */
+  --surface: #fdfdfd;
+  --raised: #ffffff;
+  --canvas: #f3f6f6;
+  --viewer: #e8ebf0;
+  --border: #e8eaeb;
+  --text: #333638;
+  --muted: #969b9d;
+  --soft: #f2f3f4;
+  --control: #eef1f6;
+  --control-border: #cbd2dd;
+  --selected: #dce6f5;
+  --accent: #e2eaf7;
+  --accent-ink: #345784;
+  --accent-strong: #8baae0;
+  --accent-strong-hover: #9bbce9;
+  --primary-text: #17253b;
+  --popup-border: #bac4d3;
+  --playhead: #5f80bb;
+  --dot: #dce2e1;
+  --shadow: 0 4px 18px #263c3510;
+
+  font-family: var(--font-sans);
+  font-synthesis: none;
+  font-size: 13px;
+  color: var(--text);
+  background: #f2f5f5;
+  color-scheme: light;
+}
+
+/* Explicit light theme (window-refresh calibrated light tokens) */
+:root[data-theme="light"] {
+  --surface: #ffffff;
+  --raised: #ffffff;
+  --canvas: #f7f9fc;
+  --viewer: #edf2f8;
+  --text: #192333;
+  --muted: #526175;
+  --border: #d8e0eb;
+  --soft: #f0f4fa;
+  --control: #f7f9fc;
+  --control-border: #bdcadd;
+  --selected: #dce9fc;
+  --accent: #e7f0ff;
+  --accent-ink: #1c56ac;
+  --accent-strong: #2867ce;
+  --accent-strong-hover: #1e58b4;
+  --primary-text: #ffffff;
+  --popup-border: #c1cede;
+  --playhead: #2867ce;
+  --shadow: 0 12px 40px #19345324;
+  color-scheme: light;
+  color: var(--text);
+}
+
+/* Dark theme (Graphite palette) */
+[data-theme="dark"] {
+  --surface: #1f1f1f;
+  --raised: #282828;
+  --canvas: #191919;
+  --viewer: #171717;
+  --border: #353535;
+  --text: #e5e8f0;
+  --muted: #96999f;
+  --soft: #303030;
+  --control: #191919;
+  --control-border: #44474c;
+  --selected: #3a3a3a;
+  --accent: #314665;
+  --accent-ink: #adc3e7;
+  --accent-strong: #8baae0;
+  --accent-strong-hover: #9bbce9;
+  --primary-text: #17253b;
+  --popup-border: #484d59;
+  --playhead: #adc4ed;
+  --dot: transparent;
+  --shadow: 0 16px 48px #0006;
+  background: var(--canvas);
+  color: var(--text);
+  color-scheme: dark;
+}

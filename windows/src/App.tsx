@@ -1,9 +1,7 @@
-import { TimelineVideoTransitions, VideoTransitionInspector } from "./VideoTransitionControls";
-import { Link2, ListPlus } from "lucide-react";
-import { adoptTake, containingClip, followers, linkGenerated, linkItems, owner, pruneLinks, retainTracks, splitLinks } from "./clipLinks";
+import { adoptTake, followers, linkGenerated, linkItems, pruneLinks, retainTracks, splitLinks } from "./clipLinks";
 import { transitionJoins, setVideoTransition } from "./videoTransitions";
 import { hasAutoZoomActivity, prepareAutoZoom } from "./autoZoom";
-import { AutoZoomButton, AutoZoomConfirmation, type AutoZoomExisting } from "./ui/AutoZoomControls";
+import { AutoZoomConfirmation, type AutoZoomExisting } from "./ui/AutoZoomControls";
 import {
   memo,
   useCallback,
@@ -12,38 +10,30 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { createPortal } from "react-dom";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { open, save, ask } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import EffectInspector, { EasingControls, FocusControls } from "./EffectInspector";
 import { dragTargets, effectEdges, snapEdges } from "./timelineSnap";
-import { ExportFileName } from "./ui/ExportFileName";
-import { changeZoomPhase, zoomPhaseValues, ZoomPhases } from "./ui/ZoomPhases";
 import { DropdownMenu } from "radix-ui";
-import { motionOf, resolveZooms } from "./motion";
+import { motionOf } from "./motion";
 import AppShell from "./layout/AppShell";
-import WindowControls, { dragWindow } from "./ui/WindowControls";
-import ToolbarActions from "./ui/ToolbarActions";
 import { setUiScale, useUiScale } from "./ui/uiScale";
 import { monitorSnapshot } from "./monitorSnapshot";
 import StatusBar, { type StatusItem } from "./layout/StatusBar";
 import { DEFAULT_LAYOUT, OPTIONAL_REGIONS, REGION_LABELS, loadLayout, saveLayout, type EditorLayout, type OptionalRegion } from "./layout/layoutConfig";
 import { t, translateMessage, languagePreference, setLanguagePreference, type LanguagePreference } from "./i18n";
 import useLanguage from "./i18n/useLanguage";
-import { Dialog, IconButton, SegmentedControl } from "./ui/primitives";
-import SettingsDialog, { SupportSheet, type SettingsTab, type ThemePreference, type UpdateState } from "./settings/SettingsDialog";
-import { automaticCheckDue, checkForUpdates, loadUpdatePreferences, saveUpdatePreferences } from "./settings/updates";
+import { IconButton } from "./ui/primitives";
+import SettingsDialog, { SupportSheet, type SettingsTab, type ThemePreference } from "./settings/SettingsDialog";
 import FirstUseGuide, { onboardingCompleted } from "./onboarding/FirstUseGuide";
 import { APP_EDITION, APP_VERSION } from "./appInfo";
 import useEditorPersistence from "./useEditorPersistence";
 import { storePreviewMedia, loadPreviewMedia } from "./editorSession";
 import useTimelineScrub from "./useTimelineScrub";
 import useCaptureConfiguration from "./useCaptureConfiguration";
-import LiveMonitor, { captureTargetLabel } from "./LiveMonitor";
 import useWorkspace, { type WorkspaceProject } from "./useWorkspace";
 import RecorderPanel from "./RecorderPanel";
 import ProjectChooser from "./ProjectChooser";
@@ -55,26 +45,17 @@ import type { StartupRequest } from "./startupRequest";
 import StartupScreen from "./StartupScreen";
 import { loadProjectCover } from "./projectCovers";
 import { timelineCacheRanges } from "./previewCache";
-import { LowFrameRateBadge, PlaybackStats } from "./PlaybackStats";
 import { mediaPreviewArgs, screenTiles, screenZoom } from "./screenGroup";
 import { loadMediaPreview } from "./mediaPreviewQueue";
 import { moveImageLayer } from "./imageLayers";
-import ViewportTools, { type ViewportTool } from "./ui/ViewportTools";
-import CanvasRegionEditor from "./CanvasRegionEditor";
-import CanvasMediaEditor from "./CanvasMediaEditor";
-import FocusPicker from "./FocusPicker";
-import { exportStatus } from "./exportStatus";
-import {batchFileName,loadMode,saveMode,type ExportSettings} from "./exportModes";
-import { OUTPUT_FOLDER, exportFolderLabel, fileNameOf, parentFolder, loadExportMemory, projectFolder, saveExportMemory, exportFileName, SUFFIX_PARTS, type ExportQuality } from "./exportTarget";
-import { addExportRecord, formatSize } from "./exportHistory";
-import { PlaybackHead, PlaybackTime } from "./PlaybackPosition";
+import { type ViewportTool } from "./ui/ViewportTools";
+import { formatSize } from "./exportHistory";
+import { PlaybackHead } from "./PlaybackPosition";
 import { handlePlaybackSpace } from "./playbackShortcut";
 import { createPlaybackClock } from "./playbackClock";
 import { useGpuPreview } from "./useGpuPreview";
 import { trimPreviewTime } from "./linkedContent";
-import SubtitleLayer from "./SubtitleLayer";
 import RulerMarkers, { MARKER_COLORS } from "./RulerMarkers";
-import SubtitleInspector from "./SubtitleInspector";
 import { applySubtitleStyle, makeSubtitle, parseSrt, toSrt, type Subtitle } from "./subtitles";
 import { hasSubtitles, renderSubtitleTrack } from "./subtitleTrack";
 import ProjectResources, { ResourceMenu, type ResourceOverview } from "./ProjectResources";
@@ -82,10 +63,8 @@ import MaterialLibrary, { type LibraryItem, type MediaProperties } from "./Mater
 import { resolveLibraryDeletionIds } from "./libraryIdentity";
 import { unusedMaterialIds } from "./unusedMaterials";
 import { libraryFolders, RECORDINGS_FOLDER, TIMELINES_FOLDER } from "./mediaLibrary";
-import { timelineObjects, timelineFrames, timelineObjectName, timelineContent, sameTimelineContent, objectProject, normalizeTimelineProject, nestCurrentTimeline, commitActiveTimeline, openTimelineObject, assertTimelineInsertion, syncTimelineSources, timelineExportTasks, type ExportTask } from "./timelineObjects";
-import { copyTimeline, pasteTimeline, timelineMaterialId, type TimelineClipboard } from "./timelineClipboard";
-import { runExportQueue, type ExportRun } from "./exportQueue";
-import { TimelineExportPicker } from "./ui/TimelineExportPicker";
+import { timelineObjects, timelineFrames, timelineObjectName, timelineContent, sameTimelineContent, objectProject, normalizeTimelineProject, nestCurrentTimeline, commitActiveTimeline, openTimelineObject, assertTimelineInsertion, syncTimelineSources } from "./timelineObjects";
+import { copyTimeline, pasteTimeline, type TimelineClipboard } from "./timelineClipboard";
 import useClipReorder from "./useClipReorder";
 import useTimelineZoom from "./useTimelineZoom";
 import useTimelineMarquee from "./useTimelineMarquee";
@@ -93,18 +72,29 @@ import { MarkerListPanel, TimelineHoverGuide } from "./TimelineAssist";
 import { recordingMarkerRows } from "./timelineAssistModel";
 import { useTimelineHoverPreview } from "./useTimelineHoverPreview";
 import useLibraryDrop from "./useLibraryDrop";
-import { ObjectColor, setObjectColors } from "./ObjectColor";
-import ClipContextMenu from "./ClipContextMenu";
-import { selectTimelineClips, applyClipPlacementMode } from "./timelineSelection";
+import { setObjectColors } from "./ObjectColor";
+import { selectTimelineClips } from "./timelineSelection";
 import { effectSelectionOrder, selectTimelineEffects, moveSelectedEffects, deleteSelectedEffects, type EffectSelection } from "./effectSelection";
 import { copyEffects, pasteEffects, pasteEffectAttributes, clipboardInsertionTime, type EffectClipboard, type ClipboardPointer } from "./effectClipboard";
-import { pixelsPerSecond, timelineExtent, rulerTicks, filmSamples, visibleFilm } from "./timelineGeometry";
+import { pixelsPerSecond, timelineExtent, rulerTicks } from "./timelineGeometry";
 import { useStableCallback } from "./useStableCallback";
+import { ClipContextMenuHost, type ClipMenuState } from "./editor/ClipContextMenuHost";
+import { EDITOR_TOOLS, PRESET_DEFINITIONS, generateBrowserThumbnails, type Modal, type Panel } from "./editor/constants";
+import { MaterialConfirmDialog, TimelineSaveDialog } from "./editor/EditorDialogs";
+import { EditorInspectorPane } from "./editor/EditorInspectorPane";
+import { ExportDialog } from "./editor/ExportDialog";
+import { GpuRequiredDialog } from "./editor/GpuRequiredDialog";
+import { MemoDialog } from "./editor/MemoDialog";
+import { PreviewStage } from "./editor/PreviewStage";
+import { TimelineToolbar } from "./editor/TimelineToolbar";
+import { TimelineVideoTrack } from "./editor/TimelineVideoTrack";
+import { TopBar } from "./editor/TopBar";
+import { useExportController } from "./editor/useExportController";
+import { useTimelineGestures } from "./editor/useTimelineGestures";
+import { useUpdateChecker } from "./editor/useUpdateChecker";
 
 // Large panels depend on the document and selection, independently of the
 // native playback clock. Keep them stable through unrelated editor updates.
-const MemoEffectInspector = memo(EffectInspector);
-const MemoCanvasInspector = memo(CanvasInspector);
 const MemoEffectTrackRows = memo(EffectTrackRows);
 import { transformLatest } from "./projectTransactions";
 import { cloneProject } from "./projectClone";
@@ -113,12 +103,10 @@ import { clipEnd, clipRanges } from "./model";
 import { closeGap, deleteClips, gaps, insertBlock, moveVideoSelection } from "./timelineGaps";
 import { projectSources, resolveSource, appendSources, removeSource, trimTimelineSegment, setTimelinePlaybackRates, segmentLayout, reorderTimelineSegments } from "./projectSources";
 import { createSceneEvaluator, cropOf, sceneAt } from "./scene";
-import { applyProjectFormat, exportDimensions as formatExportDimensions, projectFormat, setProjectFormat, EXPORT_SCALES } from "./projectFormat";
-import CanvasInspector from "./CanvasInspector";
+import { applyProjectFormat, projectFormat, setProjectFormat } from "./projectFormat";
 import { resolveCanvasRatio } from "./canvasRatio";
 import { backgroundPreview } from "./backgroundPreview";
 import { placeCamera } from "./camera";
-import { segmentDensity } from "./timelineGeometry";
 import { animateTrackOrder, trackPositions } from "./TimelineEffectTracks";
 import { DEFAULT_TRACK_ORDER, disabledTracks, loadTrackOrder, moveTrack, saveTrackOrder, withoutDisabledTracks } from "./trackLayout";
 import { libraryInsertion } from "./useLibraryDrop";
@@ -132,64 +120,19 @@ import {
   type TrackEffect,
 } from "./TimelineEffectTracks";
 import {
-  ArrowRightLeft,
+  ArrowLeft,
   AudioLines,
-  Film,
-  Bookmark,
-  Camera,
-  Check,
-  ChevronDown,
-  CircleHelp,
-  Clapperboard,
-  Radio,
-  PictureInPicture2,
-  Copy,
-  Crop,
-  Expand,
   FileVideo,
-  Folder,
+  Film,
   FolderOpen,
-  Image,
-  Layers,
-  ListVideo,
   LoaderCircle,
-  Magnet,
-  Mic,
-  Minus,
-  Monitor,
   MousePointer2,
-  Move,
-  PanelTop,
-  Pause,
-  Play,
   Plus,
-  Redo2,
   Save,
-  Scan,
-  Scissors,
-  Settings,
-  Share,
-  SkipBack,
-  SkipForward,
-  SlidersHorizontal,
-  Smartphone,
-  Square,
-  StickyNote,
-  Sun,
-  Moon,
-  Trash2,
-  ArrowLeft, Undo2,
-  Upload,
   Video,
-  Type,
   Volume2,
   VolumeX,
   X,
-  ZoomIn,
-  type LucideIcon,
-  ListFilter,
-  ChevronsDownUp,
-  ChevronsUpDown,
 } from "lucide-react";
 import {
   isNative,
@@ -208,89 +151,6 @@ import {
   type Project,
   type Zoom,
 } from "./model";
-type Panel =
-  | "canvas"
-  | "intro"
-  | "motion"
-  | "cursor"
-  | "camera"
-  | "sound"
-  | "screen3d"
-  | "sticker"
-  | "redaction"
-  | "subtitle"
-  | "transition";
-type Modal = "recorder" | "export" | "timeline-save" | "settings" | "memo" | null;
-const backgrounds = [
-  "#e8edea",
-  "#f8f8f6",
-  "#1f2428",
-  "#a6c4e5",
-  "#bdd2bd",
-  "#e9d5ba",
-  "#d8c9e5",
-  "#e6b9b9",
-  "#344e63",
-  "#e7ebf0",
-  "#eec76d",
-  "#c0c9db",
-];
-const tools: { id: Panel; name: string; icon: LucideIcon }[] = [
-  { id: "canvas", name: "画面", icon: Image },
-  { id: "intro", name: "开场", icon: Clapperboard },
-  { id: "motion", name: "运镜", icon: Scan },
-  { id: "cursor", name: "光标", icon: MousePointer2 },
-  { id: "camera", name: "摄像头", icon: Video },
-  { id: "sound", name: "声音", icon: Volume2 },
-  { id: "subtitle", name: "字幕", icon: Type },
-  { id: "transition", name: "转场", icon: ArrowRightLeft },
-];
-function Range({
-  label,
-  value,
-  min = 0,
-  max = 100,
-  step = 1,
-  unit = "",
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min?: number;
-  max?: number;
-  step?: number;
-  unit?: string;
-  onChange: (v: number) => void;
-}) {
-  return (
-    <label className="range-control">
-      <span>
-        {label}
-        <output>
-          {Number(value.toFixed(2))}
-          {unit}
-        </output>
-      </span>
-      <input
-        aria-label={label}
-        type="range"
-        value={value}
-        min={min}
-        max={max}
-        step={step}
-        onChange={(e) => onChange(+e.target.value)}
-      />
-    </label>
-  );
-}
-function Unsupported({ children }: { children: ReactNode }) {
-  return (
-    <div className="unavailable">
-      <CircleHelp size={18} />
-      <p>{children}</p>
-    </div>
-  );
-}
 export default function App({ startup }: { startup?: StartupRequest } = {}) {
   return <EditorApp startup={startup} />;
 }
@@ -363,7 +223,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const [selectedTransition, setSelectedTransition] = useState("");
   const [selectionDomain, setSelectionDomain] = useState<"clips" | "effects" | "mixed">("clips");
   const selectionAnchor = useRef("");
-  const [clipMenu, setClipMenu] = useState<{x: number; y: number; ids: string[]; effects?: EffectSelection[]; targetClip?: string; targetEffect?: EffectSelection; time?: number} | null>(null);
+  const [clipMenu, setClipMenu] = useState<ClipMenuState | null>(null);
   const [libraryReveal, setLibraryReveal] = useState<{id: string; nonce: number} | null>(null);
   const closeClipMenu = useCallback(() => setClipMenu(null), []);
   const selectedClipIds = (project?.segments || []).filter(segment => selectedClips.includes(segment.id)).map(segment => segment.id);
@@ -527,48 +387,13 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     [recording, setRecording] = useState(false),
     [recordStart, setRecordStart] = useState(0),
     [recordTime, setRecordTime] = useState(0);
-  const [batchExport,setBatchExport]=useState(false);
-  const mode=batchExport?"batch":"current";
-  const [profiles,setProfiles]=useState(()=>({current:loadMode("current"),batch:loadMode("batch")}));
-  const {exportScale,audioOnly,videoFormat,gifStart,gifEnd,gifFps,gifWidth,gifLoop,quality:exportQuality,suffix:exportSuffix}=profiles[mode];
-  const changeExportPreferences=(patch:Partial<ExportSettings>)=>{
-    setProfiles(old=>({...old,[mode]:{...old[mode],...patch}}));
-    setExportDone(false);
-  };
-  useEffect(()=>saveMode("current",profiles.current),[profiles.current]);
-  useEffect(()=>saveMode("batch",profiles.batch),[profiles.batch]);
-  const [foldersByMode,setFoldersByMode]=useState({current:"",batch:""});
-  const exportFolder=foldersByMode[mode];
-  const setExportFolder=(folder:string)=>setFoldersByMode(old=>({...old,[mode]:folder}));
-  const
-    [formatSourceId, setFormatSourceId] = useState<string | null>(null),
-    [exportPath, setExportPath] = useState(""),
-    /** File name (no extension) and custom folder of the next export; remembered per project. */
-    [exportName, setExportName] = useState(""),
-    /** Where the next export will be written, versioned by the native side. */
-    [exportTarget, setExportTarget] = useState(""),
-    [exportTargetKey, setExportTargetKey] = useState(0),
-    [exporting, setExporting] = useState(false),
-    [exportProgress, setExportProgress] = useState(0),
-    [exportMessage, setExportMessage] = useState(""),
-    [exportDone, setExportDone] = useState(false);
+  const [formatSourceId, setFormatSourceId] = useState<string | null>(null);
   const selectFormatSource = useCallback((ids: string[]) => setFormatSourceId(ids.length === 1 ? ids[0] : null), []);
-  const exportRun = useRef<ExportRun | null>(null);
   const [timelineName, setTimelineName] = useState(""), [timelineError, setTimelineError] = useState("");
   const [updatingTimeline, setUpdatingTimeline] = useState(false);
-  const [trackExportName,setTrackExportName] = useState("");
-  const [batchIds, setBatchIds] = useState<string[]>([]), [exportedPaths, setExportedPaths] = useState<string[]>([]);
-  const savedTimelines = timelineObjects(project);
   const activeColor = project?.objectColors?.[project.timelineLibrary?.activeId ?? ""];
   const assetColors = useMemo(() => new Map((project?.mediaAssets || []).map(asset =>
     [asset.sourcePath, project?.objectColors?.[asset.id]] as const)), [project?.mediaAssets,project?.objectColors]);
-  const savedTimelineIds = savedTimelines.map(object => object.id).join("|");
-  useEffect(() => {
-    const available = new Set(savedTimelineIds.split("|").filter(Boolean));
-    setBatchIds(ids => ids.every(id => available.has(id)) ? ids : ids.filter(id => available.has(id)));
-  }, [savedTimelineIds]);
-  /** The project's stored cover, shown in the export dialog. */
-  const [exportCover, setExportCover] = useState("");
   const fileRef = useRef<HTMLInputElement>(null),
     projectFileRef = useRef<HTMLInputElement>(null),
     timelineRef = useRef<HTMLDivElement>(null),
@@ -596,6 +421,27 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     if (standalone === "recorder") setRecorderError(message);
     else setToast(message);
   };
+  const {
+    exporting,
+    exportRun,
+    savedTimelines,
+    openExport,
+    resetExportSelection,
+    dialogProps: exportDialogProps,
+  } = useExportController({
+    native,
+    modal,
+    setModal,
+    project,
+    projectRef,
+    projectPath,
+    projectDirectory,
+    timeRef,
+    pause: () => pause(),
+    report,
+    saveTimelineObject: (name) => saveTimelineObject(name),
+    withSubtitleTrack: (p, w, h) => withSubtitleTrack(p, w, h),
+  });
   const capture = useCaptureConfiguration(native, !standalone || standalone === "recorder", report, !standalone);
   // Recording follows the project frame rate; the recorder can still override it
   // until the project format changes or another project opens.
@@ -859,21 +705,6 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
         setPrefsLoaded(true);
       })
       .catch(() => setPrefsLoaded(true));
-    let unlisten: (() => void) | undefined;
-    listen<{
-      progress: number;
-      message?: string;
-      done?: boolean;
-      error?: string;
-      jobId?: string;
-    }>("export-progress", (e) => {
-      const run = exportRun.current;
-      if (!run || e.payload.jobId !== run.jobId || e.payload.done || e.payload.error) return;
-      const progress = Math.max(0, Math.min(1, e.payload.progress || 0));
-      setExportProgress((run.index + progress) / run.total);
-      setExportMessage(`${run.index + 1}/${run.total} · ${run.label} · ${e.payload.message ? exportStatus(e.payload.message) : t("正在处理视频…")}`);
-    }).then((fn) => (unlisten = fn));
-    return () => unlisten?.();
   }, []);
   useEffect(() => {
     if (!recording || recordPaused) return;
@@ -1292,7 +1123,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   }, [gpuEnabled,playbackClock]);
   function applyProject(p: Project, path = "", mediaUrl?: string) {
     editorGeneration.current++;
-    setBatchExport(false); setBatchIds([]);
+    resetExportSelection();
     setPreviewMode("timeline");
     pause();
     setProject(p);
@@ -1409,7 +1240,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
         .then(data => { if (active) setMediaPreviews(cache => ({ ...cache, [source.sourcePath]: {
           thumbnails: data.thumbnails.map(path => path.startsWith("data:") ? path : convertFileSrc(path)), waveform: data.waveform,
         }})); }).catch(() => {});
-      else void generateThumbnails(mediaUrl!, thumbnails => { if (active) setMediaPreviews(cache => ({ ...cache, [source.sourcePath]: { thumbnails, waveform: [] } })); });
+      else void generateBrowserThumbnails(mediaUrl!, thumbnails => { if (active) setMediaPreviews(cache => ({ ...cache, [source.sourcePath]: { thumbnails, waveform: [] } })); });
     }
     return () => { active = false; };
   }, [previewSourcesKey, native, browserMedia]);
@@ -2383,14 +2214,6 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const ratio = project ? resolveCanvasRatio(project.canvas, project.width, project.height) : 16 / 9;
   previewRatio.current = ratio;
   const format = project ? projectFormat(project) : null;
-  const exportFormat = project ? projectFormat(project) : null;
-  const exportFps = videoFormat === "gif" && !audioOnly ? gifFps : exportFormat?.fps ?? 30;
-  const exportDimensions = exportFormat ? formatExportDimensions(exportFormat, videoFormat === "gif" && !audioOnly ? Math.min(exportScale, gifWidth/Math.max(exportFormat.width,exportFormat.height)) : exportScale) : { width: 1920, height: 1080 };
-  const exportTracks=useMemo(()=>modal==="export" && project ? timelineObjects(project).map(object=>{
-    const doc=project.timelineLibrary?.activeId===object.id?project:objectProject(project,object.id);
-    return {id:object.id,name:object.name,color:project.objectColors?.[object.id],duration:totalDuration(doc),format:projectFormat(doc)};
-  }):[],[modal,project]);
-  const exportDuration=batchExport ? exportTracks.reduce((sum,item)=>sum+(batchIds.includes(item.id)?item.duration:0),0) : totalDuration(project);
   const outputProject = useMemo(() => withoutDisabledTracks(project), [project]);
   const evaluate = useMemo(
     () => (outputProject ? createSceneEvaluator(outputProject) : null),
@@ -2490,30 +2313,6 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const canvasBackground = project?.canvas.background.startsWith("image:")
     ? `url("${convertFileSrc(project.canvas.background.slice(6))}") center / cover`
     : backgroundPreview(project?.canvas.background);
-  function newExportRun(total: number): ExportRun {
-    const run = { cancelled: false, jobId: "", index: 0, total: Math.max(1, total), label: "" };
-    exportRun.current = run;
-    setExporting(true); setExportDone(false); setExportProgress(0); setExportedPaths([]); setExportMessage(t("正在准备编码器…"));
-    return run;
-  }
-  async function encodeProject(doc: Project, path: string, run: ExportRun, scale: number, audio: boolean, quality: ExportQuality) {
-    if (run.cancelled) throw Error(t("已取消导出"));
-    const format = projectFormat(doc), gif = path.toLowerCase().endsWith(".gif");
-    if(gif && (!Number.isFinite(gifWidth) || gifWidth<2 || gifWidth>1280 || !Number.isInteger(gifFps) || gifFps<1 || gifFps>20 || !Number.isFinite(gifStart) || !Number.isFinite(gifEnd) || gifStart<0 || gifEnd<=gifStart || Math.min(gifEnd,totalDuration(doc))-gifStart>15)) throw Error(t("GIF需满足：长边不超过1280px、1–20fps，导出范围不超过15秒。"));
-    const size = formatExportDimensions(format, gif ? Math.min(scale, Math.min(1280, gifWidth) / Math.max(format.width, format.height)) : scale);
-    const { width, height } = size, fps = gif ? Math.min(20, Math.max(1, gifFps)) : format.fps;
-    const rendered = withoutDisabledTracks(doc);
-    const prepared = audio ? rendered : await withSubtitleTrack(rendered, width, height);
-    if (gif) { prepared.exportRangeStart = gifStart; prepared.exportRangeEnd = Math.min(gifEnd, totalDuration(doc)); prepared.gifLoop = gifLoop; }
-    if (path.toLowerCase().endsWith(".mp4") && prepared.canvas.background === "transparent") prepared.canvas = { ...prepared.canvas, background: "#000000" };
-    if (run.cancelled) throw Error(t("已取消导出"));
-    run.jobId = uid();
-    setExportMessage(`${run.index + 1}/${run.total} · ${run.label} · ${t("正在准备编码器…")}`);
-    await invoke("export_project", { project: prepared, jobId: run.jobId,
-      options: { outputPath: path, width, height, fps, audioOnly: audio, quality } });
-    if (run.cancelled) throw Error(t("已取消导出"));
-    return { width, height, fps };
-  }
   async function saveTimelineObject(name?: string): Promise<boolean> {
     if (!native || !projectRef.current || exportRun.current || libraryBusy) return false;
     const original = projectRef.current, activeId = original.timelineLibrary?.activeId;
@@ -2567,49 +2366,6 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     setHistory([]); setFuture([]); setSelected(next.segments[0]?.id || "");
     setSelectedEffects([]); setSelectedZoom(""); seek(0); setPreviewMode("timeline");
   }
-  async function beginExport() {
-    if (!projectRef.current || exportRun.current) return;
-    if (!native) { report(t("请在 Windows 桌面应用中导出视频")); return; }
-    if (projectRef.current.timelineLibrary?.activeId && !await saveTimelineObject()) return;
-    setModal("export");
-    let run: ExportRun | null = null;
-    try {
-      const doc = commitActiveTimeline(projectRef.current);
-      const stamp=new Date();
-      const tasks: ExportTask[] = batchExport
-        ? timelineExportTasks(doc,batchIds).map(task=>({...task,name:batchName(doc.name,task.name,projectFormat(task.project),stamp)}))
-        : [{ id: "current", name: exportBaseName(stamp), project: cloneProject(doc) }];
-      if (!tasks.length) throw Error(t("请至少勾选一个时间轨道"));
-      run = newExportRun(tasks.length); rememberExport({});
-      await runExportQueue(tasks, run, async task => {
-        run!.label = task.name;
-        const path = await invoke<string>("export_target", { directory: exportFolder, projectDirectory: exportProjectFolder,
-          name: task.name, extension: audioOnly ? "m4a" : videoFormat });
-        setExportPath(path);
-        const facts = await encodeProject(task.project, path, run!, exportScale, audioOnly, exportQuality);
-        addExportRecord({ path, at: Date.now(), project: doc.name, audioOnly, ...facts, quality: exportQuality, duration: totalDuration(task.project) });
-        setExportedPaths(paths => [...paths, path]);
-        setExportProgress((run!.index + 1) / run!.total);
-        if (task.id === "current" && !audioOnly && exportPackage) {
-          void invoke<string>("save_project_cover", { package: exportPackage, video: path, time: timeRef.current })
-            .then(cover => setExportCover(`${convertFileSrc(cover)}?v=${Date.now()}`)).catch(() => {});
-        }
-      });
-      if (run.cancelled) { setExportMessage(t("已取消导出")); return; }
-      setExportProgress(1); setExportDone(true); setExportMessage(t("导出完成")); setExportTargetKey(key => key + 1);
-    } catch (error) {
-      const message = run?.cancelled ? t("已取消导出") : exportStatus(error instanceof Error ? error.message : String(error));
-      if (!run?.cancelled) report(message);
-      setExportMessage(message);
-    } finally { if (run) { exportRun.current = null; setExporting(false); } }
-  }
-  async function cancelExport() {
-    const run = exportRun.current;
-    if (!run) return;
-    run.cancelled = true;
-    setExportMessage(t("正在取消…"));
-    try { await invoke("cancel_export"); } catch (error) { report(error); }
-  }
   function rulerSeek(e: React.MouseEvent<HTMLElement>) {
     if (!project || duration <= 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
@@ -2656,137 +2412,6 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     pause(); setPreviewMode("timeline");
     seek(clipRanges(next.segments)[toIndex]?.start ?? 0);
   }
-  function beginEffectDrag(
-    e: React.PointerEvent,
-    kind: EffectKind,
-    id: string,
-    edge: "move" | "start" | "end" = "move",
-  ) {
-    if (!projectRef.current || e.button !== 0) return;
-    e.stopPropagation();
-    effectDragClick.current = false;
-    if (edge === "move" && (e.ctrlKey || e.metaKey || e.shiftKey)) return;
-    e.preventDefault();
-    pause();
-    // Alt+drag duplicates: copies are created first and the copies move; the
-    // original project is the undo step (and is restored if nothing moved).
-    const original = cloneProject(projectRef.current);
-    const baseline = cloneProject(projectRef.current);
-    const selectedGroup = edge === "move" && selectedEffects.some(value => value.kind === kind && value.id === id)
-      ? selectedEffects : [{kind,id}];
-    // Copies are prepared up front; whether the drag moves or copies follows the
-    // Alt key throughout the drag (its state on release decides).
-    const copyBase = cloneProject(projectRef.current);
-    let copyId = id;
-    const copyGroup: EffectSelection[] = edge !== "move" ? [] : selectedGroup.flatMap(value => {
-      const list = (copyBase as unknown as Record<string, { id: string }[] | undefined>)[value.kind];
-      const source = list?.find(x => x.id === value.id);
-      if (!list || !source) return [];
-      const copy = { ...structuredClone(source), id: uid() };
-      list.push(copy);
-      if (value.kind === kind && value.id === id) copyId = copy.id;
-      return [{ kind: value.kind, id: copy.id }];
-    });
-    let duplicate = edge === "move" && e.altKey;
-    let group: EffectSelection[] = duplicate ? copyGroup : selectedGroup;
-    const item = baseline[kind]?.find((x) => x.id === id);
-    if (!item) return;
-    const bounds = e.currentTarget
-      .closest(".effect-track")
-      ?.getBoundingClientRect();
-    if (!bounds) return;
-    const finishDrag = beginDragTransaction();
-    const startX = e.clientX;
-    let changed = false;
-    const head = playbackClock.getSnapshot();
-    const mixedIds=edge==="move" && selectionDomain==="mixed" && selectedGroup===selectedEffects ? selectedClipIds : [];
-    const mixedRanges=clipRanges(baseline.segments).filter(r=>mixedIds.includes(r.segment.id));
-    const moving=followers(baseline,mixedIds,selectedGroup);
-    const targets = snap ? dragTargets(baseline,head,pps,moving,mixedIds) : undefined;
-    const copyTargets = snap ? dragTargets(baseline,head,pps) : undefined;
-    const offsets = effectEdges(baseline,selectedGroup).map(t=>t-item.start);
-    const mixedOffsets=[...effectEdges(baseline,moving),...mixedRanges.flatMap(r=>[r.start,r.end])].map(t=>t-item.start);
-    // Pointer events can outpace the display; apply at most one per frame.
-    let pendingMove: PointerEvent | null = null, moveFrame = 0;
-    const move = (event: PointerEvent) => {
-      pendingMove = event;
-      if (!moveFrame) moveFrame = requestAnimationFrame(() => { moveFrame = 0; if (pendingMove) applyMove(pendingMove); pendingMove = null; });
-    };
-    const applyMove = (event: PointerEvent) => {
-      const copying = edge === "move" && event.altKey;
-      const modeChanged = copying !== duplicate;
-      duplicate = copying;
-      group = copying ? copyGroup : selectedGroup;
-      const delta = (event.clientX - startX) / pps,
-        next = cloneProject(copying ? copyBase : baseline),
-        target = next[kind]?.find((x) => x.id === (copying ? copyId : id));
-      if (!target) return;
-      if (!changed && Math.abs(event.clientX - startX) <= 2 && !modeChanged) return;
-      const mixed=!copying && mixedRanges.length>0;
-      if (!changed || modeChanged) {
-        setSelectionDomain(mixed?"mixed":"effects"); setSelectedClips(mixed?mixedIds:[]);
-        setPrimarySelected(mixed?mixedIds[0]:""); setSelectedEffects(group);
-        setPreviewMode("timeline"); setEffectGesture({items:group,edge});
-      }
-      changed = true;
-      if (edge === "move") {
-        const snapped = snapEdges(item.start+delta,mixed?mixedOffsets:offsets,copying ? copyTargets : targets);
-        let actual:number;
-        if(mixed){
-          const dx=Math.max(snapped.value,-Math.min(...mixedOffsets))-item.start;
-          moveVideoSelection(next,mixedIds,mixedRanges[0].start+dx,group);
-          actual=target.start-item.start;
-        }else actual=moveSelectedEffects(next, group, snapped.value - item.start, videoDuration(baseline));
-        setSnapGuide(Math.abs(actual - (snapped.value - item.start)) < 1e-6 ? snapped.guide : null);
-      } else if (edge === "start") {
-        const snapped = snapEdges(item.start + delta,[0],targets),
-          end = item.start + item.duration;
-        const earliest = kind === "music" && "sourceStart" in item ? Math.max(0, item.start - item.sourceStart) : 0;
-        target.start = Math.max(earliest, Math.min(end - 0.05, snapped.value));
-        target.duration = end - target.start;
-        if (kind === "music" && "sourceStart" in target && "sourceStart" in item)
-          target.sourceStart = item.sourceStart + target.start - item.start;
-        setSnapGuide(Math.abs(target.start-snapped.value)<1e-8 ? snapped.guide : null);
-      } else {
-        const snapped = snapEdges(item.start + item.duration + delta,[0],targets);
-        target.duration = Math.max(
-          0.05,
-          Math.min(isContentTrack(kind) ? (kind === "music" && "sourceDuration" in item && "sourceStart" in item ? item.sourceDuration - item.sourceStart : Infinity) : videoDuration(baseline) - item.start, snapped.value - item.start),
-        );
-        setSnapGuide(Math.abs(target.start+target.duration-snapped.value)<1e-8 ? snapped.guide : null);
-      }
-      projectRef.current = next;
-      setProject(next);
-    };
-    const up = (event: Event) => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-      window.removeEventListener("blur", up);
-      if (moveFrame) { cancelAnimationFrame(moveFrame); moveFrame = 0; }
-      if (event.type === "pointerup" && (changed || pendingMove)) applyMove(event as PointerEvent);
-      pendingMove = null;
-      finishDrag();
-      setSnapGuide(null);
-      setEffectGesture(null);
-      if (event.type === "pointercancel" || event.type === "blur") { projectRef.current = original; setProject(original); effectDragClick.current = changed; return; }
-      if (changed) {
-        effectDragClick.current = true;
-        if (duplicate) setToast(t("已复制 {count} 个片段", { count: group.length }));
-        setHistory((h) => [...h.slice(-49), original]);
-        setFuture([]);
-        setDirty(true);
-        dirtyRef.current = true;
-      } else {
-        projectRef.current = original;
-        setProject(original);
-      }
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up, { once: true });
-    window.addEventListener("pointercancel", up, { once: true });
-    window.addEventListener("blur", up, { once: true });
-  }
   function beginDragTransaction() {
     hoverPreview.cancel();
     let release!: () => void;
@@ -2794,104 +2419,40 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     dragCommit.current = pending;
     return () => { if (dragCommit.current === pending) dragCommit.current = null; release(); };
   }
-  function beginTrim(e: React.PointerEvent, id: string, edge: "start" | "end") {
-    if (!projectRef.current || e.button !== 0) return;
-    e.stopPropagation();
-    e.preventDefault();
-    pause();
-    const baseline = cloneProject(projectRef.current),
-      segment = baseline.segments.find((s) => s.id === id);
-    if (!segment) return;
-    const track = e.currentTarget.closest(".video-track");
-    if (!track) return;
-    const finishDrag = beginDragTransaction();
-    setSelected(id);
-    setPreviewMode("timeline");
-    setTrimFeedback({ id, edge, start: segment.sourceStart, end: segment.sourceStart + segment.sourceDuration });
-    const startX = e.clientX;
-    const startTime = timeRef.current;
-    seek(trimPreviewTime(baseline, id, edge));
-    const initialScroll = timelineRef.current?.scrollLeft || 0;
-    let sourceStart = segment.sourceStart,
-      sourceEnd = sourceStart + segment.sourceDuration,
-      changed = false;
-    const applyMove = (event: PointerEvent) => {
-      const delta =
-        ((event.clientX - startX + (timelineRef.current?.scrollLeft || 0) - initialScroll) / pps) *
-        segment.playbackRate;
-      if (!changed && Math.abs(event.clientX - startX) <= 2) return;
-      changed = true;
-      if (edge === "start")
-        sourceStart = Math.max(
-          0,
-          Math.min(
-            segment.sourceStart + segment.sourceDuration - Math.min(segment.sourceDuration,segment.playbackRate/baseline.fps),
-            segment.sourceStart + delta,
-          ),
-        );
-      else
-        sourceEnd = Math.max(
-          segment.sourceStart + Math.min(segment.sourceDuration,segment.playbackRate/baseline.fps),
-          Math.min(
-            resolveSource(baseline, segment).duration,
-            segment.sourceStart + segment.sourceDuration + delta,
-          ),
-        );
-      setTrimFeedback({ id, edge, start: sourceStart, end: sourceEnd });
-      const next = retainTracks(baseline,trimTimelineSegment(baseline, id, sourceStart, sourceEnd));
-      projectRef.current = next;
-      setProject(next);
-      seek(trimPreviewTime(next, id, edge));
-    };
-    // Pointer events arrive faster than frames; one trim per animation frame is enough.
-    let moveFrame = 0, pendingMove: PointerEvent | null = null;
-    const move = (event: PointerEvent) => {
-      pendingMove = event;
-      if (!moveFrame) moveFrame = requestAnimationFrame(() => { moveFrame = 0; const latest = pendingMove; pendingMove = null; if (latest) applyMove(latest); });
-    };
-    const up = async (event: Event) => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-      window.removeEventListener("blur", up);
-      cancelAnimationFrame(moveFrame); moveFrame = 0;
-      if (event.type === "pointerup" && pendingMove) { const latest = pendingMove; pendingMove = null; applyMove(latest); }
-      pendingMove = null;
-      setTrimFeedback(null);
-      if (event.type !== "pointerup") {
-        projectRef.current = baseline; setProject(baseline); seek(startTime); finishDrag(); return;
-      }
-      if (!changed) { finishDrag(); return; }
-      try {
-        if (native) {
-          const updated = await invoke<Project>("edit_project", {
-            project: baseline,
-            action: { type: "trim", segmentId: id, sourceStart, sourceEnd },
-          });
-          retainTracks(baseline,updated);
-          setProject(updated);
-          projectRef.current = updated;
-        }
-        setHistory((h) => [...h.slice(-49), baseline]);
-        setFuture([]);
-        setSelected(id);
-        setDirty(true);
-        dirtyRef.current = true;
-        seek(trimPreviewTime(projectRef.current!, id, edge));
-      } catch (error) {
-        setProject(baseline);
-        projectRef.current = baseline;
-        seek(startTime);
-        report(error);
-      } finally { finishDrag(); }
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up, { once: true });
-    window.addEventListener("pointercancel", up, { once: true });
-    window.addEventListener("blur", up, { once: true });
-  }
+  const { beginEffectDrag, beginTrim } = useTimelineGestures({
+    native,
+    pps,
+    snap,
+    projectRef,
+    timeRef,
+    dirtyRef,
+    timelineRef,
+    effectDragClick,
+    playbackClock,
+    selectionDomain,
+    selectedClipIds,
+    selectedEffects,
+    beginDragTransaction,
+    pause,
+    seek,
+    report,
+    setProject,
+    setHistory,
+    setFuture,
+    setDirty,
+    setSelected,
+    setPrimarySelected,
+    setSelectedClips,
+    setSelectedEffects,
+    setSelectionDomain,
+    setPreviewMode,
+    setSnapGuide,
+    setEffectGesture,
+    setTrimFeedback,
+    setToast,
+  });
   const title =
-    tools.find((t) => t.id === panel)?.name ||
+    EDITOR_TOOLS.find((item) => item.id === panel)?.name ||
     (
       {
         screen3d: t("运镜 · 屏幕 3D"),
@@ -2972,57 +2533,6 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     pause();
 
   }
-  /** The file name (no extension) with the chosen facts. */
-  const activeExportTrack = savedTimelines.find(object => object.id === project?.timelineLibrary?.activeId);
-  const exportInputName = activeExportTrack
-    ? trackExportName || activeExportTrack.name
-    : exportName || project?.name || "";
-  const exportBaseName = (date: Date) => exportFileName(exportInputName, exportSuffix, {
-    width: exportDimensions.width, height: exportDimensions.height, fps: exportFps,
-    qualityLabel: exportQuality === "compact" ? t("小体积") : t("高画质"), audioOnly, date,
-  });
-  function batchName(projectName:string,trackName:string,format:ReturnType<typeof projectFormat>,date:Date){
-    const gif=!audioOnly && videoFormat==="gif";
-    const scale=gif?Math.min(exportScale,Math.min(1280,gifWidth)/Math.max(format.width,format.height)):exportScale;
-    return batchFileName(projectName,trackName,profiles.batch,{
-      ...formatExportDimensions(format,scale),fps:gif?gifFps:format.fps,
-      qualityLabel:exportQuality==="compact"?t("体积优先"):t("画面均衡"),audioOnly,date
-    });
-  }
-  const nameParts={resolution:t("分辨率"),fps:t("帧率"),quality:t("画质"),date:t("日期时间")};
-  const previewStamp=new Date();
-  const batchRows=batchExport && modal==="export" && project ? exportTracks.map(item=>({
-    ...item,filename:batchName(project.name,item.name,item.format,previewStamp)+"."+(audioOnly?"m4a":videoFormat)
-  })):[];
-  const sampleName=(batchRows.find(item=>batchIds.includes(item.id))||batchRows[0])?.filename;
-
-  const exportBaseNow = modal === "export" && project ? exportBaseName(new Date()) : "";
-  const exportProjectFolder = projectFolder(projectDirectory, projectPath);
-  useEffect(() => {
-    setExportTarget("");
-    if (modal !== "export" || !project || !native) return;
-    let active = true;
-    const timer = setTimeout(() => {
-      invoke<string>("export_target", { directory: exportFolder, projectDirectory: exportProjectFolder, name: exportBaseNow, extension: audioOnly ? "m4a" : videoFormat })
-        .then(path => { if (active) setExportTarget(path); })
-        .catch(() => { if (active) setExportTarget(""); });
-    }, 200);
-    return () => { active = false; clearTimeout(timer); };
-  }, [modal, native, exportBaseNow, exportFolder, exportProjectFolder, audioOnly, videoFormat, exportTargetKey, project?.name]);
-  const rememberExport = (memory: { name?: string; folder?: string }) => {
-    if (!project) return;
-    const id=batchExport ? project.id+"/batch" : project.id;
-    saveExportMemory(id,project.name,{name:batchExport?undefined:exportName,folder:exportFolder,...memory});
-  };
-  const exportPackage = projectPath || (typeof project?.workspaceProjectPath === "string" ? project.workspaceProjectPath : "");
-  useEffect(() => {
-    if (modal !== "export" || !native || !exportPackage) { setExportCover(""); return; }
-    let active = true;
-    invoke<string | null>("project_cover_image", { package: exportPackage })
-      .then(path => { if (active) setExportCover(path ? `${convertFileSrc(path)}?v=${Date.now()}` : ""); })
-      .catch(() => { if (active) setExportCover(""); });
-    return () => { active = false; };
-  }, [modal, native, exportPackage]);
   const activeSnapGuide = clipReorder.drag?.guide ?? snapGuide;
   const ticks = useMemo(
     () => rulerTicks(extent, pps),
@@ -3035,21 +2545,9 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const [supportOpen, setSupportOpen] = useState(false);
   const [languagePref, setLanguagePref] = useState<LanguagePreference>(languagePreference);
   const [guide, setGuide] = useState<null | "first" | "replay">(() => !standalone && !onboardingCompleted() ? "first" : null);
-  const [updateState, setUpdateState] = useState<UpdateState>(() => ({ checking: false, automatic: loadUpdatePreferences().automatic }));
+  const { updateState, runUpdateCheck, setAutomaticUpdate } = useUpdateChecker({ native, standalone, onNotify: setToast });
   const uiScale = useUiScale();
   const openSettings = (tab: SettingsTab = "general") => { setSettingsTab(tab); setModal("settings"); };
-  const openExport = (ids: string[] = []) => {
-    if (!project) return;
-    setBatchExport(ids.length > 0);
-    if(ids.length) setBatchIds(ids);
-    const memory=loadExportMemory(project.id);
-    setExportName(memory.name||project.name);
-    setFoldersByMode({current:memory.folder||"",batch:loadExportMemory(project.id+"/batch").folder||""});
-    setTrackExportName("");
-    pause();
-    setExportDone(false); setExportMessage(""); setExportedPaths([]);
-    setModal("export");
-  };
   const openUrl = (url: string) => {
     if (native) void invoke("plugin:opener|open_url", { url }).catch(report);
     else window.open(url, "_blank", "noopener,noreferrer");
@@ -3057,30 +2555,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const changeLanguage = (value: LanguagePreference) => { setLanguagePreference(value); setLanguagePref(value); };
   const toggleRegion = (region: OptionalRegion) => updateLayout({ ...editorLayout, visible: { ...editorLayout.visible, [region]: !editorLayout.visible[region] } });
   const startGuide = () => { setModal(null); setPresetOpen(false); setGuide("replay"); };
-  const runUpdateCheck = useCallback(async (manual: boolean) => {
-    setUpdateState(state => ({ ...state, checking: true, error: undefined }));
-    try {
-      const result = await checkForUpdates();
-      saveUpdatePreferences({ ...loadUpdatePreferences(), lastCheck: result.checkedAt });
-      setUpdateState(state => ({ ...state, checking: false, result }));
-      if (!manual && result.status === "available") setToast(t("发现 DogSC 新版本 {version}，可在「设置 › 关于」中下载。", { version: result.release.version }));
-    } catch (error) {
-      const message = translateMessage(error instanceof Error ? error.message : String(error));
-      setUpdateState(state => ({ ...state, checking: false, error: manual ? (/fetch|network/i.test(message) ? t("无法连接 GitHub，请检查网络后重试。") : message) : undefined }));
-    }
-  }, []);
-  useEffect(() => {
-    if (!native || standalone || !automaticCheckDue(loadUpdatePreferences())) return;
-    const timer = setTimeout(() => void runUpdateCheck(false), 8000);
-    return () => clearTimeout(timer);
-  }, [native, standalone, runUpdateCheck]);
-  const presetItems = [
-    { id: "minimal", name: t("简洁画面") },
-    { id: "warm", name: t("暖色演示") },
-    { id: "dark", name: t("深色工作台") },
-    { id: "save", name: t("保存当前预设") },
-    { id: "saved", name: t("应用我的预设") },
-  ];
+  const presetItems = PRESET_DEFINITIONS.map((item) => ({ id: item.id, name: t(item.name) }));
   const selectedClipIndex = project?.segments.findIndex((s) => s.id === selected) ?? -1;
   const statusStart: StatusItem[] = [
     ...(recording ? [{ id: "recording", tone: "recording" as const, content: <><span className="status-dot" />{recordPaused ? t("录制已暂停") : t("正在录制")} {timecode(recordTime)}</> }] : []),
@@ -3100,79 +2575,13 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     ...(updateState.result?.status === "available" ? [{ id: "update", tone: "warning" as const, content: <button type="button" className="status-link" onClick={() => openSettings("about")}>{t("新版本 {version}", { version: updateState.result.release.version })}</button> }] : []),
     { id: "version", tone: "muted", content: `${APP_EDITION} ${APP_VERSION}` },
   ];
-  const exportControls = modal === "export" && project ? (<>
-    {batchExport && <fieldset className="batch-naming" disabled={exporting}>
-      <legend>{t("文件名拼接")}</legend>
-      <div>
-        <label><input type="checkbox" checked={profiles.batch.projectPrefix} onChange={e=>changeExportPreferences({projectPrefix:e.target.checked})}/>{t("项目名称")}</label>
-        <span className="batch-track-name">{t("轨道名称")}</span>
-        {SUFFIX_PARTS.map(part=>{
-          const unavailable=(audioOnly && part!=="date") || (videoFormat!=="mp4" && part==="quality");
-          return <label key={part}><input type="checkbox" disabled={unavailable} checked={!unavailable && !!exportSuffix[part]}
-            onChange={e=>changeExportPreferences({suffix:{...exportSuffix,[part]:e.target.checked}})}/>{nameParts[part]}</label>;
-        })}
-      </div>
-      {sampleName && <output title={sampleName}>{sampleName}</output>}
-    </fieldset>}
-    <button
-      className="export-destination"
-      title={t("选择保存文件夹")}
-      onClick={async () => {
-        if (!native) return;
-        const folder = await open({ directory: true, defaultPath: exportTarget ? parentFolder(exportTarget) : undefined });
-        if (typeof folder === "string" && folder) { setExportFolder(folder); rememberExport({ folder }); }
-      }}
-      disabled={exporting}
-    >
-      <Folder size={17} />
-      <span>{exportTarget ? parentFolder(exportTarget) : exportFolderLabel(exportFolder, exportProjectFolder)}</span>
-      <ChevronDown size={15} />
-    </button>
-    {exportFolder && (
-      <button className="text-button export-folder-reset" disabled={exporting}
-        onClick={() => { setExportFolder(""); rememberExport({ folder: "" }); }}>
-        {t("改回项目的“{folder}”文件夹", { folder: OUTPUT_FOLDER })}
-      </button>
-    )}
-    <h3>{t("输出比例")}</h3>
-    <SegmentedControl className="export-choices resolution" label={t("输出比例")} value={String(exportScale)}
-      onChange={value => changeExportPreferences({exportScale:Number(value)})} disabled={audioOnly || exporting}
-      options={EXPORT_SCALES.map(scale => ({ value: String(scale), label: scale === 1 ? t("100% 原尺寸") : `${scale * 100}%` }))} />
-    <h3>{t("画质")}</h3>
-    <SegmentedControl className="export-choices quality" label={t("画质")} value={exportQuality}
-      onChange={quality => changeExportPreferences({ quality })} disabled={audioOnly || exporting || videoFormat !== "mp4"}
-      options={([
-        ["balanced", t("画面均衡"), t("高码率，适合存档与再剪辑")],
-        ["compact", t("体积优先"), t("约一半大小，适合分享")],
-      ] as const).map(([value, label, hint]) => ({ value, label, title: hint }))} />
-    {videoFormat === "gif" && !audioOnly && <div className="gif-options">
-        <p>{t("GIF 上限：长边 1280 px、20 fps、15 秒，不含音频。")}</p>
-        <label>{t("长边像素")}<input type="number" aria-label={t("GIF 长边像素")} min={2} max={1280} value={gifWidth} onChange={e => changeExportPreferences({gifWidth:Number(e.target.value)})} /></label>
-        <label>FPS<input type="number" aria-label="GIF FPS" min={1} max={20} value={gifFps} onChange={e => changeExportPreferences({gifFps:Number(e.target.value)})} /></label>
-        <label>{t("开始时间")}<input type="number" aria-label={t("GIF 开始时间")} step="any" min={0} value={gifStart} onChange={e => changeExportPreferences({gifStart:Number(e.target.value)})} /></label>
-        <label>{t("结束时间")}<input type="number" aria-label={t("GIF 结束时间")} step="any" min={0} value={Math.min(gifEnd, exportDuration)} onChange={e => changeExportPreferences({gifEnd:Number(e.target.value)})} /></label>
-        <label><input type="checkbox" checked={gifLoop} onChange={e => changeExportPreferences({gifLoop:e.target.checked})} />{t("循环播放")}</label>
-        <p>{t("GIF 仅支持全透明；半透明边缘会转换为透明或不透明。")}</p>
-      </div>}
-      {videoFormat === "mp4" && !audioOnly && project.canvas.background === "transparent" && <p className="fine-print">{t("MP4 不保留透明，透明区域填充黑色；保留透明请选择 MOV。")}</p>}
-      {!batchExport && <p className="fine-print">{t("分辨率与帧率跟随项目规格，可在右侧画面栏修改。")}</p>}
-  </>) : null;
   return (
     <div
       className={`app ${standalone ? "standalone" : ""} ${standalone === "memo" ? "memo-window" : ""} ${standalone === "recorder" ? "recorder-window" : ""}`}
       style={{ "--memo-opacity": memoOpacity, "--timeline-height": timelineHeight ? `${timelineHeight}px` : undefined } as React.CSSProperties}
     >
       {startupPending && <StartupScreen message="正在加载编辑器…" />}
-      {gpuMissing !== null && (
-        <div className="gpu-required" role="alertdialog" aria-modal="true">
-          <div className="gpu-required-card">
-            <h2>{t("DogSC 需要 NVIDIA 显卡")}</h2>
-            <p>{t("没有检测到 NVIDIA 显卡（当前显卡：{adapter}）。DogSC 的预览、播放与导出都在 NVIDIA 显卡上完成（硬件解码、合成与 NVENC 编码），没有 NVIDIA 显卡无法使用。", { adapter: gpuMissing })}</p>
-            <p className="gpu-required-hint">{t("如果这台电脑装有 NVIDIA 显卡，请安装或更新 NVIDIA 驱动后重新打开 DogSC；笔记本请在 Windows 图形设置中让 DogSC 使用高性能显卡。")}</p>
-            <button type="button" className="button primary" onClick={() => void getCurrentWindow().destroy()}>{t("退出 DogSC")}</button>
-          </div>
-        </div>
-      )}
+      {gpuMissing !== null && <GpuRequiredDialog adapter={gpuMissing} />}
       <input
         ref={fileRef}
         type="file"
@@ -3207,111 +2616,50 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
         }}
       />
       {!standalone && <AppShell layout={editorLayout} onLayoutChange={updateLayout}
-        menuBar={<div className="menubar-region">
-          <header className="topbar" onMouseDown={dragWindow}>
-            <div className="topbar-side">
-              <button className="button graphite-project-button" onClick={() => setHubOpen(true)} disabled={recording}>
-                <FolderOpen size={15} />{t("项目管理")}
-              </button>
-              <div className="undo-group">
-                <IconButton
-                  icon={Undo2}
-                  label={t("撤销 Ctrl+Z")}
-                  onClick={undo}
-                  disabled={!history.length}
-                />
-                <IconButton
-                  icon={Redo2}
-                  label={t("重做 Ctrl+Shift+Z")}
-                  onClick={redo}
-                  disabled={!future.length}
-                />
-              </div>
-              <button
-                className="button subtle"
-                onClick={() => setPresetOpen(!presetOpen)}
-                disabled={!project}
-              >
-                <Layers size={15} />
-                {t("场景预设")}
-                <ChevronDown size={11} />
-              </button>
-            </div>
-            <div className="topbar-center">
-              <div className="project-title">
-                {project ? (
-                  <input
-                    aria-label={t("项目名称")}
-                    value={project.name}
-                    onChange={(e) =>
-                      edit((p) => {
-                        p.name = e.target.value;
-                      })
-                    }
-                  />
-                ) : (
-                  <span>
-                    {workspace.state.current?.name || <>DogSC <span className="title-dot">·</span> {t("录屏与剪辑")}</>}
-                  </span>
-                )}
-                {dirty && <span className="unsaved" title={t("正在自动保存…")} />}
-              </div>
-            </div>
-            <div className="topbar-side end">
-              {project && native && <span className="graphite-save-state"><Check size={13} />{dirty ? t("正在自动保存…") : t("已保存")}</span>}
-              {pendingRecordings.length > 0 && <button className="button pending-recording" disabled={appendBusy} onClick={async () => {
-                const pending = pendingRecordings[0];
-                try { await appendRecording(pending); setPendingRecordings(items => items.filter(item => item !== pending)); } catch (error) { report(error); }
-              }}><Video size={15} />{t("加入新录制 ({count})", { count: pendingRecordings.length })}</button>}
-              <button
-                className="button export-button"
-                data-tour="export"
-                disabled={!project}
-                onClick={()=>openExport()}
-              >
-                <Share size={16} />
-                {t("导出视频")}
-              </button>
-              <ToolbarActions items={[
-                { label: t("保存项目"), disabled: !project, action: () => void saveProject() },
-                { label: t("打开工程文件夹"), action: () => void openProject() },
-                { label: t("复制所选片段"), disabled: !selectedEffects.length && !selectedClipIds.length, action: () => copyTimelineSelection() },
-                { label: t("粘贴片段"), disabled: !timelineClipboard.current, action: () => void pasteTimelineSelection() },
-                { label: t("粘贴效果属性"), disabled: !effectClipboard.current || !selectedEffects.length, action: () => void pasteTimelineEffects(true) },
-                { label: t("录制备忘录"), action: () => { if (native) void invoke("open_memo_window").catch(report); else setModal("memo"); } },
-                { label: t("添加录制标记"), disabled: !recording, action: () => void recordingMarker() },
-              ]} />
-              <IconButton
-                icon={Settings}
-                label={t("设置")}
-                onClick={() => openSettings("editor")}
-              />
-              <IconButton
-                icon={theme === "light" ? Sun : Moon}
-                label={t("切换外观")}
-                onClick={() => setTheme(theme === "light" ? "dark" : "light")}
-              />
-            </div>
-            <WindowControls />
-          </header>
-          {!native && (
-            <div className="browser-banner">
-              <Monitor size={13} /> {t("浏览器界面预览")}{" "}
-              <span>
-                {t("可导入本地视频进行剪辑；录制与成片导出需要 Windows 桌面应用。")}
-              </span>
-            </div>
-          )}
-          {presetOpen && (
-            <div className="preset-menu">
-              {presetItems.map((p) => (
-                <button key={p.id} onClick={() => applyPreset(p.id)}>
-                  {t(p.name)}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>}
+        menuBar={
+          <TopBar
+            native={native}
+            project={project}
+            workspaceName={workspace.state.current?.name}
+            dirty={dirty}
+            recording={recording}
+            canUndo={history.length > 0}
+            canRedo={future.length > 0}
+            presetOpen={presetOpen}
+            presetItems={presetItems}
+            pendingRecordingsCount={pendingRecordings.length}
+            appendBusy={appendBusy}
+            canCopySelection={selectedEffects.length > 0 || selectedClipIds.length > 0}
+            canPasteSelection={!!timelineClipboard.current}
+            canPasteEffectAttributes={!!effectClipboard.current && selectedEffects.length > 0}
+            theme={theme}
+            onOpenHub={() => setHubOpen(true)}
+            onUndo={undo}
+            onRedo={redo}
+            onTogglePreset={() => setPresetOpen(!presetOpen)}
+            onApplyPreset={applyPreset}
+            onRenameProject={(name) => edit((p) => { p.name = name; })}
+            onAppendPendingRecording={async () => {
+              const pending = pendingRecordings[0];
+              try {
+                await appendRecording(pending);
+                setPendingRecordings(items => items.filter(item => item !== pending));
+              } catch (error) {
+                report(error);
+              }
+            }}
+            onOpenExport={() => openExport()}
+            onSaveProject={() => void saveProject()}
+            onOpenProject={() => void openProject()}
+            onCopySelection={() => copyTimelineSelection()}
+            onPasteSelection={() => void pasteTimelineSelection()}
+            onPasteEffectAttributes={() => void pasteTimelineEffects(true)}
+            onOpenMemo={() => { if (native) void invoke("open_memo_window").catch(report); else setModal("memo"); }}
+            onRecordingMarker={() => void recordingMarker()}
+            onOpenSettings={() => openSettings("editor")}
+            onToggleTheme={() => setTheme(theme === "light" ? "dark" : "light")}
+          />
+        }
         library={
           <MaterialLibrary colors={project?.objectColors} onColor={markObjects} revealRequest={libraryReveal} onSelectionChange={selectFormatSource} menuActions={<ResourceMenu disabled={!native || !project || recording || exporting || libraryBusy} onOverview={() => { pause(); setResourcesOpen("overview"); }} onClean={() => { void cleanUnusedMaterials().catch(report); }} onOpen={openResourceDirectory}/>} actions={<>
             <button className="button" onClick={importVideo} title={t("导入视频…")}>
@@ -3330,225 +2678,134 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
           onMoveItems={async (ids, folderId) => edit(p => { Object.assign(p, moveToFolder(p, ids, folderId)); })} onWidthChange={setLibraryWidth} onDeleteItems={deleteMaterials} onError={report} items={libraryItems} onPointerDragStart={libraryDrop.startPointerDrag} />
         }
         viewer={
-          <section className={`preview-area ${showLive ? "showing-live" : ""}`}>
-            <div className={`preview-stage ${showCanvasFrame ? "" : "hide-canvas-frame"} ${libraryDrop.previewActive ? "library-drop-active" : ""}`} ref={previewStageRef} {...libraryDrop.previewHandlers}>
-              {project && !showLive && <ViewportTools value={viewportTool} onChange={setViewportTool} disabled={playing}/>}
-              {showStats && <PlaybackStats stats={gpuPreview.stats} playing={playing} expectedFps={project?.fps || 30} onClose={() => setShowStats(false)} />}
-              {playing && !showLive && <LowFrameRateBadge stats={gpuPreview.stats} expectedFps={project?.fps || 30} />}
-              {libraryDrop.previewActive && <div className="preview-drop-hint">{t("松开加入时间轴 · 自动适应项目")}</div>}
-              <LiveMonitor native={native} config={capture.config} visible={!standalone && showLive && pageVisible}
-                sourceName={captureTargetLabel(capture.config, capture.sources)}
-                sources={capture.sources} locked={recording}
-                onSourceChange={id => { void capture.update({ ...capture.config, sourceId: id, sourceKind: "display", region: undefined }).catch(report); }}
-                onSelect={() => { void openRecorder(); }} />
-              {project ? (
-                // The GPU frame shows through this box below the editing overlays.
-                <div className="canvas-fit" style={{ aspectRatio: ratio, width: canvasWidth, height: canvasHeight }}>
-                  <div className={`video-canvas ${gpuPreview.active ? "gpu-active" : ""}`} ref={setGpuCanvas}
-                    style={{ background: gpuPreview.active ? undefined : canvasBackground }}>
-                    {!gpuEnabled
-                      ? <div className="preview-notice">{t("预览需要 DogSC 桌面版与 NVIDIA 显卡")}</div>
-                      : gpuPreview.error && <div className="preview-notice is-error" role="alert">{t("GPU 预览出错：{error}", { error: translateMessage(gpuPreview.error) })}</div>}
-                    {!playing && !showLive && viewportTool && <CanvasMediaEditor mode={viewportTool} onExit={()=>setViewportTool(null)} project={outputProject || project} time={time} width={canvasWidth} height={canvasHeight} selected={selectionDomain === "effects" ? selectedEffectId : selected}
-                      edit={edit} editLive={editLive} onSelect={(kind,id)=>{setFormatSourceId(null);if(kind==='image'){setSelectionDomain("effects");setSelectedEffects([{kind:"stickers",id}]);setSelectedEffectId(id);setPanel("sticker");}else{setSelectionDomain("clips");setSelected(id);setPanel("canvas");}}} />}
-                    {!playing && !showLive && viewportTool === "transform" && <CanvasRegionEditor project={outputProject || project} time={time} width={canvasWidth} height={canvasHeight} editLive={editLive} id={panel === "motion" ? selectedZoom : selectedEffectId} kind={panel === "redaction" ? "redactions" : panel === "camera" ? (project.cameraMotions?.some(m=>m.id===selectedEffectId) ? "cameraMotions" : "camera") : panel === "screen3d" ? "screenMotions" : panel === "motion" && zoom ? "zooms" : null} />}
-                    {!playing && <SubtitleLayer project={outputProject || project} time={previewTime} width={canvasWidth} height={canvasHeight}
-                      drawText={!gpuEnabled || canvasSubtitles} interactive={subtitleInteractive} selectedId={selectedEffectId} editingId={editingSubtitle}
-                      showActive={panel==="subtitle"}
-                      onSelect={id => { setSelectionDomain("effects"); setSelectedEffects([{ kind: "subtitles", id }]); setSelectedEffectId(id); setPanel("subtitle"); }}
-                      onEdit={setEditingSubtitle} onChange={changeSubtitle} />}
-                  </div>
-                </div>
-              ) : (
-                <div className="empty-preview">
-                  <div className="empty-landscape">
-                    <img src="/soft-light.png" alt={t("柔和山景背景")} />
-                    <div className="empty-icon">
-                      <Monitor size={37} />
-                    </div>
-                  </div>
-                  <h1>{t("每一次演示，都值得更精彩")}</h1>
-                  <p>{t("录下灵感，用细腻的运镜讲好每个细节。")}</p>
-                  <div>
-                    <button className="button record-button" onClick={openRecorder}>
-                      <span className="record-dot" aria-hidden />
-                      {t("开始录制")}
-                    </button>
-                    <button className="button" onClick={importVideo}>
-                      <Upload size={16} />
-                      {t("导入视频")}
-                    </button>
-                  </div>
-                  <span className="empty-hint">
-                    {t("支持 MP4、MOV、MKV、WebM 等常见视频格式")}
-                  </span>
-                </div>
-              )}
-            </div>
-          </section>
+          <PreviewStage
+            native={native}
+            standalone={standalone}
+            project={project}
+            outputProject={outputProject}
+            showLive={showLive}
+            pageVisible={pageVisible}
+            showCanvasFrame={showCanvasFrame}
+            playing={playing}
+            recording={recording}
+            gpuEnabled={gpuEnabled}
+            gpuPreviewActive={gpuPreview.active}
+            gpuPreviewError={gpuPreview.error}
+            gpuPreviewStats={gpuPreview.stats}
+            showStats={showStats}
+            previewStageRef={previewStageRef}
+            previewDropActive={libraryDrop.previewActive}
+            previewDropHandlers={libraryDrop.previewHandlers}
+            captureConfig={capture.config}
+            captureSources={capture.sources}
+            viewportTool={viewportTool}
+            ratio={ratio}
+            canvasWidth={canvasWidth}
+            canvasHeight={canvasHeight}
+            canvasBackground={canvasBackground}
+            time={time}
+            previewTime={previewTime}
+            selectionDomain={selectionDomain}
+            selected={selected}
+            selectedEffectId={selectedEffectId}
+            selectedZoom={selectedZoom}
+            panel={panel}
+            zoom={zoom}
+            canvasSubtitles={canvasSubtitles}
+            subtitleInteractive={subtitleInteractive}
+            editingSubtitle={editingSubtitle}
+            onViewportToolChange={setViewportTool}
+            onCloseStats={() => setShowStats(false)}
+            onCaptureSourceChange={(id) => {
+              void capture
+                .update({ ...capture.config, sourceId: id, sourceKind: "display", region: undefined })
+                .catch(report);
+            }}
+            onOpenRecorder={() => { void openRecorder(); }}
+            onImportVideo={importVideo}
+            onSetGpuCanvas={setGpuCanvas}
+            onEdit={edit}
+            onEditLive={editLive}
+            onSelectMedia={(kind, id) => {
+              setFormatSourceId(null);
+              if (kind === "image") {
+                setSelectionDomain("effects");
+                setSelectedEffects([{ kind: "stickers", id }]);
+                setSelectedEffectId(id);
+                setPanel("sticker");
+              } else {
+                setSelectionDomain("clips");
+                setSelected(id);
+                setPanel("canvas");
+              }
+            }}
+            onSelectSubtitle={(id) => {
+              setSelectionDomain("effects");
+              setSelectedEffects([{ kind: "subtitles", id }]);
+              setSelectedEffectId(id);
+              setPanel("subtitle");
+            }}
+            onEditSubtitle={setEditingSubtitle}
+            onChangeSubtitle={changeSubtitle}
+          />
         }
-        inspector={<>
-          <nav className="tool-rail" data-tour="tools" aria-label={t("参数工具栏")}>
-            {tools.map(({ id, name, icon: Icon }) => (
-              <button
-                key={id}
-                className={panel === id ? "active" : ""}
-                onClick={() => setPanel(id)}
-                title={t(name)}
-              >
-                <Icon size={22} />
-                <span>{t(name)}</span>
-              </button>
-            ))}
-          </nav>
-          <aside className="inspector" data-tour="inspector" onPointerDownCapture={() => setPreviewMode("timeline")}>
-            <div className="inspector-title">
-              <strong>{t(title)}</strong>
-              {panel === "motion" && <span>{zoom ? t("已选 {count} 个片段", { count: selectedEffects.filter(item => item.kind === "zooms").length || 1 }) : t("未选择片段")}</span>}
-            </div>
-            {panel === "transition" && <VideoTransitionInspector key={project?.id} project={project} leftId={selectedTransition || selected} selectedIds={selectionDomain !== "effects" ? selectedClipIds : []} edit={edit}
-              batchEdit={change => { lastEditAt.current = 0; edit(change); lastEditAt.current = 0; }}
-              onPreview={id => {
-                const current=projectRef.current;
-                const join=current && transitionJoins(current).find(item=>item.leftId===id);
-                if(!playing && join?.transition) {
-                  const duration=join.transition.duration;
-                  if(timeRef.current<join.time-duration/2 || timeRef.current>=join.time+duration/2) seek(join.time-duration/4);
+        inspector={
+          <EditorInspectorPane
+            native={native}
+            panel={panel}
+            title={title}
+            project={project}
+            zoom={zoom}
+            selectedZoomCount={selectedEffects.filter(item => item.kind === "zooms").length}
+            zoomScreens={zoomScreens}
+            autoZoomBusy={autoZoomBusy}
+            selected={selected}
+            selectedClipIds={selectedClipIds}
+            selectedTransition={selectedTransition}
+            selectionDomain={selectionDomain}
+            selectedEffectId={selectedEffectId}
+            formatSourceId={formatSourceId}
+            sceneSourceId={scene?.sourceId ?? null}
+            allSubtitleStyles={allSubtitleStyles}
+            getTime={currentTime}
+            onPanelChange={setPanel}
+            onFocusTimelineMode={() => setPreviewMode("timeline")}
+            onEdit={edit}
+            onEditLive={editLive}
+            onBatchEdit={(change) => { lastEditAt.current = 0; edit(change); lastEditAt.current = 0; }}
+            onPreviewTransition={(id) => {
+              const current = projectRef.current;
+              const join = current && transitionJoins(current).find(item => item.leftId === id);
+              if (!playing && join?.transition) {
+                const dur = join.transition.duration;
+                if (timeRef.current < join.time - dur / 2 || timeRef.current >= join.time + dur / 2) {
+                  seek(join.time - dur / 4);
                 }
-              }} />}
-            {panel === "canvas" && (
-              <MemoCanvasInspector
-                editLive={editLive}
-                project={project}
-                matchSourceId={formatSourceId} matchStickerId={selectionDomain === "effects" ? selectedEffectId : null}
-                selectedSegmentId={selected}
-                selectedSegmentIds={selectedClipIds}
-                edit={edit}
-                onPanel={setPanel}
-                onError={stableReport}
-              />
-            )}
-            {panel === "motion" && (
-              <div className="inspector-body">
-                <h3>{t("运镜类型")}</h3>
-                <div className="segmented">
-                  <button className="selected">
-                    <ZoomIn size={14} />
-                    {t("缩放")}
-                  </button>
-                  <button onClick={() => setPanel("screen3d")}>
-                    <Expand size={14} />
-                    {t("屏幕 3D")}
-                  </button>
-                </div>
-                <AutoZoomButton busy={autoZoomBusy} onClick={requestAutoZoom} />
-                {zoom ? (
-                  <>
-                    <h3>{t("构图")}</h3>
-                    <div className="property-label">
-                      {t("缩放焦点")}<span>{t("拖动以定位")}</span>
-                    </div>
-                    {selectedEffects.filter(item => item.kind === "zooms").length > 1 && <p className="fine-print">{t("显示当前片段参数；调整将应用于所选缩放片段。")}</p>}
-                    <FocusPicker label={t("缩放焦点")} value={{ x: zoom.x, y: zoom.y }}
-                      onChange={point => {
-                        editSelectedZooms(z => Object.assign(z, point));
-                        previewZoomTarget();
-                      }}>
-                      {zoomScreens.length > 1 && (
-                        <div className="focus-screen-targets" role="group" aria-label={t("对准屏幕")}>
-                          {zoomScreens.map(({ tile, index, target }, position) => {
-                            const active = Math.abs(zoom.x - target.x) < 1e-3 && Math.abs(zoom.y - target.y) < 1e-3 && Math.abs(zoom.scale - target.scale) < 1e-3;
-                            const name = zoomScreens.length === 2 ? t(position === 0 ? "左屏" : "右屏") : tile.name || t("屏幕 {n}", { n: index + 1 });
-                            return (
-                              <button key={index} type="button" className={`button ${active ? "selected" : ""}`} aria-pressed={active}
-                                title={t("把焦点放到 {name} 中心，放大到刚好铺满", { name })}
-                                onClick={() => {
-                                  editSelectedZooms(z => Object.assign(z, target));
-                                  previewZoomTarget();
-                                }}>
-                                {t("对准{name}", { name })}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </FocusPicker>
-                    <Range
-                      label={t("目标放大倍数")}
-                      min={1}
-                      max={3}
-                      step={0.05}
-                      unit="×"
-                      value={zoom.scale}
-                      onChange={(v) => zoomEdit("scale", v)}
-                    />
-                    <ZoomPhases zoom={zoom} values={zoomPhaseValues(project!, zoom.id, videoDuration(project))} onChange={(phase,value) => { edit(p => selectedZoomIds().forEach(id => changeZoomPhase(p, id, phase, value, videoDuration(p)))); previewZoomTarget(); }} />
-                    {(() => { const actual = resolveZooms(project!.zooms, videoDuration(project)).find(item => item.index === project!.zooms.indexOf(zoom));
-                      return actual && Math.abs(actual.exit - zoom.exitDuration) > .001 ? <p className="fine-print">{actual.exit === 0 ? t("衔接下一段，不缩回") : t("可用缩回时长：{seconds} 秒", { seconds: actual.exit.toFixed(2) })}</p> : null; })()}
-                    <EasingControls
-                      easing={zoom.easing}
-                      curve={zoom.customCurve}
-                      onChange={(easing, customCurve) =>
-                        editSelectedZooms(z => Object.assign(z, { easing, customCurve }))
-                      }
-                    />
-                    <FocusControls title="片段聚焦柔化" toggleLabel="跟随当前缩放片段启用"
-                      value={zoom.focusEffect}
-                      onChange={(value) =>
-                        editSelectedZooms(z => { z.focusEffect = value ? structuredClone(value) : undefined; })
-                      }
-                    />
-                    <button
-                      className="text-button danger"
-                      onClick={() => {
-                        edit(
-                          (p) =>
-                            (p.zooms = p.zooms.filter(
-                              (z) => !selectedZoomIds().includes(z.id),
-                            )),
-                        );
-                        setSelectedZoom(""); setSelectedEffects(items => items.filter(item => item.kind !== "zooms"));
-                      }}
-                    >
-                      <Trash2 size={14} />
-                      {t("删除缩放片段")}
-                    </button>
-                  </>
-                ) : (
-                  <div className="motion-empty"><ZoomIn size={28} /><strong>{t("选择一个缩放片段")}</strong><p>{t("选择视频后点击上方按钮生成自动运镜，或在时间轴中选择缩放片段调整参数。")}</p></div>
-                )}
-              </div>
-            )}
-            {[
-              "intro",
-              "camera",
-              "cursor",
-              "sound",
-              "screen3d",
-              "sticker",
-              "redaction",
-            ].includes(panel) && (
-              <MemoEffectInspector
-                editLive={editLive}
-                panel={panel}
-                project={project}
-                edit={edit}
-                sourceId={scene?.sourceId ?? null}
-                getTime={currentTime}
-                onError={stableReport}
-                onOpenRecorder={stableOpenRecorder}
-                selection={selectedEffectId}
-              />
-            )}
-            {panel === "subtitle" && (
-              <SubtitleInspector project={project} edit={edit} editLive={editLive} native={native}
-                all={allSubtitleStyles} onScopeChange={setAllSubtitleStyles}
-                selectedId={(project?.subtitles as Subtitle[] | undefined)?.some(item => item.id === selectedEffectId) ? selectedEffectId : undefined}
-                onAdd={addSubtitle} onImportSrt={() => void importSrt()} onExportSrt={() => void exportSrt()}
-                onEditText={id => { const item = (projectRef.current?.subtitles as Subtitle[] | undefined)?.find(value => value.id === id); if (item) { pause(); seek(item.start + Math.min(0.05, item.duration / 2)); } setEditingSubtitle(id); }} />
-            )}
-          </aside>
-        </>}
+              }
+            }}
+            onRequestAutoZoom={requestAutoZoom}
+            onEditSelectedZooms={editSelectedZooms}
+            onZoomEdit={zoomEdit}
+            onPreviewZoomTarget={previewZoomTarget}
+            onSelectedZoomIds={selectedZoomIds}
+            onDeleteSelectedZooms={() => {
+              edit((p) => (p.zooms = p.zooms.filter((z) => !selectedZoomIds().includes(z.id))));
+              setSelectedZoom("");
+              setSelectedEffects(items => items.filter(item => item.kind !== "zooms"));
+            }}
+            onError={stableReport}
+            onOpenRecorder={stableOpenRecorder}
+            onSubtitleScopeChange={setAllSubtitleStyles}
+            onAddSubtitle={addSubtitle}
+            onImportSrt={() => void importSrt()}
+            onExportSrt={() => void exportSrt()}
+            onEditSubtitleText={(id) => {
+              const item = (projectRef.current?.subtitles as Subtitle[] | undefined)?.find(value => value.id === id);
+              if (item) { pause(); seek(item.start + Math.min(0.05, item.duration / 2)); }
+              setEditingSubtitle(id);
+            }}
+          />
+        }
         timeline={
         <section className="timeline" onPointerDownCapture={() => { setPreviewMode("timeline"); setFormatSourceId(null); }}>
           <div className="timeline-resizer" role="separator" aria-label={t("调整时间轴高度")} aria-orientation="horizontal" tabIndex={0}
@@ -3573,186 +2830,73 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
                 <button className="timeline-update" disabled={exporting} onClick={() => void saveTimelineObject().catch(report)}><Save size={16}/>{t("保存并更新引用")}</button>
                 <span className="timeline-object-name">{savedTimelines.find(object => object.id === project.timelineLibrary?.activeId)?.name}</span>
           </div>}
-          <div className="timeline-toolbar">
-            <div className="timeline-tools">
-              <button className="button timeline-save-button" disabled={!native || !project || duration <= 0 || exporting || recording || libraryBusy}
-                onClick={() => { pause(); setUpdatingTimeline(false); setTimelineName(""); setTimelineError(""); setModal("timeline-save"); }}><Save size={15}/>{t("保存为时间轨道对象")}</button>
-
-              <span className="divider" />
-              <IconButton
-                icon={Scissors}
-                label={t("分割片段 S")}
-                disabled={duration <= 0}
-                onClick={split}
-              />
-              <IconButton
-                icon={Trash2}
-                label={selectedGap ? t("闭合空隙 Delete") : t("删除并留空 Delete · 波纹删除 Shift+Delete")}
-                disabled={!selectedGap && (selectionDomain === "effects" ? !selectedEffects.length : !selected)}
-                onClick={() => removeSegment()}
-              />
-              <IconButton
-                icon={Bookmark}
-                label={t("添加书签 M")}
-                disabled={duration <= 0}
-                onClick={addMarker}
-              />
-              <IconButton icon={ListVideo} label={t("录制标记列表")} active={timelinePanel === "markers"}
-                onClick={() => setTimelinePanel(value => value === "markers" ? null : "markers")} />
-              <span className="divider" />
-              <div className="timeline-clip-fields" role="group" aria-label={t("片段属性")} aria-disabled={!currentSegment || undefined}>
-                <label>
-                  {t("播放速度")}
-                  <select
-                    aria-label={t("片段播放速度")}
-                    disabled={!currentSegment}
-                    title={selectedClipIds.length > 1 ? t("应用到所有选中视频") : t("片段播放速度")}
-                    value={selectedClipIds.some(id => project?.segments.find(s => s.id === id)?.playbackRate !== currentSegment?.playbackRate) ? "mixed" : currentSegment?.playbackRate ?? 1}
-                    onChange={(e) => {
-                      if (!currentSegment) return;
-                      const rate = +e.target.value;
-                      const ids = selectedClipIds.length ? selectedClipIds : [currentSegment.id];
-                      if (project?.segments.some(s => ids.includes(s.id) && s.sourceDuration/rate+1e-9 < Math.min(s.sourceDuration/s.playbackRate,1/project.fps))) {
-                        report(t("变速后片段不能短于一帧")); return;
-                      }
-                      if (native) {
-                        void nativeEdit({ type: "rates", segmentIds: ids, rate });
-                        return;
-                      }
-                      edit((p) => {
-                        Object.assign(p, retainTracks(p,setTimelinePlaybackRates(p, ids, rate)));
-                      });
-                      pause();
-                      setTimeout(() => seek(0), 0);
-                    }}
-                  >
-                    <option value="mixed" disabled>{t("多种速度")}</option>
-                    {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8, 10].map((v) => (
-                      <option key={v} value={v}>{v}×</option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  {t("入点")}
-                  <input
-                    aria-label={t("片段入点（秒）")}
-                    type="number"
-                    step="0.01"
-                    disabled={!currentSegment}
-                    key={`in-${selected}-${currentSegment?.sourceStart}`}
-                    defaultValue={currentSegment ? String(currentSegment.sourceStart) : ""}
-                    onBlur={(e) => {
-                      if (currentSegment && +e.target.value !== currentSegment.sourceStart)
-                        trim(+e.target.value, currentSegment.sourceStart + currentSegment.sourceDuration, "start");
-                    }}
-                  />
-                </label>
-                <label>
-                  {t("出点")}
-                  <input
-                    aria-label={t("片段出点（秒）")}
-                    type="number"
-                    step="0.01"
-                    disabled={!currentSegment}
-                    key={`out-${selected}-${currentSegment?.sourceDuration}`}
-                    defaultValue={currentSegment ? String(currentSegment.sourceStart + currentSegment.sourceDuration) : ""}
-                    onBlur={(e) => {
-                      if (currentSegment && Math.abs(+e.target.value - currentSegment.sourceStart - currentSegment.sourceDuration) > 0.009)
-                        trim(currentSegment.sourceStart, +e.target.value, "end");
-                    }}
-                  />
-                </label>
-              </div>
-            </div>
-            <div className="transport">
-              <IconButton icon={Radio} label={showLive ? t("关闭实时查看") : t("开启实时查看")}
-                className="live-view-toggle" active={showLive}
-                onClick={() => { pause(); setPreviewMode(showLive ? "timeline" : "live"); }} />
-              <IconButton
-                icon={SkipBack}
-                label={t("回到开头")}
-                disabled={duration <= 0}
-                onClick={() => {
-                  pause();
-                  seek(0);
-                }}
-              />
-              <IconButton
-                icon={playing ? Pause : Play}
-                label={playing ? t("暂停 Space") : t("播放 Space")}
-                className="play-button"
-                disabled={duration <= 0 || !gpuEnabled}
-                onClick={togglePlay}
-              />
-              <IconButton
-                icon={SkipForward}
-                label={t("下一片段")}
-                disabled={duration <= 0}
-                onClick={() => {
-                  if (project) {
-                    pause();
-                    const loc = locate(project, timeRef.current);
-                    if (!loc) seek(clipRanges(project.segments).find(r=>r.start>timeRef.current)?.start ?? duration);
-                    else seek(
-                        loc.offset +
-                          loc.segment.sourceDuration / loc.segment.playbackRate,
-                      );
-                  }
-                }}
-              />
-              <PlaybackTime clock={playbackClock} duration={duration} />
-            </div>
-            <div className="timeline-tools right">
-              {/* Preview quality, canvas outline and separate monitor window. */}
-              <div className="view-controls" role="group" aria-label={t("视图")}>
-                <select className="preview-quality" aria-label={t("预览画质")} title={t("预览画质")} value={previewQuality}
-                  onChange={(e) => setPreviewQuality(Number(e.target.value))}>
-                  <option value={1}>{t("原画")}</option>
-                  <option value={0.5}>1/2</option>
-                  <option value={0.25}>1/4</option>
-                </select>
-                <button type="button" className={`small-button ${showCanvasFrame ? "selected" : ""}`} aria-pressed={showCanvasFrame}
-                  title={t("显示或隐藏预览画幅虚线框")} onClick={() => setShowCanvasFrame(value => !value)}>{t("画幅")}</button>
-                <IconButton icon={PictureInPicture2} label={monitorOpen ? t("收回监视器 Ctrl+U") : t("监视器模式 Ctrl+U")} active={monitorOpen}
-                  disabled={!project} onClick={toggleMonitor} />
-              </div>
-
-              <IconButton icon={MousePointer2} label={hoverPreviewEnabled ? t("关闭悬停预览") : t("开启悬停预览")} active={hoverPreviewEnabled}
-                onClick={() => setHoverPreviewEnabled(value => !value)} />
-              <button className={`small-button ${rippleInsert?"selected":""}`} aria-pressed={rippleInsert}
-                title={t("插入视频时，所有轨道从插入点起整体后移")} onClick={()=>setRippleInsert(v=>!v)}>
-                <ListPlus size={14}/>{t("波纹插入")}
-              </button>
-              <button
-                className={`small-button ${snap ? "selected" : ""}`}
-                onClick={() => setSnap(!snap)}
-                aria-pressed={snap}
-                title={t("吸附到播放头、各轨道片段边缘、书签和时间刻度")}
-              >
-                <Magnet size={13} />
-                {t("吸附")}
-              </button>
-              <IconButton
-                icon={Minus}
-                label={t("缩小时间线")}
-                onClick={() => zoomTimeline(timelineScale / 1.5)}
-              />
-              <input
-                aria-label={t("时间线缩放")}
-                type="range"
-                min="0.125"
-                max="8"
-                step=".125"
-                value={timelineScale}
-                onChange={(e) => zoomTimeline(+e.target.value)}
-              />
-              <IconButton
-                icon={Plus}
-                label={t("放大时间线")}
-                onClick={() => zoomTimeline(timelineScale * 1.5)}
-              />
-            </div>
-          </div>
+          <TimelineToolbar
+            native={native}
+            project={project}
+            duration={duration}
+            exporting={exporting}
+            recording={recording}
+            libraryBusy={libraryBusy}
+            selectedGap={!!selectedGap}
+            selectionDomain={selectionDomain}
+            selectedEffectsCount={selectedEffects.length}
+            selected={selected}
+            selectedClipIds={selectedClipIds}
+            currentSegment={currentSegment}
+            markersPanelOpen={timelinePanel === "markers"}
+            showLive={showLive}
+            playing={playing}
+            gpuEnabled={gpuEnabled}
+            playbackClock={playbackClock}
+            previewQuality={previewQuality}
+            showCanvasFrame={showCanvasFrame}
+            monitorOpen={monitorOpen}
+            hoverPreviewEnabled={hoverPreviewEnabled}
+            rippleInsert={rippleInsert}
+            snap={snap}
+            timelineScale={timelineScale}
+            onOpenSaveTimeline={() => { pause(); setUpdatingTimeline(false); setTimelineName(""); setTimelineError(""); setModal("timeline-save"); }}
+            onSplit={split}
+            onDelete={() => removeSegment()}
+            onAddMarker={() => addMarker()}
+            onToggleMarkersPanel={() => setTimelinePanel(value => value === "markers" ? null : "markers")}
+            onChangePlaybackRate={(rate) => {
+              if (!currentSegment) return;
+              const ids = selectedClipIds.length ? selectedClipIds : [currentSegment.id];
+              if (project?.segments.some(s => ids.includes(s.id) && s.sourceDuration/rate+1e-9 < Math.min(s.sourceDuration/s.playbackRate,1/project.fps))) {
+                report(t("变速后片段不能短于一帧")); return;
+              }
+              if (native) {
+                void nativeEdit({ type: "rates", segmentIds: ids, rate });
+                return;
+              }
+              edit((p) => {
+                Object.assign(p, retainTracks(p,setTimelinePlaybackRates(p, ids, rate)));
+              });
+              pause();
+              setTimeout(() => seek(0), 0);
+            }}
+            onTrimIn={(value) => { if (currentSegment) trim(value, currentSegment.sourceStart + currentSegment.sourceDuration, "start"); }}
+            onTrimOut={(value) => { if (currentSegment) trim(currentSegment.sourceStart, value, "end"); }}
+            onToggleLive={() => { pause(); setPreviewMode(showLive ? "timeline" : "live"); }}
+            onSeekStart={() => { pause(); seek(0); }}
+            onTogglePlay={() => void togglePlay()}
+            onNextClip={() => {
+              if (project) {
+                pause();
+                const loc = locate(project, timeRef.current);
+                if (!loc) seek(clipRanges(project.segments).find(r=>r.start>timeRef.current)?.start ?? duration);
+                else seek(loc.offset + loc.segment.sourceDuration / loc.segment.playbackRate);
+              }
+            }}
+            onPreviewQualityChange={setPreviewQuality}
+            onToggleCanvasFrame={() => setShowCanvasFrame(value => !value)}
+            onToggleMonitor={toggleMonitor}
+            onToggleHoverPreview={() => setHoverPreviewEnabled(value => !value)}
+            onToggleRippleInsert={() => setRippleInsert(v => !v)}
+            onToggleSnap={() => setSnap(!snap)}
+            onZoomTimeline={zoomTimeline}
+          />
           {timelinePanel && createPortal(<div className="timeline-assist-popover" style={{
             left: Math.max(8, (timelineRef.current?.closest(".timeline")?.getBoundingClientRect().left || 60) + 14),
             top: Math.max(8, (timelineRef.current?.closest(".timeline")?.getBoundingClientRect().top || 400) - 360),
@@ -3876,144 +3020,49 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
                   </div>}
                 </div>
                 {marquee.box && <div className="timeline-marquee" aria-hidden="true" style={marquee.box} />}
-                <div className="video-track">
-                  {!clipReorder.drag && emptyRanges.map(g => (
-                    <button key={"gap-"+g.id} className="timeline-gap" aria-pressed={!!selectedGap && selectedGap.id === g.id}
-                      style={{left:g.start*pps,width:(g.end-g.start)*pps}}
-                      title={t("空隙 · 双击或按 Delete 闭合") + " " + timecode(g.end-g.start)}
-                      aria-label={t("空隙") + " " + timecode(g.end-g.start)}
-                      onPointerDown={e=>e.stopPropagation()}
-                      onClick={()=>{setSelected("");setGapId(g.id);pause();seek(g.start);}}
-                      onDoubleClick={()=>{edit(p=>closeGap(p,g.id));setGapId("");pause();seek(g.start);}}>
-                      {(g.end-g.start)*pps > 58 && timecode(g.end-g.start)}
-                    </button>
-                  ))}
-                  {clipRanges(project?.segments || []).map(({segment:s,start:offset}, i) => {
-                    if (!project) return null;
-                    const source = resolveSource(project, s);
-                    const { thumbnails = [], waveform = [] } = mediaPreviews[source.sourcePath] || {};
-                    const shift = clipReorder.drag?.shifts[s.id] ?? 0;
-                    return (
-                      <button
-                        {...clipReorder.handlers(s.id)}
-                        onPointerDown={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey) clipReorder.handlers(s.id).onPointerDown(event); }}
-                        draggable={false}
-                        onClick={(event) => {
-                          if (clipReorder.consumeClick()) return;
-                          setPreviewMode("timeline");
-                          selectClip(s.id, event.ctrlKey || event.metaKey, event.shiftKey);
-                          pause();
-                        }}
-                        key={s.id}
-                        data-timeline-clip={s.id}
-                        onDoubleClick={source.libraryKind === "timeline" ? event => {
-                          if ((event.target as Element).closest(".trim-handle")) return;
-                          event.stopPropagation();
-                          void editTimelineObject(source.id).catch(report);
-                        } : undefined}
-                        onContextMenu={event => {
-                          event.preventDefault(); event.stopPropagation();
-                          const ids = selectedClipIds.includes(s.id) ? selectedClipIds : [s.id];
-                          if (!selectedClipIds.includes(s.id)) setSelected(s.id); else setPrimarySelected(s.id);
-                          setClipMenu({x:event.clientX,y:event.clientY,ids,targetClip:s.id,effects:selectionDomain === "mixed" && selectedClipIds.includes(s.id) ? selectedEffects : []});
-                        }}
-                        aria-pressed={selectedClipIds.includes(s.id)}
-                        className={`segment ${segmentDensity(s.sourceDuration / s.playbackRate * pps)} ${selectedClipIds.includes(s.id) ? "selected" : ""} ${clipReorder.drag?.ids.includes(s.id) ? "sliding" : ""} ${trimFeedback?.id === s.id ? "trimming" : ""}`}
-                        style={{
-                          width: s.sourceDuration / s.playbackRate * pps,
-                          left: offset * pps,
-                          transform: shift ? `translateX(${shift}px)` : undefined,
-                        }}
-                        title={clipReorder.drag ? undefined : `${source.name} · ${timecode(s.sourceDuration / s.playbackRate)}`}
-                        aria-label={`${source.name} · ${timecode(s.sourceDuration / s.playbackRate)}`}
-                      >
-                        {project.clipLinks?.some(l=>l.clip===s.id) && <Link2 className="clip-link-badge" aria-label={t("已关联")}/>}
-                        {project.objectColors?.[source.id] && <span className="object-stripe" aria-hidden style={{background:project.objectColors[source.id]}}/>}
-                        <span
-                          className="trim-handle start"
-                          role="slider" tabIndex={0} aria-label={t("裁切 {name} 入点", { name: source.name })} title={t("拖动裁切入点")}
-                          aria-valuemin={0} aria-valuemax={s.sourceStart + s.sourceDuration - Math.min(s.sourceDuration,s.playbackRate/project.fps)} aria-valuenow={s.sourceStart}
-                          onKeyDown={event => { if (["ArrowLeft", "ArrowRight"].includes(event.key)) { event.preventDefault(); event.stopPropagation(); setSelected(s.id); trimSegmentById(s.id, "start", event.key === "ArrowLeft" ? -1 : 1); } }}
-                          onPointerDown={(e) => beginTrim(e, s.id, "start")}
-                          onClick={(e) => e.stopPropagation()}
-                          draggable={false}
-                        />
-                        <span
-                          className="trim-handle end"
-                          role="slider" tabIndex={0} aria-label={t("裁切 {name} 出点", { name: source.name })} title={t("拖动裁切出点")}
-                          aria-valuemin={s.sourceStart + Math.min(s.sourceDuration,s.playbackRate/project.fps)} aria-valuemax={source.duration} aria-valuenow={s.sourceStart + s.sourceDuration}
-                          onKeyDown={event => { if (["ArrowLeft", "ArrowRight"].includes(event.key)) { event.preventDefault(); event.stopPropagation(); setSelected(s.id); trimSegmentById(s.id, "end", event.key === "ArrowLeft" ? -1 : 1); } }}
-                          onPointerDown={(e) => beginTrim(e, s.id, "end")}
-                          onClick={(e) => e.stopPropagation()}
-                          draggable={false}
-                        />
-                        <div className="segment-film">
-                          {(trackMode === "frames" && thumbnails.length) || source.libraryKind === "timeline" ? (
-                            visibleFilm(filmSamples(s, source.duration, s.sourceDuration / s.playbackRate * pps), offset * pps + shift, timelineScrollLeft, timelineViewport).map(cell => {
-                              if (cell.kind === "gap") return <span key={cell.key} className="film-gap" style={{width:cell.width,flex:`0 0 ${cell.width}px`}} aria-hidden />;
-                              const {width,sourceTime} = cell.sample;
-                              const src = source.libraryKind === "timeline" ? frameAt?.(source.id,sourceTime)
-                                : thumbnails[Math.min(thumbnails.length-1,Math.floor(sourceTime/source.duration*thumbnails.length))];
-                              const style = {width,flex:`0 0 ${width}px`};
-                              return src ? <img key={cell.key} draggable={false} style={style} src={src} alt={t("视频实际帧")} />
-                                : <span key={cell.key} className="film-gap" style={style} aria-hidden />;
-                            })
-                          ) : trackMode === "wave" && waveform.length ? (
-                            <svg
-                              viewBox="0 0 300 40"
-                              preserveAspectRatio="none"
-                              aria-label={t("实际音频波形")}
-                            >
-                              {waveform
-                                .slice(
-                                  Math.floor(
-                                    (s.sourceStart / source.duration) *
-                                      waveform.length,
-                                  ),
-                                  Math.max(
-                                    Math.floor(
-                                      (s.sourceStart / source.duration) *
-                                        waveform.length,
-                                    ) + 1,
-                                    Math.ceil(
-                                      ((s.sourceStart + s.sourceDuration) /
-                                        source.duration) *
-                                        waveform.length,
-                                    ),
-                                  ),
-                                )
-                                .map((v, i, a) => (
-                                  <line
-                                    key={i}
-                                    x1={(i / a.length) * 300}
-                                    x2={(i / a.length) * 300}
-                                    y1={20 - v * 18}
-                                    y2={20 + v * 18}
-                                  />
-                                ))}
-                            </svg>
-                          ) : (
-                            <span className="segment-placeholder" aria-hidden="true">
-                              <FileVideo size={18} />
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-                  {project && <TimelineVideoTransitions project={project} pps={pps} selected={selectedTransition} editLive={editLive}
-                    onSelect={(id,at)=>{setSelected(id);setSelectedTransition(id);setPanel("transition");pause();seek(at);}} />}
-                  {trimFeedback && <div className="trim-feedback" role="status" style={{ left: Math.max(4, (clipRanges(project?.segments || []).find(r=>r.segment.id===trimFeedback.id)?.start || 0) * pps) }}>
-                    {trimFeedback.edge === "start" ? t("入点") : t("出点")} {timecode(trimFeedback.edge === "start" ? trimFeedback.start : trimFeedback.end)} · {t("时长 {duration}", { duration: timecode(trimFeedback.end - trimFeedback.start) })}
-                  </div>}
-                  {libraryDrop.indicator && <div className="clip-insertion library-insertion" style={{ left: libraryDrop.indicator.time * pps }}><span>{t("加入此处")}</span></div>}
-                  {fileDropHint && <div className="clip-insertion file-drop-insertion" style={{ left: fileDropHint.time * pps, height: TIMELINE_LAYOUT.videoTrackHeight + effectTracks.reduce((h, track) => h + track.height, 0) - 4, bottom: "auto" }}><span>{fileDropHint.label}</span></div>}
-                  {!project?.segments.length && !emptyRanges.length && (
-                    <span className="empty-track">
-                      {duration > 0 ? t("空视频轨道 · 此时间段显示项目背景") : t("空轨道 · 正在实时监看，录制完成或从素材库加入视频后开始剪辑")}
-                    </span>
-                  )}
-                </div>
+                <TimelineVideoTrack
+                  project={project}
+                  duration={duration}
+                  pps={pps}
+                  trackMode={trackMode}
+                  emptyRanges={emptyRanges}
+                  selectedGapId={selectedGap ? selectedGap.id : null}
+                  selectedClipIds={selectedClipIds}
+                  selectedTransition={selectedTransition}
+                  mediaPreviews={mediaPreviews}
+                  timelineScrollLeft={timelineScrollLeft}
+                  timelineViewport={timelineViewport}
+                  effectTracksHeight={effectTracks.reduce((h, track) => h + track.height, 0)}
+                  clipReorderDrag={clipReorder.drag}
+                  trimFeedback={trimFeedback}
+                  libraryDropTime={libraryDrop.indicator ? libraryDrop.indicator.time : null}
+                  fileDropHint={fileDropHint}
+                  frameAt={frameAt}
+                  clipHandlers={clipReorder.handlers}
+                  consumeReorderClick={clipReorder.consumeClick}
+                  onSelectGap={(id, start) => { setSelected(""); setGapId(id); pause(); seek(start); }}
+                  onCloseGap={(id, start) => { edit(p => closeGap(p, id)); setGapId(""); pause(); seek(start); }}
+                  onSelectClip={(id, toggle, range) => { setPreviewMode("timeline"); selectClip(id, toggle, range); pause(); }}
+                  onDoubleClickTimelineObject={(sourceId) => { void editTimelineObject(sourceId).catch(report); }}
+                  onClipContextMenu={(event, clipId) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const ids = selectedClipIds.includes(clipId) ? selectedClipIds : [clipId];
+                    if (!selectedClipIds.includes(clipId)) setSelected(clipId);
+                    else setPrimarySelected(clipId);
+                    setClipMenu({
+                      x: event.clientX,
+                      y: event.clientY,
+                      ids,
+                      targetClip: clipId,
+                      effects: selectionDomain === "mixed" && selectedClipIds.includes(clipId) ? selectedEffects : [],
+                    });
+                  }}
+                  onTrimKey={(id, edge, direction) => { setSelected(id); trimSegmentById(id, edge, direction); }}
+                  onBeginTrim={beginTrim}
+                  onEditLive={editLive}
+                  onSelectTransition={(id, at) => { setSelected(id); setSelectedTransition(id); setPanel("transition"); pause(); seek(at); }}
+                />
                 <MemoEffectTrackRows
                   tracks={effectTracks}
                   pps={pps}
@@ -4077,63 +3126,41 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
           ? <img src={libraryItems.find(item => item.id === libraryDrop.ghost!.id)!.thumbnail} alt="" /> : <FileVideo size={24} />}
         <span>{libraryItems.find(item => item.id === libraryDrop.ghost!.id)?.name}</span>
       </div>}
-      {clipMenu && (project || !clipMenu.ids.length) && <ClipContextMenu x={clipMenu.x} y={clipMenu.y} selectedCount={clipMenu.ids.length}
-        colors={project && (() => {
-          const ids = clipMenu.ids.length
-            ? clipMenu.ids.map(id => timelineMaterialId(project,id))
-            : [timelineMaterialId(project,undefined,clipMenu.targetEffect)];
-          const keys = ids.filter((id): id is string => !!id);
-          return keys.length ? <ObjectColor value={project.objectColors?.[keys[0]]}
-            onChange={color=>{closeClipMenu();markObjects(keys,color);}}/> : null;
-        })()}
-        showPlacement={clipMenu.ids.length > 0}
-        mode={(() => { if (!project) return undefined; const modes = project.segments.filter(s => clipMenu.ids.includes(s.id)).map(s => s.placement?.mode || "fit"); return modes.every(mode => mode === modes[0]) ? modes[0] : undefined; })()}
-        actions={(() => {
-          const actions: {label: string; onClick: () => void; disabled?: boolean}[] = [];
-          const materialId = project ? timelineMaterialId(project, clipMenu.targetClip, clipMenu.targetEffect) : undefined;
-          if(project){
-            const items=clipMenu.effects||[],ids=clipMenu.ids;
-            const anchors=new Set(items.map(e=>containingClip(project,e)));
-            const anchor=ids.length===1?ids[0]:!ids.length&&anchors.size===1?[...anchors][0]:undefined;
-            const detach=items.length?items.filter(e=>owner(project,e)):followers(project,ids);
-            const apply=(targets:EffectSelection[],clip?:string)=>{
-              lastEditAt.current=-Infinity;
-              edit(p=>linkItems(p,targets,clip));
-              lastEditAt.current=-Infinity;
-              setToast(clip?t("已关联"):t("已解除关联"));
-            };
-            if(!ids.length && anchors.size>1 && !anchors.has(undefined)){
-              actions.push({label:t("按起点分别关联视频"),onClick:()=>{
-                lastEditAt.current=-Infinity;
-                edit(p=>{linkItems(p,items);linkGenerated(p,items);});
-                lastEditAt.current=-Infinity;
-                setToast(t("已关联"));
-              }});
-            } else if(items.length) actions.push({label:ids.length===1?t("关联到所选视频"):anchor?t("关联到起点所在视频"):t("按 Ctrl 同时选择一个视频后关联"),disabled:!anchor,onClick:()=>apply(items,anchor)});
-            if(detach.length) actions.push({label:items.length?t("解除关联"):t("解除此视频的全部关联"),onClick:()=>apply(detach)});
-          }
-          const join = project && transitionJoins(project).find(j=>j.leftId===clipMenu.targetClip);
-          if (join) actions.push({label:t("片尾转场"),onClick:()=>{setSelected(join.leftId);setSelectedTransition(join.leftId);setPanel("transition");pause();seek(join.time);}});
-          if (materialId && timelineObjects(project).some(item => item.id === materialId))
-            actions.push({ label: t("进入子轨道编辑"), onClick: () => { void editTimelineObject(materialId); } });
-          if (clipMenu.ids.length) {
-            actions.push({label:t("删除并留空  Delete"),onClick:()=>removeSegment()});
-            actions.push({label:t("波纹删除  Shift+Delete"),onClick:()=>removeSegment(true)});
-          }
-          if (clipMenu.ids.length || clipMenu.effects?.length)
-            actions.push({ label: t("复制"), onClick: () => copyTimelineSelection(clipMenu.ids, clipMenu.effects || []) });
-          actions.push({ label: t("粘贴"), disabled: !timelineClipboard.current, onClick: () => { void pasteTimelineSelection(clipMenu.time ?? timeRef.current); } });
-          if (materialId && libraryItems.some(item => item.id === materialId))
-            actions.push({ label: t("在素材库选中"), onClick: () => {
-              if (!editorLayout.visible.library) updateLayout({ ...editorLayout, visible: { ...editorLayout.visible, library: true } });
-              setLibraryReveal({ id: materialId, nonce: Date.now() });
-            } });
-          return actions;
-        })()}
-        onClose={closeClipMenu} onSelect={mode => {
-          if (!project) return;
-          edit(p => applyClipPlacementMode(p, clipMenu.ids, mode)); pause(); setPanel("canvas");
-        }} />}
+      {clipMenu && (project || !clipMenu.ids.length) && (
+        <ClipContextMenuHost
+          clipMenu={clipMenu}
+          project={project}
+          hasClipboard={!!timelineClipboard.current}
+          libraryItems={libraryItems}
+          libraryVisible={editorLayout.visible.library}
+          currentTime={timeRef.current}
+          onClose={closeClipMenu}
+          onMarkObjects={markObjects}
+          onEditAtomic={(change) => {
+            lastEditAt.current = -Infinity;
+            edit(change);
+            lastEditAt.current = -Infinity;
+          }}
+          onEdit={edit}
+          onToast={setToast}
+          onSelectTransition={(leftId, at) => {
+            setSelected(leftId);
+            setSelectedTransition(leftId);
+            setPanel("transition");
+            pause();
+            seek(at);
+          }}
+          onEditTimelineObject={(id) => { void editTimelineObject(id); }}
+          onRemoveSegment={(ripple) => removeSegment(ripple)}
+          onCopySelection={(ids, effects) => copyTimelineSelection(ids, effects)}
+          onPasteSelection={(at) => { void pasteTimelineSelection(at); }}
+          onRevealInLibrary={(materialId) => {
+            if (!editorLayout.visible.library) updateLayout({ ...editorLayout, visible: { ...editorLayout.visible, library: true } });
+            setLibraryReveal({ id: materialId, nonce: Date.now() });
+          }}
+          onPauseAndPanel={(nextPanel) => { pause(); setPanel(nextPanel); }}
+        />
+      )}
       {hubOpen && !standalone && <ProjectHub native={native} projects={hubProjects} loading={hubLoading}
         currentId={workspace.state.current?.id} defaultDirectory={workspace.state.defaultDirectory}
         onClose={project || workspace.state.current ? () => setHubOpen(false) : undefined}
@@ -4179,241 +3206,49 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       {autoZoomConfirmation && <AutoZoomConfirmation count={autoZoomConfirmation.count}
         onClose={() => setAutoZoomConfirmation(null)}
         onChoose={existing => void generateAutoZoom(autoZoomConfirmation.project, autoZoomConfirmation.segmentIds, existing)} />}
-      {materialConfirmation && <Dialog title={t("删除素材")} subtitle={t("移除素材及其时间轴引用")} icon={Trash2}
-        onClose={() => { materialConfirmation.resolve(false); setMaterialConfirmation(null); }}>
-        <p style={{ padding: "24px 28px", lineHeight: 1.8 }}>{materialConfirmation.text}</p>
-        <footer>
-          <button className="button" autoFocus onClick={() => { materialConfirmation.resolve(false); setMaterialConfirmation(null); }}>{t("取消")}</button>
-          <button className="button primary" onClick={() => { materialConfirmation.resolve(true); setMaterialConfirmation(null); }}>{t("移除素材")}</button>
-        </footer>
-      </Dialog>}
-      {modal === "timeline-save" && project && <Dialog title={t(updatingTimeline ? "保存并更新引用" : "保存为时间轨道")} icon={Save}
-        onClose={() => { if (!libraryBusy) setModal(null); }}>
-        <div className="timeline-save-body">
-          {!updatingTimeline && <label>{t("轨道名称")}<input autoFocus maxLength={100} aria-label={t("轨道名称")} value={timelineName} disabled={libraryBusy}
-            onChange={event => { setTimelineName(event.target.value); setTimelineError(""); }}
-            onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing && !libraryBusy) { event.preventDefault(); void saveTimelineObject(timelineName); } }} /></label>}
-          <p className="fine-print">{t("创建后将当前内容收进可编辑的子轨道，并用子轨道对象替换。修改后自动更新所有父级引用。")}</p>
-          {libraryBusy && <p role="status">{t("正在保存…")}</p>}
-          {timelineError && <p className="resource-warning" role="alert">{timelineError}</p>}
-        </div>
-        <footer><button className="button" disabled={libraryBusy} onClick={() => setModal(null)}>{t("取消")}</button>
-          <button className="button primary" disabled={libraryBusy || (!updatingTimeline && !timelineName.trim())}
-            onClick={() => void saveTimelineObject(updatingTimeline ? undefined : timelineName)}>{t("保存")}</button></footer>
-      </Dialog>}
-      {modal === "export" && project && (
-        <Dialog
-          title={t("导出作品")}
-          className={batchExport ? "graphite-export-dialog batch-mode" : "graphite-export-dialog"}
-          subtitle={batchExport ? project.name : activeExportTrack?.name || project.name}
-          icon={Share}
-          headerActions={<IconButton icon={FolderOpen} label={t("打开输出目录")} disabled={!native}
-            onClick={() => void invoke("open_export_directory", { directory: exportFolder, projectDirectory: exportProjectFolder }).catch(report)} />}
-          wide
-          onClose={() => {
-            if (!exporting) setModal(null);
+      {materialConfirmation && (
+        <MaterialConfirmDialog
+          text={materialConfirmation.text}
+          onResolve={(confirmed) => {
+            materialConfirmation.resolve(confirmed);
+            setMaterialConfirmation(null);
           }}
-        >
-          <div className="export-body">
-            <div className="export-options">
-              <TimelineExportPicker items={batchExport ? batchRows : exportTracks}
-                batch={batchExport}
-                onBatch={value => { setBatchExport(value); setExportDone(false); setExportMessage(""); setExportedPaths([]); setExportProgress(0); }} ids={batchIds} onIds={ids=>{setBatchIds(ids);setExportDone(false);}} disabled={exporting} />
-              {!batchExport && <>
-              <label className="export-label">{t("文件名")}</label>
-              <ExportFileName base={exportInputName} full={exportTarget ? fileNameOf(exportTarget) : `${exportBaseNow}.${audioOnly ? "m4a" : videoFormat}`} disabled={exporting}
-                onCommit={name => {
-                  setExportDone(false);
-                  if (activeExportTrack) setTrackExportName(name);
-                  else { setExportName(name); rememberExport({ name }); }
-                }} />
-              <div className="export-suffix" role="group" aria-label={t("文件名后缀")}>
-                <span>{t("文件名后缀")}</span>
-                {SUFFIX_PARTS.map(part => (
-                  <button key={part} type="button" aria-pressed={!!exportSuffix[part]} className={exportSuffix[part] ? "selected" : ""}
-                    disabled={exporting || (audioOnly && part !== "date")}
-                    onClick={() => changeExportPreferences({ suffix: { ...exportSuffix, [part]: !exportSuffix[part] } })}>
-                    {nameParts[part]}
-                  </button>
-                ))}
-              </div>
-              {exportTarget && fileNameOf(exportTarget) !== `${exportBaseNow.trim()}.${audioOnly ? "m4a" : videoFormat}` ? (
-                <p className="export-version-note">{t("同名文件已存在，将保存为 {name}", { name: fileNameOf(exportTarget) })}</p>
-              ) : exportTarget && fileNameOf(exportTarget) !== `${exportInputName.trim()}.${audioOnly ? "m4a" : videoFormat}` && (
-                <p className="export-version-note">{t("将保存为 {name}", { name: fileNameOf(exportTarget) })}</p>
-              )}
-              </>}
-              {!batchExport && exportControls}
-            </div>
-            <div className="export-preview">
-              {batchExport ? <div className="export-options">{exportControls}</div> : <>
-              <label className="export-label">
-                {native ? t("项目封面") : t("素材画面 · 浏览器预览")}
-              </label>
-              <div
-                className="export-still"
-                style={{ aspectRatio: ratio, background: "var(--soft)" }}
-              >
-                {exportCover ? (
-                  <img src={exportCover} alt={t("项目封面")} style={{ borderRadius: 0, boxShadow: "none" }} />
-                ) : (
-                  <div className="composite-status">
-                    <span>{t("导出后，成片中播放头所在的画面会存为项目封面。")}</span>
-                  </div>
-                )}
-              </div>
-              </>}
-              <dl>
-                <div>
-                  <dt>{t("格式")}</dt>
-                  <dd><select className="export-format" aria-label={t("格式")} value={audioOnly ? "audio" : videoFormat}
-                    disabled={exporting} onChange={event => { changeExportPreferences(event.target.value==="audio"?{audioOnly:true}:{audioOnly:false,videoFormat:event.target.value}); }}>
-                    <option value="mp4">MP4 / H.264</option><option value="mov">MOV / ProRes 4444 · Alpha</option><option value="gif">GIF</option>
-                    <option value="audio">M4A / AAC · {t("仅音频")}</option>
-                  </select></dd>
-                </div>
-                <div>
-                  <dt>{t("分辨率")}</dt>
-                  <dd>
-                    {batchExport ? t("按各轨道原始尺寸") : `${exportDimensions.width} × ${exportDimensions.height}`}
-                  </dd>
-                </div>
-                <div>
-                  <dt>{t("帧率")}</dt>
-                  <dd>{batchExport ? t("按各轨道原始帧率") : `${exportFps} fps`}</dd>
-                </div>
-                <div>
-                  <dt>{t("时长")}</dt>
-                  <dd>{timecode(videoFormat === "gif" && !audioOnly && !batchExport ? Math.max(0,Math.min(gifEnd,exportDuration)-gifStart) : exportDuration)}</dd>
-                </div>
-              </dl>
-              {!native && (
-                <p className="fine-print">{t("浏览器预览不支持成片导出。")}</p>
-              )}
-              {exporting && (
-                <div className="export-progress">
-                  <progress max={1} value={exportProgress} />
-                  <span>
-                    {exportMessage} {Math.round(exportProgress * 100)}%
-                  </span>
-                </div>
-              )}
-              {!exporting && !exportDone && exportMessage && <p role="status" className="fine-print">{exportMessage}{exportedPaths.length > 0 && ` · ${t("已完成 {count} 个文件", { count: exportedPaths.length })}`}</p>}
-              {exportDone && (
-                <div className="export-success">
-                  <Check size={19} />
-                  {t("导出完成")}<div className="exported-paths">{exportedPaths.map(path => <p key={path}>{path}</p>)}</div>
-                  <button className="text-button" onClick={() => void invoke("open_export_file", { path: exportPath }).catch(report)}><Play size={13} /> {t("播放")}</button>
-                  <button className="text-button" onClick={() => void invoke("reveal_path", { path: exportPath }).catch(report)}><FolderOpen size={13} /> {t("在文件夹中显示")}</button>
-                </div>
-              )}
-            </div>
-          </div>
-          <footer>
-            <span className="fine-print">
-              {exporting
-                ? t("根据实际编码进度显示；大尺寸视频需要更长时间。")
-                : t("背景与运镜会合成到导出的视频中。")}
-            </span>
-            <div>
-              <button
-                className="text-button"
-                onClick={() =>
-                  exporting ? void cancelExport() : setModal(null)
-                }
-              >
-                {exporting ? t("取消导出") : t("取消")}
-              </button>
-              <button
-                className="button primary"
-                disabled={exporting || !native || (batchExport ? !batchIds.some(id => savedTimelines.some(object => object.id === id)) : exportDuration <= 0)}
-                onClick={beginExport}
-              >
-                {exporting ? (
-                  <LoaderCircle size={17} className="spin" />
-                ) : (
-                  <Share size={17} />
-                )}{" "}
-                {batchExport ? t("批量导出 {count} 条轨道", { count: batchIds.filter(id => savedTimelines.some(object => object.id === id)).length }) : exportDone
-                  ? t("再次导出")
-                  : audioOnly
-                    ? t("开始导出音频")
-                    : t("开始导出视频")}
-              </button>
-            </div>
-          </footer>
-        </Dialog>
+        />
+      )}
+      {modal === "timeline-save" && project && (
+        <TimelineSaveDialog
+          updatingTimeline={updatingTimeline}
+          timelineName={timelineName}
+          timelineError={timelineError}
+          libraryBusy={libraryBusy}
+          onNameChange={(value) => { setTimelineName(value); setTimelineError(""); }}
+          onClose={() => setModal(null)}
+          onSave={(name) => void saveTimelineObject(name)}
+        />
+      )}
+      {modal === "export" && project && (
+        <ExportDialog
+          native={native}
+          project={project}
+          ratio={ratio}
+          onClose={() => setModal(null)}
+          onError={report}
+          {...exportDialogProps}
+        />
       )}
       {modal === "memo" && (
-        <Dialog
-          title={t("录制备忘录")}
-          subtitle={t("把想说的话留在手边")}
-          icon={StickyNote}
-          onClose={() =>
-            standalone && native
-              ? void getCurrentWindow().close()
-              : setModal(null)
-          }
-        >
-          <div className="memo-body">
-            <div className="memo-controls">
-              <label>
-                {t("字号")}
-                <input
-                  type="range"
-                  min={12}
-                  max={40}
-                  value={memoFont}
-                  onChange={(e) => setMemoFont(+e.target.value)}
-                />
-                <output>{memoFont}</output>
-              </label>
-              <label>
-                {t("不透明度")}
-                <input
-                  type="range"
-                  min={0.2}
-                  max={1}
-                  step={0.01}
-                  value={memoOpacity}
-                  onChange={(e) => setMemoOpacity(+e.target.value)}
-                />
-                <output>{Math.round(memoOpacity * 100)}%</output>
-              </label>
-            </div>
-            <textarea
-              aria-label={t("备忘录内容")}
-              autoFocus
-              placeholder={t("写下讲解提纲、演示步骤和需要强调的细节…")}
-              value={memo}
-              style={{ fontSize: memoFont }}
-              onChange={(e) => {
-                setMemo(e.target.value);
-                localStorage.setItem("dogsc-memo", e.target.value);
-              }}
-            />
-            <p className="fine-print">
-              {t("备忘录仅供自己参考，不会作为图层合成到导出视频。")}
-            </p>
-          </div>
-          <footer>
-            <span className="fine-print">{t("{count} 字", { count: memo.length })}</span>
-            <button
-              className="button primary"
-              onClick={() => {
-                if (native)
-                  invoke("save_preferences", {
-                    preferences: { memo, memoFont, memoOpacity },
-                  }).catch(report);
-                if (standalone && native) void getCurrentWindow().close();
-                else setModal(null);
-              }}
-            >
-              <Check size={15} />
-              {t("完成")}
-            </button>
-          </footer>
-        </Dialog>
+        <MemoDialog
+          native={native}
+          standalone={standalone}
+          memo={memo}
+          memoFont={memoFont}
+          memoOpacity={memoOpacity}
+          onMemoChange={setMemo}
+          onMemoFontChange={setMemoFont}
+          onMemoOpacityChange={setMemoOpacity}
+          onClose={() => setModal(null)}
+          onError={report}
+        />
       )}
       {resourcesOpen && <ProjectResources initialCleanup={resourcesOpen === "cleanup"} load={loadResources} clean={cleanResources} onClose={() => setResourcesOpen(null)} onOpen={openResourceDirectory}/>}
       {modal === "settings" && (
@@ -4445,7 +3280,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
           onResetLayout={() => updateLayout(DEFAULT_LAYOUT)}
           mediaEngine={native ? (capabilities.ffmpegAvailable ? "ready" : "checking") : "browser"}
           update={updateState} onCheckUpdate={() => void runUpdateCheck(true)}
-          onAutomaticUpdateChange={value => { saveUpdatePreferences({ ...loadUpdatePreferences(), automatic: value }); setUpdateState(state => ({ ...state, automatic: value })); }}
+          onAutomaticUpdateChange={setAutomaticUpdate}
           onOpenUrl={openUrl} onOpenSupport={() => setSupportOpen(true)} />
       )}
       {supportOpen && <SupportSheet onClose={() => setSupportOpen(false)} />}
@@ -4464,39 +3299,4 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       )}
     </div>
   );
-}
-async function generateThumbnails(
-  url: string,
-  onDone: (frames: string[]) => void,
-) {
-  const v = document.createElement("video");
-  v.src = url;
-  v.muted = true;
-  v.preload = "auto";
-  try {
-    await new Promise<void>((resolve, reject) => {
-      v.onloadedmetadata = () => resolve();
-      v.onerror = reject;
-    });
-    const canvas = document.createElement("canvas");
-    canvas.width = 160;
-    canvas.height = Math.max(
-      1,
-      Math.round((160 * v.videoHeight) / v.videoWidth),
-    );
-    const frames: string[] = [];
-    for (let i = 0; i < 12; i++) {
-      await new Promise<void>((resolve) => {
-        v.onseeked = () => resolve();
-        v.currentTime = Math.max(0.001, (v.duration * i) / 12);
-      });
-      canvas.getContext("2d")?.drawImage(v, 0, 0, canvas.width, canvas.height);
-      frames.push(canvas.toDataURL("image/jpeg", 0.65));
-    }
-    onDone(frames);
-  } catch {
-  } finally {
-    v.removeAttribute("src");
-    v.load();
-  }
 }

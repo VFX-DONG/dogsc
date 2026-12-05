@@ -1,0 +1,1195 @@
+/*
+ * Editor controls, overlays, subtitles, markers, dropdowns and canvas tools.
+ * Extracted from the tail of styles.css and formatted for maintainability.
+ */
+
+/* Cursor style library */
+.cursor-style-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.cursor-style-grid button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 64px;
+  padding: 6px 2px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 9.5px;
+  line-height: 1.2;
+  text-align: center;
+}
+.cursor-style-grid button svg {
+  flex-shrink: 0;
+}
+.cursor-style-grid button.selected {
+  border-color: var(--accent-ink);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.segmented.cursor-tilt,
+.segmented.click-style {
+  display: flex;
+  margin: 4px 0 12px;
+}
+.segmented.cursor-tilt button,
+.segmented.click-style button {
+  flex: 1;
+  min-width: 0;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+.live-source-switch {
+  min-width: 0;
+}
+.live-source-switch select {
+  max-width: 340px;
+  height: 28px;
+  padding: 0 28px 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background-color: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+.live-source-switch select:disabled {
+  opacity: 0.6;
+}
+
+/* Numeric control: label scrubbing, typed value, reset-to-default. */
+.range-control .range-label {
+  font-style: normal;
+  cursor: ew-resize;
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.range-control .range-modified {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent-strong, #2f6650);
+}
+.range-control .range-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.range-control .range-value small {
+  font-size: 10px;
+  color: var(--muted);
+}
+.range-control .range-number,
+.focus-picker-values .range-number {
+  width: 52px;
+  height: 22px;
+  padding: 0 6px;
+  text-align: right;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.focus-picker-values .range-number:focus,
+.range-control .range-number:focus {
+  outline: none;
+  border-color: var(--accent-strong, #2f6650);
+  background: var(--surface);
+}
+.range-control .range-reset,
+.focus-picker-values .range-reset {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.focus-picker-values .range-reset:hover,
+.range-control .range-reset:hover {
+  background: var(--soft);
+  color: var(--text);
+}
+.range-control > input[type="range"] {
+  width: 100%;
+}
+
+/* Project format, above the Canvas tabs. */
+.project-format {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.project-format .property-label {
+  margin: 0;
+}
+.project-format-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.project-format-row select {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+}
+.project-format-row input {
+  width: 64px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.project-format-row input:focus {
+  outline: none;
+  border-color: var(--accent-strong, #2f6650);
+}
+.project-format-row > span {
+  color: var(--muted);
+}
+.project-format-row select[aria-label] + .icon-button,
+.project-format-row .icon-button {
+  flex: none;
+}
+.placement-modes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin-bottom: 12px;
+}
+
+/* Track header quick actions: "+" adds at the playhead; the screen track toggles frames/waveform. */
+.track-labels .track-add,
+.track-labels .track-mode-toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.effect-label > button.track-add {
+  margin-left: 0;
+}
+.track-labels .track-add:hover,
+.track-labels .track-mode-toggle:hover {
+  background: var(--soft);
+  color: var(--text);
+}
+.track-labels .track-mode-toggle {
+  margin-left: auto;
+}
+.track-labels .track-mode-toggle.active {
+  color: var(--accent-strong, #2f6650);
+  background: var(--soft);
+}
+.track-labels > div > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Native dark controls */
+[data-theme="dark"] option,
+[data-theme="dark"] optgroup {
+  background: var(--raised);
+  color: var(--text);
+}
+
+/* The tool rail scrolls when short, without showing a scrollbar. */
+.tool-rail {
+  scrollbar-width: none;
+}
+.tool-rail::-webkit-scrollbar {
+  display: none;
+}
+
+/* Rounded, theme-aware dropdown. */
+.dropdown-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.dropdown-button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dropdown-button > svg {
+  flex: none;
+  color: var(--muted);
+}
+.dropdown-button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--border) 50%, var(--text));
+}
+.dropdown-button[aria-expanded="true"] {
+  border-color: var(--accent-strong, #2f6650);
+}
+.dropdown-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.dropdown-button.grow {
+  flex: 1;
+}
+.dropdown-button.fps {
+  flex: none;
+  width: 84px;
+}
+.dropdown-list {
+  position: fixed;
+  z-index: var(--z-dropdown);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 10px 30px #00000059;
+  font-size: 12px;
+  scrollbar-width: thin;
+}
+.dropdown-group {
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.dropdown-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.dropdown-option.grouped {
+  padding-left: 16px;
+}
+.dropdown-option[data-active="true"] {
+  background: var(--soft);
+}
+.dropdown-option[aria-selected="true"] {
+  color: var(--accent-ink, var(--accent-strong, #2f6650));
+}
+
+/* Subtitles */
+.subtitle-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 30;
+}
+.subtitle-handle {
+  position: absolute;
+  z-index: 31;
+  cursor: move;
+  border-radius: var(--radius-sm);
+  outline: 1.5px dashed #ffffffcc;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 1px #0006;
+  touch-action: none;
+  user-select: none;
+}
+.subtitle-handle:focus-visible {
+  outline-style: solid;
+}
+.subtitle-width-guide {
+  position: absolute;
+  z-index: 31;
+  pointer-events: none;
+  border: 1px dashed #60b8ff;
+  box-shadow: 0 0 0 1px #001b383d;
+}
+.subtitle-editor {
+  position: absolute;
+  z-index: 32;
+  resize: none;
+  border: 0;
+  outline: 2px solid var(--accent-strong, #5b8ee0);
+  outline-offset: 3px;
+  overflow: hidden;
+  caret-color: currentColor;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  scrollbar-width: none;
+  box-sizing: border-box;
+  field-sizing: content;
+}
+.subtitle-inspector .subtitle-actions {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.subtitle-inspector .subtitle-actions .button {
+  justify-content: center;
+  gap: 4px;
+  height: 30px;
+}
+.subtitle-inspector .subtitle-text {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.subtitle-inspector .property-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.subtitle-inspector .property-row .dropdown-button {
+  max-width: 190px;
+}
+.subtitle-inspector .segmented {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  margin-bottom: 12px;
+}
+.effect-track.track-subtitle > button,
+.effect-track.track-music > button {
+  text-align: left;
+}
+.effect-track > button.music {
+  background: #bfe0c8;
+  border-color: #9ccaa9;
+  color: #3f6b4b;
+}
+.effect-track > button.subtitle {
+  background: #f0dca4;
+  border-color: #e0c780;
+  color: #6e5a22;
+}
+[data-theme="dark"] .effect-track > button.music {
+  background: #2f5a3d;
+  color: #bfe3c9;
+  border-color: #4f8060;
+}
+[data-theme="dark"] .effect-track > button.subtitle {
+  background: #66572c;
+  color: #f0dca4;
+  border-color: #8f7b3f;
+}
+
+/* Recording indicator */
+.record-dot {
+  display: inline-block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #e5484d;
+  box-shadow: 0 0 0 2px #e5484d33;
+}
+.button.record-button {
+  gap: 6px;
+}
+.button.record-button:hover:not(:disabled) {
+  border-color: #e5484d;
+}
+.button.record-button.is-recording {
+  border-color: #e5484d;
+  color: #ff8a8d;
+}
+.button.record-button.is-recording .record-dot {
+  animation: record-pulse 1.2s ease-in-out infinite;
+}
+@keyframes record-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* Unified tooltip (see ui/tooltips.ts). */
+.app-tooltip {
+  position: fixed;
+  z-index: var(--z-tooltip);
+  max-width: 280px;
+  padding: 5px 8px;
+  border-radius: var(--radius-md);
+  background: #1b1b1b;
+  color: #e8e8e8;
+  border: 1px solid #ffffff1f;
+  box-shadow: 0 6px 18px #00000059;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-line;
+  pointer-events: none;
+  animation: app-tooltip-in 0.12s ease-out;
+}
+[data-theme="light"] .app-tooltip {
+  background: #2a2f2c;
+  color: #f2f4f3;
+}
+@keyframes app-tooltip-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+/* Track headers: drag to reorder; disabled tracks stay visible but dimmed. */
+.track-labels > .effect-label {
+  cursor: grab;
+}
+.track-labels > .effect-label.dragging {
+  cursor: grabbing;
+  opacity: 0.6;
+}
+.track-labels > .effect-label.drop-target {
+  box-shadow: inset 0 2px 0 var(--accent-strong, #2f6650);
+}
+.track-labels > .effect-label.drop-target.drop-after {
+  box-shadow: inset 0 -2px 0 var(--accent-strong, #2f6650);
+}
+.track-labels > .effect-label.disabled > span,
+.track-labels > .effect-label.disabled > svg {
+  opacity: 0.45;
+}
+.effect-track.disabled > button {
+  opacity: 0.35;
+  filter: grayscale(0.8);
+}
+.track-labels .track-power {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.track-labels .track-power:hover {
+  background: var(--soft);
+  color: var(--text);
+}
+.track-labels .track-power.off {
+  color: #e5484d;
+}
+.effect-label > button.track-power {
+  margin-left: 0;
+}
+
+/* Bookmarks on the ruler */
+.ruler-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  margin-left: -6px;
+  z-index: 3;
+  cursor: pointer;
+  touch-action: none;
+}
+.ruler-marker > i {
+  position: absolute;
+  left: 2px;
+  bottom: 2px;
+  width: 8px;
+  height: 10px;
+  background: var(--marker-color);
+  clip-path: polygon(0 0, 100% 0, 100% 65%, 50% 100%, 0 65%);
+  border-radius: 1px;
+}
+.ruler-marker > em {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% - 4px);
+  transform: translateX(-50%);
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--marker-color);
+  color: #fff;
+  font-style: normal;
+  font-size: 10px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.ruler-marker:hover > em,
+.ruler-marker.show-name > em {
+  opacity: 1;
+  bottom: 2px;
+  transform: translate(-50%, -14px);
+}
+.ruler-marker:active {
+  cursor: grabbing;
+}
+.marker-menu {
+  position: fixed;
+  z-index: var(--z-marker-menu);
+  display: grid;
+  gap: 8px;
+  width: 216px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: 0 10px 30px #00000059;
+  font-size: 12px;
+}
+.marker-menu input {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+}
+.marker-colors {
+  display: flex;
+  gap: 6px;
+}
+.marker-colors button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.marker-colors button[aria-checked="true"] {
+  border-color: var(--text);
+}
+.marker-delete {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #e06b6b;
+  font: inherit;
+  cursor: pointer;
+}
+.marker-delete:hover {
+  background: var(--soft);
+}
+.marker-menu small {
+  color: var(--muted);
+  font-size: 10px;
+}
+.marker-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  cursor: pointer;
+}
+.marker-menu hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 0;
+}
+
+/* Tabular figures for time readouts */
+.time-display,
+.timeline-hover-guide > span,
+.segment-duration,
+.effect-clip-duration,
+.marker-time time,
+.project-card-duration,
+.material-library-duration,
+.trim-feedback,
+.monitor-app time {
+  font-family: var(--font-digits);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+.time-display {
+  display: inline-block;
+  min-width: 21ch;
+  text-align: left;
+}
+.clip-insertion.file-drop-insertion {
+  background: #5b8ee0;
+  z-index: 16;
+}
+.clip-insertion.file-drop-insertion span {
+  background: #5b8ee0;
+}
+.segment-film .film-gap {
+  display: block;
+  height: 61px;
+}
+
+/* Screen group live monitor */
+.live-monitor-stage {
+  container-type: size;
+}
+.live-monitor-group {
+  position: relative;
+  width: min(100cqw, calc(100cqh * var(--group-ratio)));
+  max-height: 100%;
+  background: #000;
+}
+.live-monitor-stage .live-monitor-group > .live-monitor-tile {
+  position: absolute;
+  object-fit: fill;
+  width: auto;
+  height: auto;
+}
+.live-monitor-tile.is-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 11px;
+  background: var(--soft);
+}
+.live-monitor header > .live-screen-names {
+  color: var(--muted);
+}
+
+/* Focus picker position pads */
+.focus-picker-control {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin: 15px 0 20px;
+}
+.focus-picker-control > .focus-picker {
+  margin: 0;
+  touch-action: none;
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent calc(33.333% - 0.5px),
+      color-mix(in srgb, var(--border) 60%, transparent) 33.333%,
+      transparent calc(33.333% + 0.5px),
+      transparent calc(66.667% - 0.5px),
+      color-mix(in srgb, var(--border) 60%, transparent) 66.667%,
+      transparent calc(66.667% + 0.5px)
+    ),
+    linear-gradient(
+      transparent calc(33.333% - 0.5px),
+      color-mix(in srgb, var(--border) 60%, transparent) 33.333%,
+      transparent calc(33.333% + 0.5px),
+      transparent calc(66.667% - 0.5px),
+      color-mix(in srgb, var(--border) 60%, transparent) 66.667%,
+      transparent calc(66.667% + 0.5px)
+    ),
+    linear-gradient(90deg, transparent 49.7%, var(--border) 50%, transparent 50.3%),
+    linear-gradient(transparent 49.5%, var(--border) 50%, transparent 50.5%);
+}
+.focus-picker-control > .focus-picker[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
+}
+.focus-guide {
+  position: absolute;
+  pointer-events: none;
+  background: var(--accent);
+}
+.focus-guide.vertical {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  transform: translateX(-0.5px);
+}
+.focus-guide.horizontal {
+  left: 0;
+  right: 0;
+  height: 1px;
+  transform: translateY(-0.5px);
+}
+.focus-picker-values {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.focus-picker-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.focus-picker-field small {
+  font-size: 10px;
+  color: var(--muted);
+}
+.focus-picker-values .range-number:disabled {
+  opacity: 0.6;
+}
+.focus-screen-targets {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.focus-screen-targets .button {
+  padding: 5px 10px;
+  font-size: 11px;
+}
+.focus-screen-targets .button.selected {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* Export filename & GIF options */
+.export-filename {
+  cursor: text;
+}
+.export-filename:focus-within {
+  border-color: var(--accent-strong, #2f6650);
+}
+.export-filename > input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+.export-version-note {
+  margin: 6px 4px 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.export-folder-reset {
+  margin: -2px 0 6px;
+  padding: 2px 4px;
+}
+.transparent-swatch {
+  background: repeating-conic-gradient(#454545 0% 25%, #303030 0% 50%) 0 / 16px 16px;
+  margin-bottom: 12px;
+}
+.gif-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.gif-options p {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: var(--muted);
+}
+.gif-options label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.gif-options input[type="number"] {
+  width: 80px;
+}
+
+/* GPU preview & NVIDIA requirement gate */
+.gpu-underlay {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+.preview-notice {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 35;
+  transform: translate(-50%, -50%);
+  max-width: 80%;
+  padding: 8px 14px;
+  border-radius: var(--radius-lg);
+  background: #000000b3;
+  color: #eee;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  pointer-events: none;
+}
+.preview-notice.is-error {
+  background: #8b2a2ae0;
+  color: #fff;
+}
+.gpu-required {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-gpu-required);
+  display: grid;
+  place-items: center;
+  background: var(--canvas, #f3f6f6);
+}
+.gpu-required-card {
+  max-width: 520px;
+  padding: 28px 32px;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  border: 1px solid var(--border);
+}
+.gpu-required-card h2 {
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+.gpu-required-card p {
+  margin: 0 0 10px;
+  line-height: 1.6;
+}
+.gpu-required-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+.gpu-required-card .button {
+  margin-top: 10px;
+}
+
+/* Opening elements */
+.intro-element-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.intro-element-row .toggle-row {
+  flex: 1;
+}
+
+/* Viewer frame, cache strip & viewport controls */
+.preview-stage > .canvas-fit > .video-canvas {
+  outline: 1px dashed rgba(140, 146, 156, 0.45);
+  outline-offset: 1px;
+}
+.preview-stage.hide-canvas-frame > .canvas-fit > .video-canvas {
+  outline: none;
+}
+.preview-fps-badge {
+  position: absolute;
+  z-index: 101;
+  top: 10px;
+  right: 10px;
+  padding: 4px 7px;
+  border-radius: var(--radius-sm);
+  background: #17191dd9;
+  color: #f0bd73;
+  font: 11px/1.4 "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.timeline-cache-strip {
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  pointer-events: none;
+  overflow: hidden;
+}
+.timeline-cache-strip > i {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  background: #67b57c;
+  pointer-events: auto;
+}
+.view-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 12px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
+.preview-quality {
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+  padding: 4px 6px;
+  font-size: 11px;
+  color: inherit;
+  cursor: pointer;
+}
+.preview-quality:hover {
+  background: var(--soft);
+}
+.timeline-save-button {
+  white-space: nowrap;
+  font-size: 11px;
+  padding: 5px 8px;
+}
+.match-selected {
+  margin-bottom: 8px;
+  width: 100%;
+}
+
+/* Image layers in track header */
+.effect-label {
+  position: relative;
+}
+.effect-label:has(.image-layer-rows) {
+  align-items: flex-start;
+  padding-top: 3px;
+}
+.effect-label:has(.image-layer-rows) > svg {
+  margin-top: 2px;
+}
+.image-layer-rows {
+  position: absolute;
+  left: 16px;
+  right: 4px;
+  top: 0;
+  height: 100%;
+  pointer-events: none;
+}
+.image-layer-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 2px;
+  padding: 0 5px;
+  border-top: 1px solid var(--border);
+  pointer-events: auto;
+  cursor: grab;
+  background: var(--panel);
+}
+.image-layer-row span {
+  margin-right: auto;
+  font-size: 10px;
+  color: var(--muted);
+}
+.image-layer-row button {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  padding: 3px;
+  cursor: pointer;
+}
+.image-layer-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.image-layer-grip {
+  flex: 0 0 16px;
+  color: var(--muted);
+}
+.image-layer-row.dragging {
+  opacity: 0.55;
+}
+.image-layer-row.image-drop-target {
+  box-shadow: inset 0 2px #9bbdff;
+}
+.image-layer-row:focus-visible {
+  outline: 1px solid #9bbdff;
+  outline-offset: -2px;
+}
+.sticker-filmstrip {
+  position: absolute;
+  inset: 0;
+  background-repeat: repeat-x;
+  background-size: auto 100%;
+  background-position: left center;
+  pointer-events: none;
+  border-radius: inherit;
+}
+.effect-track .sticker {
+  background-color: #292b32;
+}
+.effect-track .sticker .effect-resize {
+  z-index: 2;
+}
+
+/* Canvas media & region direct manipulation overlays */
+.canvas-media-editor {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+.canvas-media-editor svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  touch-action: none;
+}
+.media-hit {
+  pointer-events: fill;
+  cursor: move;
+}
+.media-selection {
+  fill: none;
+  stroke: #86b8ff;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.media-handle {
+  fill: #fff;
+  stroke: #3876cc;
+  stroke-width: 1.5;
+  pointer-events: all;
+  cursor: crosshair;
+}
+.media-edit-toolbar {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  background: #202329ee;
+  border: 1px solid #57616f;
+  border-radius: var(--radius-md);
+  padding: 5px;
+  pointer-events: auto;
+  color: #ddd;
+  font-size: 11px;
+}
+.media-edit-toolbar button {
+  color: inherit;
+  background: #3d4856;
+  border: 0;
+  border-radius: var(--radius-xs);
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.canvas-region-editor {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+}
+.canvas-region-editor svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  touch-action: none;
+}
+.region-selection {
+  fill: #9bbdff12;
+  stroke: #9bbdff;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+  pointer-events: all;
+  cursor: move;
+}
+
+/* Viewport floating tool strip */
+.viewport-tools {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px;
+  background: #24272ced;
+  border: 1px solid #555b64;
+  border-radius: var(--radius-md);
+  box-shadow: 0 2px 8px #0004;
+}
+.viewport-tools button,
+.media-crop-actions button {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: transparent;
+  color: #d8dde5;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+.viewport-tools button:hover,
+.media-crop-actions button:hover {
+  background: #424851;
+}
+.viewport-tools button[aria-pressed="true"] {
+  background: #465c7b;
+  border-color: #9bbdff;
+  color: #fff;
+}
+.viewport-tools button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.viewport-tools button:focus-visible,
+.media-crop-actions button:focus-visible {
+  outline: 2px solid #9bbdff;
+  outline-offset: 2px;
+}
+.media-crop-actions {
+  position: absolute;
+  left: 58px;
+  bottom: 12px;
+  display: flex;
+  gap: 3px;
+  background: #24272ced;
+  border: 1px solid #555b64;
+  border-radius: 5px;
+  padding: 3px;
+  pointer-events: auto;
+}
