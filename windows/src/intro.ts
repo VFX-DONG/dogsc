@@ -54,8 +54,8 @@ export function openingSample(project: Project, element: OpeningElement, time: n
   const lastDelay = stagger * Math.max(active.length - 1, 0);
   const item = Math.max(duration - lastDelay, MINIMUM_ELEMENT_DURATION);
   const linear = Math.min(Math.max((time - stagger * index) / item, 0), 1);
-  const eased = curveProgress(intro.motionCurve, linear);
-  const opacity = curveProgress(intro.motionCurve, Math.min(linear * 1.65, 1));
+  const eased = curveProgress(intro.motionCurve, linear, intro.customCurve);
+  const opacity = curveProgress(intro.motionCurve, Math.min(linear * 1.65, 1), intro.customCurve);
   const remaining = 1 - eased;
   const rotationRemaining = (1 - linear) ** 1.5;
   const overshoot = 1 + 1.35 * (linear - 1) ** 3 + 0.35 * (linear - 1) ** 2;

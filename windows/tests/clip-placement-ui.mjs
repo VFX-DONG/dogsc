@@ -47,8 +47,16 @@ globalThis.__placementHooks = {
   },
 };
 const icons = [
+  "AlertTriangle",
+  "ChevronRight",
   "ChevronUp",
+  "ClipboardPaste",
+  "Info",
+  "Link2",
+  "Pipette",
+  "Play",
   "RotateCcw",
+  "Unlink2",
   "Film",
   "BookmarkPlus",
   "Trash2",

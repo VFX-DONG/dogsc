@@ -786,18 +786,16 @@ pub fn begin_drag(
     }
     let acquired = on_window_thread(window, move |window| {
         let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as usize;
-        let (cursor, initial) = gesture::acquire(hwnd)?;
-        let anchored = pointer
-            .map(|point| {
-                gesture::local_anchor(
-                    &initial,
-                    point,
-                    window.scale_factor().map_err(|e| e.to_string())?,
-                )
-            })
-            .transpose();
+        // A pointer-down already supplies the origin. Reading the desktop
+        // cursor here can fail in an inactive session or pick up later motion.
+        let initial = gesture::acquire(hwnd)?;
+        let anchored = match pointer {
+            Some(point) => window.scale_factor().map_err(|e| e.to_string())
+                .and_then(|scale| gesture::local_anchor(&initial, point, scale)),
+            None => gesture::cursor(),
+        };
         match anchored {
-            Ok(anchor) => Ok((hwnd, anchor.unwrap_or(cursor), initial)),
+            Ok(anchor) => Ok((hwnd, anchor, initial)),
             Err(error) => {
                 let _ = gesture::release(hwnd);
                 Err(error)

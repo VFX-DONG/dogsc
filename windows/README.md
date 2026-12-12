@@ -1,5 +1,38 @@
 # DogSC for Windows
 
+## Windows 0.2.0
+
+本版沿用正式版标识 `com.vfxdong.dogsc.windows`。预览版使用独立的应用标识。旧项目建议先另存副本，特别是需要在 0.1.85 中继续编辑的工程。
+
+- 时间轴支持主轨和叠加轨之间移动与复制媒体、可复用序列、定格帧、锁轨和工作区导出。锁定的轨道不参与全选删除。
+- 在“特效库 → 图文”中可试装、收藏、拖放或导入图文组件。AI 生成入口位于“AI 生成、保存与导入”，核对发送内容并确认后才会发出请求。
+- 在剪辑点按 F 会定格下一段的首帧。定格期间不重放鼠标点击或嵌套序列音频。关联音乐与叠加视频从切分处继续。
+- GIF 起止时间以完整时间轴为准。工作区导出按实际输出时长记录，封面定位按导出范围换算。
+
+早期预览版的验收样例和安装包摘要仅对应各自的构建。复测当前版本时先运行 `./prepare-media-runtime.ps1`，再在 Windows PowerShell 中执行以下命令。
+
+```powershell
+$env:DOGSC_FFMPEG = (Resolve-Path src-tauri/resources/runtime/ffmpeg.exe).Path
+$env:DOGSC_FFPROBE = (Resolve-Path src-tauri/resources/runtime/ffprobe.exe).Path
+node scripts/verify.mjs --with-media --include-runtime
+# Browser checks require Python Playwright and Chrome.
+python tests/browser/selection.py
+python tests/browser/editor-smoke.py
+python tests/browser/graphic-generator.py
+```
+
+## 产品设计与开发验收
+
+Windows 产品设计基线 1.0（2026-12-07）
+
+1. [产品设计规范](docs/product-spec.zh-CN.md)定义产品定位、对象、轨道、面板和扩展边界。
+2. [编辑交互规则](docs/interaction-rules.zh-CN.md)规定选择、编辑、快捷键及跨窗口行为。
+3. [分阶段实施与验收清单](docs/implementation-plan.zh-CN.md)列出任务、依赖、测试场景和证据要求。
+
+设计探索 · [特效库创意提案与视觉样张](docs/effects-concept.zh-CN.md)（待评审）
+
+[历史功能快照](docs/product-design.zh-CN.md)记录当时实现。[平台验收矩阵](ACCEPTANCE.md)继续跟踪移植与原生验证。
+
 Rust + Tauri 2 + React implementation alongside the original macOS source. The reference is upstream DogSC 0.1.3 (`5d88791`). This directory is an active port; a successful build does not establish feature parity. See [ACCEPTANCE.md](ACCEPTANCE.md) for the verification matrix.
 
 ## Layout
@@ -28,7 +61,7 @@ cd windows
 ./build.ps1
 ```
 
-The build script prepares the pinned Gyan Essentials FFmpeg runtime from `media-runtime.json`, verifies its archive SHA-256 and required media components, and runs tests against that exact runtime before building an NSIS installer. 7-Zip is required for the first preparation. Downloads and the previous runtime are cached under `work/media-runtime/`. It never silently copies a larger FFmpeg from PATH. FFplay, development files and upstream documentation are not bundled; the license and distribution README are retained. Generated assets/runtime executables are not committed. Output is under `src-tauri/target/release/bundle/nsis/`. The installer is a local unsigned acceptance build. Windows signing and an update feed require separate publisher configuration.
+The build script prepares the pinned BtbN shared FFmpeg runtime from `media-runtime.json`, verifies its archive SHA-256 and required media components, and runs tests against that exact runtime before building an NSIS installer. 7-Zip is required for the first preparation. Downloads and the previous runtime are cached under `work/media-runtime/`. It never silently copies a larger FFmpeg from PATH. The package includes the runtime libraries and distribution license. Headers remain in the local build cache. Generated assets/runtime executables are not committed. Output is under `src-tauri/target/release/bundle/nsis/`. The installer is a local unsigned acceptance build. Windows signing and an update feed require separate publisher configuration.
 
 `./build.ps1 -WithoutMediaRuntime` builds a smaller package that requires FFmpeg/FFprobe on PATH. This is useful for CI, and is not a standalone end-user release.
 
@@ -44,7 +77,7 @@ Windows packages contain a `project.json` manifest and copied media. The core im
 
 ## Media runtime distribution
 
-The local acceptance build uses upstream Essentials, not a custom DogSC compilation. It removes optional external libraries from Full while retaining common input formats, native FFmpeg filters, transparent intermediate codecs and NVENC/QSV/AMF encoders. The manifest records the exact archive and executable hashes and source revision. `test-media-runtime.ps1` checks the required component inventory; the media crate tests validate actual processing. Hardware support still depends on the installed GPU, drivers and devices. To use an already downloaded pinned archive, run `./prepare-media-runtime.ps1 -ArchivePath <archive.7z>`. Before public distribution, supply the corresponding source and notices for the exact FFmpeg build and its enabled dependencies. Do not substitute unrelated source versions. Upstream references: <https://ffmpeg.org/> and <https://www.gyan.dev/ffmpeg/builds/>.
+The Windows build uses the BtbN GPL shared distribution pinned in `media-runtime.json`. The installer includes FFmpeg, FFprobe and their matching DLLs. The manifest records the exact archive and executable hashes and source revision. `test-media-runtime.ps1` checks the required component inventory; the media crate tests validate actual processing. Hardware support still depends on the installed GPU, drivers and devices. To use an already downloaded pinned archive, run `./prepare-media-runtime.ps1 -ArchivePath <archive.zip>`. Before public distribution, supply the corresponding source and notices for the exact FFmpeg build and its enabled dependencies. Do not substitute unrelated source versions. See [FFmpeg](https://ffmpeg.org/) and the [BtbN builds](https://github.com/BtbN/FFmpeg-Builds).
 
 NSIS uses a 64 MiB LZMA dictionary (`src-tauri/installer-hooks.nsh`). This changes download size, not installed files, and requires approximately 64 MiB for the decompression dictionary during installation. The application does not allocate this dictionary. AV1 software decoding remains available through libaom; Full's optional libdav1d decoder is not included, so high-resolution AV1 performance is not assumed equivalent. `node tests/runtime-formats.mjs` verifies real H.264, HEVC, VP9, AV1 and MPEG-4 imports and H.264/AAC proxy generation; set `DOGSC_REFERENCE_FFMPEG` to use another build for fixture generation.
 

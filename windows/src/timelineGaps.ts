@@ -1,6 +1,7 @@
 import { shiftTracks, pruneLinks, splitLinks } from "./clipLinks";
-import type { EffectSelection } from "./effectSelection";
-import { uid, clipRanges, type Project, type Segment } from "./model";
+import { EFFECT_KINDS, type EffectSelection } from "./effectSelection";
+import { isTrackLocked } from "./trackLayout";
+import { placeMarker, uid, clipRanges, type Project, type Segment } from "./model";
 
 export function gaps(p: Project) {
   return clipRanges(p.segments)
@@ -13,27 +14,17 @@ function collapse(p: Project, cuts: { start: number; end: number }[]) {
   const map = (t: number) =>
     Math.max(0, t - cuts.reduce((n, c) => n + Math.max(0, Math.min(t, c.end) - c.start), 0));
   for (const s of p.segments) s.start = map(s.start!);
-  // Independent media must not be erased or silently trimmed by closing a
-  // video gap. Shift later items, retaining their source offsets and lengths.
-  for (const track of [p.music, p.stickers, p.subtitles]) {
-    for (const item of track || []) item.start = map(item.start);
-  }
-  for (const track of [p.zooms, p.screenMotions, p.cameraMotions, p.redactions]) {
-    if (!track) continue;
-    for (let i = track.length - 1; i >= 0; i--) {
-      const item = track[i],
-        end = map(item.start + item.duration),
-        start = map(item.start);
-      if (end <= start + 1e-9) track.splice(i, 1);
-      else {
-        item.start = start;
-        item.duration = end - start;
-      }
-    }
+  for (const m of p.markers) if (m.outputTime != null) placeMarker(m, map(m.outputTime));
+  // Collapse each output clock once. Keep authored lengths, including graphics
+  // and privacy covers crossing a cut. Missing owners are reported separately.
+  for (const kind of EFFECT_KINDS) {
+    if (isTrackLocked(p, kind)) continue;
+    for (const item of p[kind] ?? []) item.start = map(item.start);
   }
 }
 
 export function closeGap(p: Project, id: string) {
+  if (isTrackLocked(p, "video")) return;
   const gap = gaps(p).find((g) => g.id === id);
   if (!gap) return;
   for (const r of clipRanges(p.segments)) r.segment.start = r.start;
@@ -42,6 +33,7 @@ export function closeGap(p: Project, id: string) {
 }
 
 export function deleteClips(p: Project, ids: readonly string[], ripple: boolean) {
+  if (isTrackLocked(p, "video")) return;
   const ranges = clipRanges(p.segments),
     cuts = ranges.filter((r) => ids.includes(r.segment.id));
   if (!cuts.length) return;
@@ -123,6 +115,7 @@ export function insertBlock(
   ripple: boolean,
   additions: EffectSelection[] = [],
   oldOrigin = 0,
+  existingMarkerCount = p.markers.length,
 ) {
   const incoming = clipRanges(block);
   if (!incoming.length) return requested;
@@ -152,7 +145,7 @@ export function insertBlock(
       before.push({ ...s, sourceDuration: cut });
       const right = uid();
       splitLinks(p, s.id, right, at);
-      s = { ...s, id: right, sourceStart: s.sourceStart + cut, sourceDuration: s.sourceDuration - cut };
+      s = { ...s, id: right, sourceStart: s.freeze ? s.sourceStart : s.sourceStart + cut, sourceDuration: s.sourceDuration - cut };
       start = at;
     }
     const next = ripple ? start + span : Math.max(clock, start);
@@ -161,6 +154,11 @@ export function insertBlock(
     clock = next + s.sourceDuration / s.playbackRate;
   }
   p.segments = [...before, ...incoming.map((r) => ({ ...r.segment, start: at + r.start })), ...after];
+  p.markers.forEach((m, i) => {
+    if (m.outputTime == null) return;
+    if (i >= existingMarkerCount) placeMarker(m, m.outputTime + at - oldOrigin);
+    else if (ripple && m.outputTime >= at - 1e-9) placeMarker(m, m.outputTime + span);
+  });
   shiftTracks(p, delta, additions, at - oldOrigin, ripple ? { at, amount: span } : undefined);
   return at;
 }

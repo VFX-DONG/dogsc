@@ -14,6 +14,7 @@ export interface ClipReorderSelection {
   commitGroup: (ids: string[], index: number) => void;
   selectSingle?: (id: string) => void;
   /** Alt+drag: insert copies of the dragged clips at the drop time instead of moving them. */
+  toOverlay?: (id:string,copy:boolean,at:number)=>void;
   duplicateGroup?: (ids: string[], insertionTime: number) => void;
 }
 export default function useClipReorder(segments: Segment[], pps: number, scroll: RefObject<HTMLDivElement | null>,
@@ -78,7 +79,9 @@ export default function useClipReorder(segments: Segment[], pps: number, scroll:
       suppress.current = true;
       const track = scroll.current?.querySelector(".video-track")?.getBoundingClientRect();
       if (!cancel && a.result && signature(latest.current.segments) === a.baseline && track && (latest.current.selection?.move || (a.y >= track.top - 40 && a.y <= track.bottom + 40))) {
-        if (a.alt && latest.current.selection?.duplicateGroup) latest.current.selection.duplicateGroup(a.ids, a.result.insertionTime);
+        if (a.ids.length===1 && latest.current.selection?.toOverlay && document.elementFromPoint(a.x,a.y)?.closest('[data-track-kind="stickers"]'))
+          latest.current.selection.toOverlay(a.id,!!a.alt,a.result.requested);
+        else if (a.alt && latest.current.selection?.duplicateGroup) latest.current.selection.duplicateGroup(a.ids, a.result.insertionTime);
         else if (latest.current.selection?.move) latest.current.selection.move(a.ids,a.result.requested);
         else commitMove(a.ids, a.result.toIndex);
       }
@@ -103,9 +106,9 @@ export default function useClipReorder(segments: Segment[], pps: number, scroll:
       },
       onPointerMove: (e: PointerEvent<HTMLElement>) => {
         const a = active.current; if (!a || e.pointerId !== a.pointerId) return;
-        const changed = a.x !== e.clientX || !!a.alt !== !!e.altKey;
+        const changed = a.x !== e.clientX || a.y !== e.clientY || !!a.alt !== !!e.altKey;
         a.x = e.clientX; a.y = e.clientY; a.alt = e.altKey;
-        if (!a.started && Math.abs(a.x - a.startX) >= (latest.current.selection?.move ? 2 : 5)) {
+        if (!a.started && (Math.abs(a.x - a.startX) >= (latest.current.selection?.move ? 2 : 5) || (latest.current.selection?.toOverlay && document.elementFromPoint(a.x,a.y)?.closest('[data-track-kind="stickers"]')))) {
           if (a.selectOnStart) latest.current.selection?.selectSingle?.(a.id);
           a.started = true; a.finish = latest.current.begin(); latest.current.pause();
           a.extraEdges = latest.current.selection?.extraEdges?.(a.ids);

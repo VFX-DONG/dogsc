@@ -84,6 +84,10 @@ impl Segment {
     pub fn timeline_start(&self, previous_end: f64) -> f64 {
         self.extra.get("start").and_then(Value::as_f64).unwrap_or(previous_end).max(previous_end)
     }
+    /// Whether this segment holds a single still frame at `source_start` for `source_duration`.
+    pub fn is_freeze(&self) -> bool {
+        self.extra.get("freeze").and_then(Value::as_bool).unwrap_or(false)
+    }
     pub fn new(source_start: f64, source_duration: f64) -> Self {
         Self {
             id: new_id(),
@@ -432,13 +436,18 @@ impl Project {
         for sticker in &self.stickers {
             end = end.max(sticker.start + sticker.duration);
         }
-        for kind in ["subtitles", "music"] {
+        for kind in ["subtitles", "music", "overlays"] {
             if let Some(items) = self.extra.get(kind).and_then(Value::as_array) {
                 for item in items {
                     if let (Some(start), Some(duration)) = (item.get("start").and_then(Value::as_f64), item.get("duration").and_then(Value::as_f64)) {
                         end = end.max(start + duration);
                     }
                 }
+            }
+        }
+        for marker in &self.markers {
+            if let Some(time) = marker.extra.get("outputTime").and_then(Value::as_f64) {
+                end = end.max(time);
             }
         }
         // Render-only copies retain the clock when a content track is disabled.
@@ -452,7 +461,7 @@ impl Project {
         // library source the project plane is the output format instead.
         let legacy_media = self.sources.is_empty()
             || self.segments.iter().any(|s| s.source_id.is_none())
-            || self.markers.iter().any(|m| m.source_id.is_none());
+            || self.markers.iter().any(|m| !m.extra.contains_key("outputTime") && m.source_id.is_none());
         if !self.screens.is_empty() && !self.library_empty() && legacy_media {
             validate_screens(&self.screens, self.width, self.height)?;
         }
@@ -487,7 +496,11 @@ impl Project {
                 || s.source_start < 0.0
                 || s.source_duration <= 0.0
                 || !(0.1..=100.0).contains(&s.playback_rate)
-                || s.source_start + s.source_duration > source.duration + 0.000_001
+                || if s.is_freeze() {
+                    s.source_start > source.duration + 0.000_001 || s.source_duration > 3600.0
+                } else {
+                    s.source_start + s.source_duration > source.duration + 0.000_001
+                }
             {
                 return Err(format!("Invalid recording segment {}", s.id));
             }
@@ -539,6 +552,12 @@ impl Project {
             }
         }
         for m in &self.markers {
+            if let Some(time) = m.extra.get("outputTime") {
+                if !time.as_f64().is_some_and(|t| t.is_finite() && t >= 0.0) || m.number == 0 {
+                    return Err("Invalid timeline marker".into());
+                }
+                continue;
+            }
             let source = self.resolve_source(m.source_id.as_deref())?;
             if !m.source_time.is_finite()
                 || m.source_time < 0.0

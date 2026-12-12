@@ -1,0 +1,994 @@
+{
+  "previous": [
+    {
+      "case": "hd",
+      "single": false,
+      "remote": true,
+      "desktopHz": 32.0,
+      "viewer": {
+        "x": 343.66668701171875,
+        "y": 115.72917175292969,
+        "width": 723.3229370117188,
+        "height": 406.8645782470703
+      },
+      "cpuPct": 2.71,
+      "peakWorkingSetMiB": 1259.3,
+      "view0": {
+        "idleRAF": [
+          31.2,
+          31.6,
+          32.4
+        ],
+        "raf": [
+          31.2,
+          32.0,
+          62.7
+        ],
+        "native": [
+          30.7,
+          44.2,
+          91.7
+        ],
+        "head": [
+          31.2,
+          32.1,
+          69.8
+        ],
+        "draw": [
+          31.2,
+          33.6,
+          71.4
+        ],
+        "warmDraw": [
+          31.2,
+          33.0,
+          39.3
+        ],
+        "drawsPerSec": 31.95,
+        "firstNativeMs": 10.0,
+        "firstDrawMs": 25.4,
+        "longFrames": [
+          70
+        ]
+      },
+      "view1": {
+        "idleRAF": [
+          31.2,
+          31.7,
+          32.5
+        ],
+        "raf": [
+          31.2,
+          32.0,
+          62.7
+        ],
+        "native": [
+          30.7,
+          44.8,
+          91.6
+        ],
+        "head": [],
+        "draw": [
+          31.1,
+          33.6,
+          67.4
+        ],
+        "warmDraw": [
+          31.2,
+          33.2,
+          39.3
+        ],
+        "drawsPerSec": 31.94,
+        "firstNativeMs": 2.6,
+        "firstDrawMs": 9.1,
+        "longFrames": [
+          66
+        ]
+      },
+      "deviceBusyPct": [
+        9,
+        22,
+        33
+      ],
+      "deviceMiB": [
+        12050,
+        12767,
+        13087
+      ],
+      "observedNativeHz": 31.02
+    },
+    {
+      "case": "uhd",
+      "single": false,
+      "remote": true,
+      "desktopHz": 32.0,
+      "viewer": {
+        "x": 343.66668701171875,
+        "y": 115.72917175292969,
+        "width": 723.3229370117188,
+        "height": 406.8645782470703
+      },
+      "cpuPct": 3.36,
+      "peakWorkingSetMiB": 1452.6,
+      "view0": {
+        "idleRAF": [
+          31.25,
+          32,
+          32
+        ],
+        "raf": [
+          31.2,
+          32.1,
+          35.5
+        ],
+        "native": [
+          30.8,
+          61.4,
+          100.3
+        ],
+        "head": [
+          31.2,
+          32.2,
+          38.3
+        ],
+        "draw": [
+          31.2,
+          33.4,
+          40.2
+        ],
+        "warmDraw": [
+          31.2,
+          33.1,
+          40.2
+        ],
+        "drawsPerSec": 32.0,
+        "firstNativeMs": 11.9,
+        "firstDrawMs": 21.7,
+        "longFrames": []
+      },
+      "view1": {
+        "idleRAF": [
+          31.3,
+          32.0,
+          32.1
+        ],
+        "raf": [
+          31.2,
+          32.1,
+          35.4
+        ],
+        "native": [
+          30.7,
+          61.3,
+          96.9
+        ],
+        "head": [],
+        "draw": [
+          31.2,
+          33.3,
+          39.3
+        ],
+        "warmDraw": [
+          31.2,
+          33.1,
+          39.3
+        ],
+        "drawsPerSec": 32.08,
+        "firstNativeMs": 2.7,
+        "firstDrawMs": 10.6,
+        "longFrames": []
+      },
+      "deviceBusyPct": [
+        20,
+        31,
+        51
+      ],
+      "deviceMiB": [
+        14322,
+        15724,
+        16463
+      ],
+      "observedNativeHz": 30.05
+    },
+    {
+      "case": "multi",
+      "single": false,
+      "remote": true,
+      "desktopHz": 32.0,
+      "viewer": {
+        "x": 343.66668701171875,
+        "y": 115.72917175292969,
+        "width": 723.3229370117188,
+        "height": 406.8645782470703
+      },
+      "cpuPct": 5.61,
+      "peakWorkingSetMiB": 1655.2,
+      "view0": {
+        "idleRAF": [
+          31.1,
+          32.0,
+          32.3
+        ],
+        "raf": [
+          31.2,
+          32.1,
+          34.8
+        ],
+        "native": [
+          31.1,
+          61.3,
+          88.8
+        ],
+        "head": [
+          31.3,
+          32.8,
+          61.0
+        ],
+        "draw": [
+          31.2,
+          41.4,
+          55.7
+        ],
+        "warmDraw": [
+          31.2,
+          40.2,
+          55.7
+        ],
+        "drawsPerSec": 31.97,
+        "firstNativeMs": 19.9,
+        "firstDrawMs": 43.3,
+        "longFrames": [
+          50,
+          52
+        ]
+      },
+      "view1": {
+        "idleRAF": [
+          31.1,
+          32.0,
+          32.4
+        ],
+        "raf": [
+          31.2,
+          32.1,
+          35.0
+        ],
+        "native": [
+          30.9,
+          61.0,
+          87.2
+        ],
+        "head": [],
+        "draw": [
+          31.2,
+          41.1,
+          50.0
+        ],
+        "warmDraw": [
+          31.2,
+          41.1,
+          50.0
+        ],
+        "drawsPerSec": 32.1,
+        "firstNativeMs": 3.4,
+        "firstDrawMs": 11.9,
+        "longFrames": []
+      },
+      "deviceBusyPct": [
+        11.0,
+        39,
+        47
+      ],
+      "deviceMiB": [
+        16012.5,
+        18903,
+        19657
+      ],
+      "observedNativeHz": 29.17
+    },
+    {
+      "case": "hd",
+      "single": true,
+      "remote": true,
+      "desktopHz": 32.0,
+      "viewer": {
+        "x": 343.66668701171875,
+        "y": 115.72917175292969,
+        "width": 723.3229370117188,
+        "height": 406.8645782470703
+      },
+      "cpuPct": 2.73,
+      "peakWorkingSetMiB": 860.2,
+      "view0": {
+        "idleRAF": [
+          31.1,
+          32.0,
+          32.4
+        ],
+        "raf": [
+          31.2,
+          32.1,
+          35.7
+        ],
+        "native": [
+          30.65,
+          45.3,
+          75.9
+        ],
+        "head": [
+          31.2,
+          32.2,
+          47.1
+        ],
+        "draw": [
+          31.2,
+          33.4,
+          46.2
+        ],
+        "warmDraw": [
+          31.2,
+          33.4,
+          42.8
+        ],
+        "drawsPerSec": 32.07,
+        "firstNativeMs": 11.3,
+        "firstDrawMs": 25.8,
+        "longFrames": []
+      },
+      "deviceBusyPct": [
+        10,
+        19,
+        24
+      ],
+      "deviceMiB": [
+        12037,
+        12653,
+        12988
+      ],
+      "observedNativeHz": 31.04
+    }
+  ],
+  "candidate": [
+    {
+      "case": "hd",
+      "single": false,
+      "remote": true,
+      "desktopHz": 32.0,
+      "viewer": {
+        "x": 343.66668701171875,
+        "y": 115.72917175292969,
+        "width": 723.3229370117188,
+        "height": 406.8645782470703
+      },
+      "cpuPct": 3.04,
+      "peakWorkingSetMiB": 1224.1,
+      "submittedFPS": 30.92,
+      "nativeMs": {
+        "renderAverageMs": [
+          2.26,
+          2.55,
+          2.74
+        ],
+        "presentAverageMs": [
+          30.27,
+          30.89,
+          30.98
+        ],
+        "intervalP95Ms": [
+          46.94,
+          62.14,
+          63.08
+        ],
+        "intervalMaxMs": [
+          62.35,
+          63.16,
+          64.23
+        ],
+        "firstPresentMs": [
+          1.73,
+          1.73,
+          1.73
+        ],
+        "audioClockMs": [
+          1.78,
+          1.78,
+          1.78
+        ]
+      },
+      "exactFrames": [
+        249,
+        249
+      ],
+      "view0": {
+        "idleRAF": [
+          31.2,
+          31.7,
+          32.1
+        ],
+        "raf": [
+          31.2,
+          32.0,
+          62.1
+        ],
+        "native": [
+          31.2,
+          41.1,
+          71.7
+        ],
+        "head": [
+          31.2,
+          32.1,
+          65.4
+        ],
+        "draw": [
+          31.2,
+          32.9,
+          64.6
+        ],
+        "warmDraw": [
+          31.2,
+          32.4,
+          40.3
+        ],
+        "drawsPerSec": 31.89,
+        "firstNativeMs": 8.7,
+        "firstDrawMs": 27.3,
+        "longFrames": [
+          62
+        ]
+      },
+      "view1": {
+        "idleRAF": [
+          31.2,
+          31.7,
+          32.0
+        ],
+        "raf": [
+          31.2,
+          32.0,
+          32.6
+        ],
+        "native": [
+          31.2,
+          41.5,
+          71.3
+        ],
+        "head": [],
+        "draw": [
+          31.2,
+          32.4,
+          51.4
+        ],
+        "warmDraw": [
+          31.2,
+          32.4,
+          39.9
+        ],
+        "drawsPerSec": 32.06,
+        "firstNativeMs": 2.7,
+        "firstDrawMs": 9.0,
+        "longFrames": [
+          51
+        ]
+      },
+      "deviceBusyPct": [
+        9,
+        19,
+        45
+      ],
+      "deviceMiB": [
+        11699,
+        12441,
+        12766
+      ],
+      "pausedMatch": true,
+      "export": {
+        "prepareMs": 2525.4000000953674,
+        "encodeMs": 2419.0999999046326,
+        "seconds": 5.024,
+        "streams": [
+          {
+            "codec_name": "h264",
+            "width": 1920,
+            "height": 1080,
+            "avg_frame_rate": "60/1",
+            "duration": "10.000000",
+            "nb_frames": "600"
+          },
+          {
+            "codec_name": "aac",
+            "avg_frame_rate": "0/0",
+            "duration": "10.000000",
+            "nb_frames": "470"
+          }
+        ],
+        "decoded": 600,
+        "repeated": 0
+      },
+      "observedNativeHz": 30.96
+    },
+    {
+      "case": "uhd",
+      "single": false,
+      "remote": true,
+      "desktopHz": 32.0,
+      "viewer": {
+        "x": 343.66668701171875,
+        "y": 115.72917175292969,
+        "width": 723.3229370117188,
+        "height": 406.8645782470703
+      },
+      "cpuPct": 2.91,
+      "peakWorkingSetMiB": 1441.0,
+      "submittedFPS": 30.44,
+      "nativeMs": {
+        "renderAverageMs": [
+          2.2,
+          2.37,
+          2.41
+        ],
+        "presentAverageMs": [
+          30.4,
+          32.68,
+          33.13
+        ],
+        "intervalP95Ms": [
+          47.58,
+          63.17,
+          93.79
+        ],
+        "intervalMaxMs": [
+          62.59,
+          76.52,
+          102.25
+        ],
+        "firstPresentMs": [
+          1.11,
+          1.11,
+          1.11
+        ],
+        "audioClockMs": [
+          1.13,
+          1.13,
+          1.13
+        ]
+      },
+      "exactFrames": [
+        248,
+        248
+      ],
+      "view0": {
+        "idleRAF": [
+          31.2,
+          32.0,
+          32.0
+        ],
+        "raf": [
+          31.2,
+          32.0,
+          62.2
+        ],
+        "native": [
+          31.2,
+          44.1,
+          103.1
+        ],
+        "head": [
+          31.2,
+          32.1,
+          65.6
+        ],
+        "draw": [
+          31.2,
+          33.1,
+          64.2
+        ],
+        "warmDraw": [
+          31.2,
+          32.6,
+          57.6
+        ],
+        "drawsPerSec": 31.77,
+        "firstNativeMs": 8.9,
+        "firstDrawMs": 27.7,
+        "longFrames": [
+          62,
+          52
+        ]
+      },
+      "view1": {
+        "idleRAF": [
+          31.2,
+          32.0,
+          32.1
+        ],
+        "raf": [
+          31.2,
+          32.0,
+          61.8
+        ],
+        "native": [
+          31.25,
+          42.9,
+          103.2
+        ],
+        "head": [],
+        "draw": [
+          31.2,
+          33.0,
+          57.2
+        ],
+        "warmDraw": [
+          31.2,
+          32.7,
+          57.2
+        ],
+        "drawsPerSec": 31.94,
+        "firstNativeMs": 2.7,
+        "firstDrawMs": 8.5,
+        "longFrames": [
+          55
+        ]
+      },
+      "deviceBusyPct": [
+        10,
+        32,
+        46
+      ],
+      "deviceMiB": [
+        14008,
+        15408,
+        16159
+      ],
+      "pausedMatch": true,
+      "export": {
+        "prepareMs": 4399.700000047684,
+        "encodeMs": 6761,
+        "seconds": 11.239,
+        "streams": [
+          {
+            "codec_name": "h264",
+            "width": 3840,
+            "height": 2160,
+            "avg_frame_rate": "60/1",
+            "duration": "10.000000",
+            "nb_frames": "600"
+          },
+          {
+            "codec_name": "aac",
+            "avg_frame_rate": "0/0",
+            "duration": "10.000000",
+            "nb_frames": "470"
+          }
+        ],
+        "decoded": 600,
+        "repeated": 0
+      },
+      "observedNativeHz": 30.5
+    },
+    {
+      "case": "multi",
+      "single": false,
+      "remote": true,
+      "desktopHz": 32.0,
+      "viewer": {
+        "x": 343.66668701171875,
+        "y": 115.72917175292969,
+        "width": 723.3229370117188,
+        "height": 406.8645782470703
+      },
+      "cpuPct": 5.02,
+      "peakWorkingSetMiB": 1587.5,
+      "submittedFPS": 29.65,
+      "nativeMs": {
+        "renderAverageMs": [
+          5.25,
+          6.67,
+          6.72
+        ],
+        "presentAverageMs": [
+          28.95,
+          30.49,
+          35.36
+        ],
+        "intervalP95Ms": [
+          62.57,
+          62.91,
+          63.05
+        ],
+        "intervalMaxMs": [
+          62.94,
+          63.51,
+          87.2
+        ],
+        "firstPresentMs": [
+          2.21,
+          2.21,
+          2.21
+        ],
+        "audioClockMs": [
+          2.24,
+          2.24,
+          2.24
+        ]
+      },
+      "exactFrames": [
+        242,
+        242
+      ],
+      "view0": {
+        "idleRAF": [
+          31.15,
+          32.0,
+          33.1
+        ],
+        "raf": [
+          31.2,
+          31.9,
+          62.5
+        ],
+        "native": [
+          31.25,
+          60.6,
+          89.1
+        ],
+        "head": [
+          31.2,
+          32.1,
+          62.6
+        ],
+        "draw": [
+          31.3,
+          37.5,
+          62.2
+        ],
+        "warmDraw": [
+          31.2,
+          37.4,
+          62.2
+        ],
+        "drawsPerSec": 31.89,
+        "firstNativeMs": 16.3,
+        "firstDrawMs": 42.8,
+        "longFrames": [
+          59
+        ]
+      },
+      "view1": {
+        "idleRAF": [
+          31.2,
+          32.1,
+          33.1
+        ],
+        "raf": [
+          31.2,
+          31.9,
+          62.6
+        ],
+        "native": [
+          31.3,
+          61.7,
+          87.4
+        ],
+        "head": [],
+        "draw": [
+          31.2,
+          37.7,
+          62.5
+        ],
+        "warmDraw": [
+          31.2,
+          37.7,
+          62.5
+        ],
+        "drawsPerSec": 31.89,
+        "firstNativeMs": 5.4,
+        "firstDrawMs": 12.2,
+        "longFrames": [
+          61
+        ]
+      },
+      "deviceBusyPct": [
+        10,
+        42,
+        64
+      ],
+      "deviceMiB": [
+        15913,
+        18638,
+        19287
+      ],
+      "pausedMatch": true,
+      "export": {
+        "prepareMs": 6553,
+        "encodeMs": 7147.599999904633,
+        "seconds": 13.782,
+        "streams": [
+          {
+            "codec_name": "h264",
+            "width": 3840,
+            "height": 2160,
+            "avg_frame_rate": "60/1",
+            "duration": "10.000000",
+            "nb_frames": "600"
+          },
+          {
+            "codec_name": "aac",
+            "avg_frame_rate": "0/0",
+            "duration": "10.000000",
+            "nb_frames": "470"
+          }
+        ],
+        "decoded": 600,
+        "repeated": 0
+      },
+      "observedNativeHz": 29.62
+    },
+    {
+      "case": "hd",
+      "single": true,
+      "remote": true,
+      "desktopHz": 32.0,
+      "viewer": {
+        "x": 343.66668701171875,
+        "y": 115.72917175292969,
+        "width": 723.3229370117188,
+        "height": 406.8645782470703
+      },
+      "cpuPct": 2.11,
+      "peakWorkingSetMiB": 912.0,
+      "submittedFPS": 30.69,
+      "nativeMs": {
+        "renderAverageMs": [
+          1.95,
+          2.17,
+          2.6
+        ],
+        "presentAverageMs": [
+          30.78,
+          32.25,
+          32.86
+        ],
+        "intervalP95Ms": [
+          47.23,
+          62.42,
+          62.82
+        ],
+        "intervalMaxMs": [
+          62.52,
+          62.83,
+          63.53
+        ],
+        "firstPresentMs": [
+          0.4,
+          0.4,
+          0.4
+        ],
+        "audioClockMs": [
+          1.52,
+          1.52,
+          1.52
+        ]
+      },
+      "exactFrames": [
+        251,
+        251
+      ],
+      "view0": {
+        "idleRAF": [
+          31.1,
+          32.0,
+          32.1
+        ],
+        "raf": [
+          31.2,
+          31.9,
+          62.4
+        ],
+        "native": [
+          31.3,
+          57.8,
+          66.6
+        ],
+        "head": [
+          31.2,
+          32.1,
+          66.3
+        ],
+        "draw": [
+          31.2,
+          32.7,
+          65.3
+        ],
+        "warmDraw": [
+          31.2,
+          32.5,
+          38.7
+        ],
+        "drawsPerSec": 31.89,
+        "firstNativeMs": 8.2,
+        "firstDrawMs": 29.1,
+        "longFrames": [
+          63
+        ]
+      },
+      "deviceBusyPct": [
+        11,
+        25,
+        33
+      ],
+      "deviceMiB": [
+        11556,
+        12253,
+        12582
+      ],
+      "observedNativeHz": 30.73
+    }
+  ],
+  "firstPlayMs": {
+    "previous": [
+      [
+        31.2,
+        33.1,
+        136.2
+      ],
+      [
+        31.2,
+        33.2,
+        130.4
+      ],
+      [
+        31.2,
+        33.2,
+        43.8
+      ],
+      [
+        31.2,
+        33.0,
+        40.0
+      ],
+      [
+        31.2,
+        33.2,
+        142.2
+      ],
+      [
+        31.2,
+        33.1,
+        137.6
+      ]
+    ],
+    "candidate": [
+      [
+        31.3,
+        33.6,
+        67.0
+      ],
+      [
+        31.2,
+        33.0,
+        43.9
+      ],
+      [
+        31.2,
+        32.1,
+        62.8
+      ],
+      [
+        31.2,
+        32.0,
+        62.9
+      ],
+      [
+        31.2,
+        32.9,
+        42.6
+      ],
+      [
+        31.2,
+        32.8,
+        40.9
+      ]
+    ]
+  }
+}

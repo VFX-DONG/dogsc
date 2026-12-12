@@ -14,7 +14,7 @@ export default function ProjectFormatControl({ project, edit, sourceId, stickerI
   const clip = project?.segments.find(s => s.id === segmentId);
   const sticker = project?.stickers?.find(s => s.id === stickerId);
   const selected = project ? sourceId ? [...projectSources(project), ...(project.mediaAssets || [])].find(s => s.id === sourceId)
-    : sticker ? project.mediaAssets?.find(a => a.sourcePath === sticker.sourcePath)
+    : sticker?.mediaSourceId ? project.sources?.find(s=>s.id===sticker.mediaSourceId) : sticker ? project.mediaAssets?.find(a => a.sourcePath === sticker.sourcePath)
     : clip ? projectSources(project).find(s => s.id === (clip.sourceId || project.id)) : null : null;
   const format = project ? projectFormat(project) : null;
   const [custom, setCustom] = useState<FormatPreset[]>(() => loadCustomPresets());
@@ -32,6 +32,13 @@ export default function ProjectFormatControl({ project, edit, sourceId, stickerI
     return result;
   }, [presets]);
   const apply = (value: Parameters<typeof setProjectFormat>[1]) => edit(p => setProjectFormat(p, value));
+  const previewSize = (w: string, h: string) => {
+    if (!/^\d+$/.test(w) || !/^\d+$/.test(h)) return;
+    const next = normalizeFormat({ width: Number(w), height: Number(h), fps: format?.fps });
+    // Keep partial or odd dimensions editable until blur normalizes the pair.
+    if (next && next.width === Number(w) && next.height === Number(h) &&
+        (next.width !== format?.width || next.height !== format?.height)) apply(next);
+  };
   const commitSize = () => {
     const next = normalizeFormat({ width: Number(width), height: Number(height), fps: format?.fps });
     if (next && format && (next.width !== format.width || next.height !== format.height)) apply({ width: next.width, height: next.height });
@@ -74,9 +81,9 @@ export default function ProjectFormatControl({ project, edit, sourceId, stickerI
         </form>
       )}
       <form className="project-format-row" onSubmit={event => { event.preventDefault(); commitSize(); }}>
-        <input aria-label={t("项目宽度")} inputMode="numeric" disabled={!project} value={width} onChange={event => setWidth(event.target.value)} onBlur={commitSize} />
+        <input aria-label={t("项目宽度")} inputMode="numeric" disabled={!project} value={width} onChange={event => { setWidth(event.target.value); previewSize(event.target.value, height); }} onBlur={commitSize} />
         <span>×</span>
-        <input aria-label={t("项目高度")} inputMode="numeric" disabled={!project} value={height} onChange={event => setHeight(event.target.value)} onBlur={commitSize} />
+        <input aria-label={t("项目高度")} inputMode="numeric" disabled={!project} value={height} onChange={event => { setHeight(event.target.value); previewSize(width, event.target.value); }} onBlur={commitSize} />
         <Dropdown label={t("帧率")} disabled={!project} value={format?.fps ?? 30} className="fps"
           options={[...new Set([...FPS_OPTIONS, format?.fps ?? 30])].sort((a, b) => a - b).map(fps => ({ value: fps, label: `${fps} fps` }))}
           onChange={fps => apply({ fps })} />

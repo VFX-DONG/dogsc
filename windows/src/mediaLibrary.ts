@@ -69,6 +69,7 @@ export function renameMediaAsset(project: Project, id: string, name: string): Pr
   const asset = next.mediaAssets?.find(item => item.id === id);
   if (!asset) throw Error(`Unknown media asset ${id}`);
   asset.name = clean;
+  for (const source of next.sources||[]) if(source.imageAssetId===id)source.name=clean;
   return next;
 }
 

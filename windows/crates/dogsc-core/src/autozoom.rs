@@ -53,21 +53,19 @@ impl Project {
             let duration = segment.output_duration();
             let (start, end) = (output, output + duration);
             output = end;
-            let source_end = segment.source_start + segment.source_duration;
+            let source_end = segment.source_start + if segment.is_freeze() { 0.0 } else { segment.source_duration };
             let after_discontinuity = gap || match previous {
                 // The recording starts at 0; a first clip after it is a cut.
                 None => segment.source_start.abs() > ENDPOINT,
                 Some((id, previous_end)) => id != &segment.source_id || (segment.source_start - previous_end).abs() > ENDPOINT,
             };
             previous = Some((&segment.source_id, source_end));
-            if selection.is_some_and(|ids| !ids.contains(&segment.id)) {
+            if segment.is_freeze() || selection.is_some_and(|ids| !ids.contains(&segment.id)) {
                 result.push(OutputPointerSegment { start, end, after_discontinuity, events: vec![] });
                 continue;
             }
             let Ok(source) = self.resolve_source(segment.source_id.as_deref()) else { continue };
-            let Ok(layout) = self.segment_layout(segment) else { continue };
-            let (w, h) = (self.width as f64, self.height as f64);
-            let map = |x: f64, y: f64| ((layout.left + x * layout.width) / w, (layout.top + y * layout.height) / h);
+            let Ok(plane)=self.media_plane(segment) else {continue};
             // Pointer events appear `time_offset` later on the source clock.
             let shift = self.cursor.time_offset;
             let mut ordered: Vec<&PointerEvent> = source.pointer_events.iter().filter(|e| e.time.is_finite()).collect();
@@ -78,11 +76,11 @@ impl Project {
             let exact = ordered.get(lower).is_some_and(|e| (e.time + shift - segment.source_start).abs() < 0.000_001);
             if !exact && lower > 0 {
                 let seed = ordered[lower - 1];
-                let (x, y) = map(seed.x, seed.y);
+                let (x, y) = plane.point((seed.x,seed.y),0.0);
                 events.push(OutputPointerEvent { time: start, x, y, click: false, hidden: seed.kind == "hidden", seed: true });
             }
             for e in &ordered[lower..upper.max(lower)] {
-                let (x, y) = map(e.x, e.y);
+                let (x, y) = plane.point((e.x,e.y),(e.time+shift-segment.source_start)/segment.playback_rate);
                 events.push(OutputPointerEvent {
                     time: start + (e.time + shift - segment.source_start) / segment.playback_rate,
                     x,

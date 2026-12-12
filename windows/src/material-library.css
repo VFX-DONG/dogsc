@@ -468,10 +468,10 @@
   pointer-events:none;
 }
 .material-library-thumbnail::after {
-  content:""; position:absolute; bottom:0; inset-inline:0; height:3px; background:var(--object-color,transparent);
+  content:""; position:absolute; bottom:0; inset-inline:0; height:2px; background:var(--object-color,transparent); opacity:.72;
 }
 .material-library-list :is(.material-library-card,.material-library-folder) .material-library-name {
-  min-width:0; color:var(--object-color,var(--text)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  min-width:0; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
 }
 .material-library-list[data-view="icons"] .material-library-folder { position:relative; }
 .material-library-list[data-view="icons"] .material-library-folder > small {

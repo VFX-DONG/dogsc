@@ -1,14 +1,53 @@
 import { clipRanges, defaults, totalDuration, uid, type Project, type SourceAsset } from "./model";
 import { cloneProject } from "./projectClone";
-import { projectSources, promote, trimTimelineSegment } from "./projectSources";
+import { projectSources, promote, trimTimelineSegment, setTimelinePlaybackRates } from "./projectSources";
 import { t } from "./i18n";
 import { applyProjectFormat, projectFormat } from "./projectFormat";
 
 // Documents share the source catalog; only authored timeline state is nested.
-const CONTENT_KEYS = ["segments", "clipLinks", "width", "height", "fps", "canvas", "zooms", "markers", "camera", "cursor", "intro", "audio", "screenMotions", "cameraMotions", "stickers", "redactions", "motion", "music", "subtitles", "subtitleStyle", "disabledTracks"] as const;
+const CONTENT_KEYS = ["segments", "clipLinks", "orphanedLinks", "width", "height", "fps", "canvas", "zooms", "markers", "camera", "cursor", "intro", "audio", "screenMotions", "cameraMotions", "stickers", "redactions", "motion", "music", "subtitles", "subtitleStyle", "overlays", "chapterBar", "keystrokeHud", "activePackId", "presentationTheme", "disabledTracks", "lockedTracks"] as const;
 export type TimelineContent = Partial<Pick<Project, typeof CONTENT_KEYS[number]>>;
 export interface TimelineObject { id: string; name: string; content: TimelineContent; revision: number }
-export interface TimelineLibrary { objects: TimelineObject[]; activeId?: string; main?: TimelineContent }
+export interface TimelineView {
+  time: number;
+  scale: number;
+  left: number;
+  top: number;
+  clip: string;
+  overlay?: string;
+  range?: { start:number; end:number } | null;
+}
+export interface TimelineLibrary {
+  objects: TimelineObject[];
+  activeId?: string;
+  main?: TimelineContent;
+  // One object can have many callers. Follow the actual visit, including library opens.
+  parents?: {id:string; view?:TimelineView}[];
+  views?: {id: string | null; view: TimelineView}[];
+}
+function liveParents(library?: TimelineLibrary) {
+  if (!library?.activeId || !Array.isArray(library.parents)) return [];
+  const ids = new Set(library.objects.map(o => o.id));
+  return library.parents.filter(entry => ids.has(entry?.id));
+}
+export function timelineParent(project: Project | null) {
+  const library = project?.timelineLibrary;
+  const path = liveParents(library);
+  return library?.objects.find(o => o.id === path[path.length - 1]?.id);
+}
+export function timelineView(project: Project) {
+  const library = project.timelineLibrary;
+  return library?.views?.find(v => v.id === (library.activeId ?? null))?.view;
+}
+export function rememberTimelineView(project: Project, view: TimelineView): Project {
+  const library = project.timelineLibrary;
+  if (!library) return project;
+  const id = library.activeId ?? null;
+  const live = new Set(library.objects.map(o => o.id));
+  const views = (library.views || []).filter(v => v.id !== id && (v.id === null || live.has(v.id)));
+  views.push({id, view: structuredClone(view)});
+  return {...project, timelineLibrary:{...library,views}};
+}
 export function sameTimelineContent(a: TimelineContent | undefined, b: TimelineContent): boolean {
   // Native JSON objects may reorder keys; order alone is not an edit.
   const stable = (value: unknown) => JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item)
@@ -35,7 +74,7 @@ export function timelineFrames(project: Project, previews: Record<string,{thumbn
       const range=ranges[lo];
       if (!range || (!poster && time<range.start)) return undefined;
       const clip=range.segment;
-      time=clip.sourceStart+Math.max(0,time-range.start)*clip.playbackRate;
+      time=clip.sourceStart+(clip.freeze ? 0 : Math.max(0,time-range.start)*clip.playbackRate);
       const source=clip.sourceId ? sources.get(clip.sourceId) : project;
       if (!source) return fallback;
       if (objects.has(source.id)) { id=source.id; continue; }
@@ -109,10 +148,27 @@ export function commitActiveTimeline(project: Project): Project {
   }
   return next;
 }
-export function openTimelineObject(project: Project, id: string | null): Project {
+export function openTimelineObject(project: Project, id: string | null, leaving?: TimelineView, returning = false): Project {
   const next = commitActiveTimeline(normalizeTimelineProject(project));
   next.timelineLibrary ||= { objects: [] };
   const library = next.timelineLibrary;
+  const current = library.activeId ?? null;
+  if (leaving) library.views = rememberTimelineView(next, leaving).timelineLibrary!.views;
+  if (current === id) return next;
+  const path = liveParents(library);
+  if (returning && id !== null) {
+    const caller = path.pop();
+    if (caller?.id !== id) throw Error(t("时间轨道已移除，请重新选择"));
+    if (caller.view) {
+      library.views = (library.views || []).filter(v => v.id !== id);
+      library.views.push({id, view:caller.view});
+    }
+  } else if (current) {
+    // Opening a previous caller from the library is a new visit. Its own back
+    // button must return to this exact instance, even in A → B → A.
+    path.push({id:current, view:leaving && structuredClone(leaving)});
+  }
+  library.parents = id === null ? [] : path;
   if (id === null) {
     if (!library.main) return next;
     const restored = withTimelineContent(next, library.main);
@@ -131,6 +187,7 @@ export function timelineDependencyOrder(project: Project): string[] {
     if (visiting.has(id)) throw Error(t("时间轨道不能循环引用自身"));
     if (seen.has(id)) return;
     visiting.add(id);
+    for (const s of objects.get(id)!.content.stickers || []) if (s.mediaSourceId && objects.has(s.mediaSourceId)) visit(s.mediaSourceId);
     for (const segment of objects.get(id)!.content.segments || []) if (segment.sourceId && objects.has(segment.sourceId)) visit(segment.sourceId);
     visiting.delete(id); seen.add(id); order.push(id);
   }
@@ -144,10 +201,25 @@ export function assertTimelineInsertion(project: Project, sourceId: string) {
   active.content.segments = [...(active.content.segments || []), { id: "cycle-check", sourceId, sourceStart: 0, sourceDuration: 1, playbackRate: 1 }];
   timelineDependencyOrder(probe);
 }
+/** Count authored instances once, including references through intermediate
+ * sequences. The active timeline is an editing view, not another reference. */
+export function timelineUpdateImpact(project:Project, changedId:string){
+  const affected=new Set(affectedTimelines(project,changedId));
+  const main=project.timelineLibrary?.activeId ? project.timelineLibrary.main : project;
+  let direct=0,indirect=0,timelines=0;
+  for(const content of [main,...timelineObjects(project).filter(o=>o.id!==changedId).map(o=>o.content)]){
+    const refs=[...(content?.segments||[]).map(s=>s.sourceId),...(content?.stickers||[]).map(s=>s.mediaSourceId)]
+      .filter((id):id is string=>!!id&&affected.has(id));
+    if(refs.length)timelines++;
+    for(const id of refs)if(id===changedId)direct++;else indirect++;
+  }
+  return {direct,indirect,timelines};
+}
 export function affectedTimelines(project: Project, changedId: string): string[] {
   const affected = new Set([changedId]);
   return timelineDependencyOrder(project).filter(id => {
     const object = timelineObjects(project).find(item => item.id === id)!;
+    if (object.content.stickers?.some(s=>s.mediaSourceId && affected.has(s.mediaSourceId))) affected.add(id);
     if ((object.content.segments || []).some(segment => segment.sourceId && affected.has(segment.sourceId))) affected.add(id);
     return affected.has(id);
   });
@@ -182,11 +254,49 @@ export function replaceTimelineRender(project: Project, source: SourceAsset): Pr
   if (!old) return next;
   const resize = (content: TimelineContent) => {
     let doc = withTimelineContent(next, content);
-    for (const segment of doc.segments.filter(item => item.sourceId === source.id)) {
+    // A held sample uses one source instant. Its display length belongs to the parent.
+    const fps = source.fps || doc.fps || 30;
+    const lastSample = Math.max(0, (Math.ceil(source.duration * fps - 1e-8) - 1) / fps);
+    for (let i = 0; i < doc.segments.length; i++) {
+      // A preceding trim may have replaced the document and its segment objects.
+      let segment = doc.segments[i];
+      if (segment.sourceId !== source.id) continue;
+      if (segment.freeze) {
+        segment.sourceStart = Math.min(segment.sourceStart, lastSample);
+        continue;
+      }
+      // When even the entire shortened child cannot supply one output frame,
+      // reduce only this instance's rate, keeping the normal timing remap.
+      const maxRate = Math.max(.1, source.duration * doc.fps);
+      if (segment.playbackRate > maxRate && source.duration < old.duration) {
+        doc = setTimelinePlaybackRates(doc, [segment.id], maxRate);
+        segment = doc.segments[i];
+      }
       const full = segment.sourceStart === 0 && Math.abs(segment.sourceDuration - old.duration) < 0.04;
-      const start = full ? 0 : Math.min(segment.sourceStart, Math.max(0, source.duration - 0.05));
+      // Leave one output frame at the instance's actual playback rate. A fixed
+      // 50 ms tail is too short for a 4× clip on a 30 fps timeline.
+      const minimum = Math.min(segment.sourceDuration, segment.playbackRate / doc.fps);
+      const start = full ? 0 : Math.min(segment.sourceStart, Math.max(0, source.duration - minimum));
       const end = full ? source.duration : Math.min(source.duration, start + segment.sourceDuration);
       if (start !== segment.sourceStart || Math.abs(end - start - segment.sourceDuration) > 1e-6) doc = trimTimelineSegment(doc, segment.id, start, end);
+    }
+    for (const s of doc.stickers||[]) {
+      if (s.mediaSourceId!==source.id) continue;
+      if (s.mediaFrozen) {
+        s.mediaSourceStart = Math.min(s.mediaSourceStart || 0, lastSample);
+        continue;
+      }
+      const previousRate=s.mediaRate||1, start=s.mediaSourceStart||0;
+      const full=start===0 && Math.abs(s.duration*previousRate-old.duration)<0.04;
+      const rate=source.duration<old.duration ? Math.min(previousRate,Math.max(.1,source.duration*doc.fps)) : previousRate;
+      if(rate!==previousRate){
+        s.mediaRate=rate;
+        s.duration*=previousRate/rate;
+      }
+      const minimum=Math.min(s.duration*rate,rate/doc.fps);
+      s.mediaSourceStart=Math.min(start,Math.max(0,source.duration-minimum));
+      const available=Math.max(0.01,(source.duration-s.mediaSourceStart)/rate);
+      s.duration=full ? available : Math.min(s.duration,available);
     }
     return timelineContent(doc);
   };

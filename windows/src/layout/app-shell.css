@@ -32,7 +32,7 @@
 
 /* Material library region. */
 .app-shell > .shell-library { display: flex; border-right: 1px solid var(--border); background: var(--surface); }
-.app-shell > .shell-library > .material-sidebar { position: relative; inset: auto; height: 100%; border-right: 0; z-index: auto; }
+.app-shell > .shell-library > #library-media > .material-sidebar { position: relative; inset: auto; height: 100%; border-right: 0; z-index: auto; }
 
 /* Viewer region. */
 .app-shell > .shell-viewer { display: flex; background-image: radial-gradient(var(--dot) 0.75px, transparent 0.75px); background-size: 17px 17px; }
@@ -102,3 +102,15 @@
 .topbar-center .folder-action:hover:not(:disabled) { background: var(--soft); color: var(--text); }
 .topbar-center .project-title input, .topbar-center .project-title > span { text-align: center; }
 .topbar-center .project-title input { width: 260px; max-width: 34vw; }
+
+.app-shell > .shell-library { flex-direction:column }
+.library-tabs { display:flex;flex:none;height:34px;padding:3px 8px;gap:4px;border-bottom:1px solid var(--border) }
+.library-tabs button { flex:1;border-radius:5px;color:var(--muted);font-size:12px }
+.library-tabs button[aria-selected=true] { background:var(--soft);color:var(--text);font-weight:600;box-shadow:inset 0 -2px var(--accent) }
+.library-tabs button:focus-visible { outline:2px solid var(--accent);outline-offset:-2px }
+#library-media { flex:1;min-height:0 }
+#library-effects { position:absolute;inset:34px 0 0;overflow:hidden }
+
+.source-scope {display:grid;gap:6px;margin:8px 0;padding:10px;background:var(--soft);border-radius:7px;font-size:12px}
+.source-scope select {max-width:100%;min-width:0;color:var(--text);background:var(--surface);border:1px solid var(--border);padding:5px}
+.source-scope small {color:var(--muted)}

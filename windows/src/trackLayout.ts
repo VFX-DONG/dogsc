@@ -3,18 +3,45 @@
 import { totalDuration, type Project } from "./model";
 import type { EffectKind } from "./TimelineEffectTracks";
 
+export const LENS_TRACK_KINDS: readonly EffectKind[] = ["zooms", "screenMotions", "cameraMotions"];
+
+export function lockedTracks(project: Project | null): string[] {
+  return project?.lockedTracks ?? [];
+}
+
+export function isTrackLocked(project: Project | null, kind: "video" | EffectKind): boolean {
+  const list = lockedTracks(project);
+  return list.includes(kind) || (kind !== "video" && LENS_TRACK_KINDS.includes(kind) && list.includes("zooms"));
+}
+
 export const DEFAULT_TRACK_ORDER: readonly EffectKind[] = [
-  "zooms", "subtitles", "screenMotions", "stickers", "redactions", "music", "cameraMotions",
+  "zooms", "subtitles", "overlays", "stickers", "redactions", "music",
 ];
 const ORDER_KEY = "dogsc-track-order-v3";
 
 /** Keep known kinds once each, in the stored order, appending any new kinds. */
 export function normalizeTrackOrder(value: unknown): EffectKind[] {
-  const stored = Array.isArray(value) ? value.filter((kind): kind is EffectKind => DEFAULT_TRACK_ORDER.includes(kind as EffectKind)) : [];
-  return [...new Set([...stored, ...DEFAULT_TRACK_ORDER])];
+  // Preserve an explicitly positioned focus lane. For partial preferences
+  // without it, let the first legacy camera/motion lane anchor the merged row.
+  const raw:unknown[]=Array.isArray(value)?value:[];
+  const stored=raw.map(kind=>!raw.includes("zooms") && (kind==="screenMotions"||kind==="cameraMotions")?"zooms":kind)
+    .filter((kind):kind is EffectKind=>DEFAULT_TRACK_ORDER.includes(kind as EffectKind));
+  const order = [...new Set([...stored, ...DEFAULT_TRACK_ORDER])];
+  // Older preferences stored the lens subtypes separately and omitted graphics.
+  if (!stored.includes("overlays") && stored.includes("stickers")) {
+    order.splice(order.indexOf("overlays"), 1);
+    order.splice(order.indexOf("stickers"), 0, "overlays");
+  }
+  return order;
 }
 export function loadTrackOrder(storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage) {
-  try { return normalizeTrackOrder(JSON.parse(storage?.getItem(ORDER_KEY) || "null")); }
+  try {
+    for(const key of [ORDER_KEY,"dogsc-track-order-v2","dogsc-track-order-v1"]){
+      const raw=storage?.getItem(key);
+      if(raw)return normalizeTrackOrder(JSON.parse(raw));
+    }
+    return [...DEFAULT_TRACK_ORDER];
+  }
   catch { return [...DEFAULT_TRACK_ORDER]; }
 }
 export function saveTrackOrder(order: readonly EffectKind[], storage: Pick<Storage, "setItem"> | undefined = globalThis.localStorage) {
@@ -29,9 +56,11 @@ export function moveTrack(order: readonly EffectKind[], kind: EffectKind, target
   return next;
 }
 
+export const ALL_TRACK_KINDS: readonly EffectKind[] = [...DEFAULT_TRACK_ORDER, "screenMotions", "cameraMotions"];
+
 export function disabledTracks(project: Pick<Project, "disabledTracks"> | null): EffectKind[] {
   const value = project?.disabledTracks;
-  return Array.isArray(value) ? value.filter((kind): kind is EffectKind => DEFAULT_TRACK_ORDER.includes(kind as EffectKind)) : [];
+  return Array.isArray(value) ? value.filter((kind): kind is EffectKind => ALL_TRACK_KINDS.includes(kind as EffectKind)) : [];
 }
 /** The project as rendered: disabled tracks are emptied (the stored project keeps them). */
 export function withoutDisabledTracks<T extends Project | null>(project: T): T {

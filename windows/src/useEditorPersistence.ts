@@ -7,6 +7,7 @@ import { readSession, writeSession, clearSession, loadPreviewMedia, type EditorS
 
 interface Options {
   paused?: boolean;
+  playing?: boolean;
   /** Explicit project choices bypass unrelated recovery I/O. */
   restorePrevious?: boolean;
   native: boolean;
@@ -94,6 +95,9 @@ export default function useEditorPersistence(options: Options) {
   // Journal for crash/refresh recovery. Serializing the whole project on every
   // slider tick is expensive, so it is written once edits pause (and on unload).
   const journaled = useRef<Project | null>(null);
+  // A paused seek changes the recovery position even when the project is
+  // unchanged. Ignore clock ticks during playback to avoid serializing per frame.
+  const pausedTime = options.playing ? null : options.time;
   useEffect(() => {
     if (!ready || options.paused || options.standalone || !options.project) return;
     const generation = sessionGeneration.current;
@@ -106,17 +110,18 @@ export default function useEditorPersistence(options: Options) {
         .catch(error => current.current.report(t("恢复快照保存失败：{error}", { error: String(error) })));
     }, 300);
     return () => clearTimeout(timer);
-  }, [ready, options.paused, options.project, options.projectPath]);
+  }, [ready, options.paused, options.project, options.projectPath, pausedTime]);
   useEffect(() => {
     if (!ready || options.standalone) return;
     const flush = () => { if (current.current.project && journaled.current !== current.current.project) { backup(); journaled.current = current.current.project; } };
     const timer = setInterval(flush, 1500);
-    window.addEventListener("pagehide", flush);
-    window.addEventListener("beforeunload", flush);
+    const leaving = () => { if (current.current.native) flush(); else backup(); };
+    window.addEventListener("pagehide", leaving);
+    window.addEventListener("beforeunload", leaving);
     return () => {
       clearInterval(timer);
-      window.removeEventListener("pagehide", flush);
-      window.removeEventListener("beforeunload", flush);
+      window.removeEventListener("pagehide", leaving);
+      window.removeEventListener("beforeunload", leaving);
     };
   }, [ready, options.standalone]);
 

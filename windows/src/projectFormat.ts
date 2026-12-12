@@ -62,7 +62,7 @@ export function applyProjectFormat(project: Project): Project {
     && c.sizeMode === undefined;
   if (settled) return project;
   const legacy = project.libraryEmpty !== true && (!project.sources?.length
-    || project.segments.some(segment => segment.sourceId == null) || project.markers.some(marker => marker.sourceId == null));
+    || project.segments.some(segment => segment.sourceId == null) || project.markers.some(marker => marker.outputTime == null && marker.sourceId == null));
   const next = legacy && (project.width !== format.width || project.height !== format.height) ? promote(project) : cloneProject(project);
   next.width = format.width;
   next.height = format.height;

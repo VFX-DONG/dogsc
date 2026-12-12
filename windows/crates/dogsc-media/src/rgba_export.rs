@@ -20,10 +20,8 @@ fn finish(process: &mut Child, cancel: &AtomicBool, log: &Path) -> Result<()> {
 pub(crate) fn export(engine: &MediaEngine, project: &Project, o: &ExportOptions, cancel: Arc<AtomicBool>, progress: &impl Fn(ExportProgress)) -> Result<String> {
     let target=PathBuf::from(&o.output_path);
     let gif=target.extension().is_some_and(|v|v.eq_ignore_ascii_case("gif"));
-    let start=if gif { project.extra.get("exportRangeStart").and_then(|v|v.as_f64()).unwrap_or(0.0) } else {0.0};
-    let end=if gif {project.extra.get("exportRangeEnd").and_then(|v|v.as_f64()).unwrap_or(project.output_duration())} else {project.output_duration()};
-    let duration=end-start;
-    if !start.is_finite() || !end.is_finite() || start<0.0 || duration<=0.0 || end>project.output_duration()+1e-6 {return Err("Invalid export range".into());}
+    let (start, end) = crate::export::export_range(project)?;
+    let duration = end - start;
     if gif && (o.width.max(o.height)>1280 || o.fps>20 || duration>15.000001) {return Err("GIF 最大长边 1280 px、20 fps、15 秒，请调整导出范围。".into());}
     crate::prepare_parent(&target)?;
     let temp=Scratch(target.parent().unwrap_or(Path::new(".")).join(format!(".dogsc-alpha-{}",dogsc_core::new_id())));

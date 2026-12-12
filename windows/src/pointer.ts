@@ -2,6 +2,7 @@
 // tests/scene-parity.mjs compares the two.
 import { defaults, type CursorStyle, type Project } from "./model";
 import { motionOf } from "./motion";
+import {mediaPoint} from "./mediaGeometry";
 import { resolveSource, sourcePoint } from "./projectSources";
 
 const CONTINUOUS_GAP = 0.12, SLOW_GAP = 0.5, SLOW_DISTANCE = 0.03;
@@ -275,7 +276,7 @@ export class PointerTrack {
   }
 }
 
-interface CursorSegment { start: number; end: number; track: PointerTrack; firstClick: number | null; place: (p: [number, number]) => [number, number] }
+interface CursorSegment { start: number; end: number; frozen: boolean; track: PointerTrack; firstClick: number | null; place: (p: [number, number],time:number) => [number, number] }
 
 /** The project's cursor on the output clock. */
 export class CursorTrack {
@@ -300,22 +301,25 @@ export class CursorTrack {
       } catch {
         continue;
       }
-      const place = ([x, y]: [number, number]): [number, number] => {
-        const p = sourcePoint(project, source, x, y, segment);
+      const place = ([x, y]: [number, number],time:number): [number, number] => {
+        const p = segment.mediaStyle ? mediaPoint(project,segment,time-start,x,y) : sourcePoint(project, source, x, y, segment);
         return [p.x, p.y];
       };
       const sourceEnd = segment.sourceStart + segment.sourceDuration;
       const ordered = (source.pointerEvents || []).filter((e) => Number.isFinite(e.time)).sort((a, b) => a.time - b.time);
-      const lower = partition(ordered, (e) => e.time + shift < segment.sourceStart);
-      const upper = Math.max(partition(ordered, (e) => e.time + shift < sourceEnd), lower);
+      // A held sample has a position but consumes no movement or clicks.
+      const frozen = !!segment.freeze;
+      const lower = partition(ordered, (e) => frozen
+        ? e.time + shift <= segment.sourceStart : e.time + shift < segment.sourceStart);
+      const upper = frozen ? lower : Math.max(partition(ordered, (e) => e.time + shift < sourceEnd), lower);
       const events: TrackEvent[] = [];
       const exact = lower < ordered.length && Math.abs(ordered[lower].time + shift - segment.sourceStart) < 0.000001;
-      if (!exact && lower > 0) events.push({ ...trackEvent(ordered[lower - 1], start), click: false });
+      if ((frozen || !exact) && lower > 0) events.push({ ...trackEvent(ordered[lower - 1], start), click: false });
       for (const e of ordered.slice(lower, upper))
         events.push(trackEvent(e, start + (e.time + shift - segment.sourceStart) / segment.playbackRate));
       const track = new PointerTrack(events, motion, spring);
       const firstClick = track.events.find((e) => e.time >= start && e.click)?.time ?? null;
-      this.segments.push({ start, end, track, firstClick, place });
+      this.segments.push({ start, end, frozen, track, firstClick, place });
     }
     let previous: [number, number, boolean] | null = null;
     let previousEnd: number | null = null;
@@ -349,12 +353,12 @@ export class CursorTrack {
       if (lo > 0 && time - this.activity[lo - 1] > this.style.idleDelay) current.cursor = null;
     }
     const placed = (e: PointerEvaluation, s: CursorSegment): PointerEvaluation => {
-      const position = e.position ? s.place(e.position) : null;
+      const position = e.position ? s.place(e.position,time) : null;
       if (!e.cursor) return { position, cursor: null };
-      const [x, y] = s.place([e.cursor.x, e.cursor.y]);
+      const [x, y] = s.place([e.cursor.x,e.cursor.y],time);
       return { position, cursor: { ...e.cursor, x, y } };
     };
-    if (index === 0 || freshEntry(segment.start)) return placed(current, segment);
+    if (index === 0 || segment.frozen || freshEntry(segment.start)) return placed(current, segment);
     const bridged = this.bridge(time, index);
     const result = placed(current, segment);
     if (!bridged) return result;
@@ -372,7 +376,7 @@ export class CursorTrack {
     const fromRaw = previous.track.evaluate(previousTime, this.style).position;
     const toRaw = segment.track.evaluate(start + duration, this.style).position;
     if (!fromRaw || !toRaw) return null;
-    const from = previous.place(fromRaw), to = segment.place(toRaw);
+    const from = previous.place(fromRaw,previousTime), to = segment.place(toRaw,start+duration);
     const eased = smootherStep((time - start) / duration);
     return [from[0] + (to[0] - from[0]) * eased, from[1] + (to[1] - from[1]) * eased];
   }

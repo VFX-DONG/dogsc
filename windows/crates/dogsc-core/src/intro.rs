@@ -91,8 +91,8 @@ impl Project {
         let start = stagger * index as f64;
         let linear = ((time - start) / item).clamp(0.0, 1.0);
         let curve = intro.curve();
-        let eased = curve.progress(linear);
-        let opacity = curve.progress((linear * 1.65).min(1.0));
+        let eased = curve.progress_with_custom(intro.custom_curve, linear);
+        let opacity = curve.progress_with_custom(intro.custom_curve, (linear * 1.65).min(1.0));
         let remaining = 1.0 - eased;
         // The 3D pose stays visible after the card enters the canvas.
         let rotation_remaining = (1.0 - linear).powf(1.5);

@@ -144,7 +144,7 @@ export function effectPreviewCurve(kind: EffectKind, item: EffectPreviewItem, sa
       const enter = Math.max(0, finite(item.enterDuration, transition)), exit = Math.max(0, finite(item.exitDuration, transition));
       const sticker: Sticker = {
         id: "preview", start: 0, duration, sourcePath: "", x: finite(item.x, 0.5), y: finite(item.y, 0.5), width: 0.3, rotation: 0, opacity,
-        animation, exitAnimation: item.exitAnimation, animationCurve: item.animationCurve ?? "swift", enterDuration: enter, exitDuration: exit,
+        animation, exitAnimation: item.exitAnimation, animationCurve: item.animationCurve ?? "swift", customCurve: item.customCurve, enterDuration: enter, exitDuration: exit,
         cornerRadius: 0, borderWidth: 0, borderColor: "#FFFFFF", shadowOpacity: 0, shadowRadius: 0, shadowOffsetX: 0, shadowOffsetY: 0,
         backdropBlur: 0, backdropBlurIncludesCamera: false, hidesScreen: false, hidesCamera: false, layer: 0,
       };

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 const compiled = await build({
   stdin: {
-    contents: `export * from './src/projectSources'; export * from './src/model'; export * from './src/scene';`,
+    contents: `export * from './src/projectSources'; export * from './src/model'; export * from './src/scene';
+      export {outputPointerSegments, hasAutoZoomActivity} from './src/autoZoom';`,
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -19,6 +20,10 @@ const {
   removeSource,
   removeTimelineSegment,
   trimTimelineSegment,
+  insertFreezeFrame,
+  outputPointerSegments,
+  hasAutoZoomActivity,
+  setFreezeFrameDuration,
   reorderTimelineSegments,
   resolveSource,
   projectSources,
@@ -43,6 +48,56 @@ function check(name, run) {
 const make = (id, width = 1920, height = 1080) => ({
   ...newProject(id, `browser-media:${id}`, 10, width, height),
   id,
+});
+check("a freeze at a cut holds the first visible frame of the next source", () => {
+  const a = make("A");
+  a.segments[0].sourceDuration = 5;
+  const p = appendSources(a, make("B"));
+  const frozen = insertFreezeFrame(p, 5, 2);
+  const hit = sceneAt(frozen, 5.5);
+  assert.equal(hit.sourceId, sceneAt(p, 5).sourceId);
+  near(hit.sourceTime, 0);
+  near(sceneAt(frozen, 7.5).sourceTime, 0.5);
+  p.segments[1].start = 6;
+  assert.throws(() => insertFreezeFrame(p, 5));
+});
+check("frozen pointer stays at the sample, clicks only belong to the resumed source", () => {
+  const p = make("cursor");
+  p.pointerEvents = [
+    {time: 0, kind: "move", x: 0.1, y: 0.2},
+    {time: 5, kind: "leftClick", x: 0.3, y: 0.2},
+    {time: 6, kind: "leftClick", x: 0.8, y: 0.2},
+  ];
+  const frozen = insertFreezeFrame(p, 5);
+  for (const time of [5, 5.05, 6.05, 6.99]) {
+    const {pointer} = sceneAt(frozen, time);
+    near(pointer.x, 0.3);
+    assert.equal(pointer.clicking, false);
+  }
+  assert.equal(hasAutoZoomActivity(frozen, [frozen.segments[1].id]), false);
+  assert.deepEqual(outputPointerSegments(frozen).flatMap(s => s.events.filter(e => e.click).map(e => e.time)), [7,8]);
+});
+check("linked music and moving overlays resume at consumed source time", () => {
+  const p = make("linked");
+  p.music = [{id:"m",start:2,duration:7,sourceStart:1.5}];
+  p.stickers = [{id:"s",start:3,duration:5,mediaSourceId:"linked",mediaRate:2,mediaSourceStart:1}];
+  p.clipLinks = ["music","stickers"].map(kind => ({kind,id:p[kind][0].id,clip:p.segments[0].id}));
+  const frozen = insertFreezeFrame(p,5);
+  near(frozen.music[1].start,7);
+  near(frozen.music[1].sourceStart,4.5);
+  near(frozen.stickers[1].mediaSourceStart,5);
+  near(p.music[0].sourceStart,1.5);
+});
+check("freeze preview holds the source frame and keeps linked masks continuous", () => {
+  const p = make("freeze");
+  p.redactions = [{ id: "mask", start: 3, duration: 5 }];
+  p.clipLinks = [{ kind: "redactions", id: "mask", clip: p.segments[0].id }];
+  const frozen = insertFreezeFrame(p, 5, 2);
+  assert.deepEqual(frozen.redactions, [{ id: "mask", start: 3, duration: 7 }]);
+  near(sceneAt(frozen, 6.9).sourceTime, 5);
+  const resized = setFreezeFrameDuration(frozen, frozen.segments[1].id, 4);
+  near(resized.redactions[0].duration, 9);
+  near(sceneAt(resized, 8.9).sourceTime, 5);
 });
 check(
   "legacy promotion preserves browser blob identity and source metadata without mutating the recording",

@@ -423,14 +423,14 @@ impl PointerTrack {
 struct CursorSegment {
     start: f64,
     end: f64,
+    frozen: bool,
     track: PointerTrack,
     first_click: Option<f64>,
-    /// Plane fraction of a recording point: left, top, width, height.
-    map: [f64; 4],
+    map: crate::placement::MediaPlane,
 }
 impl CursorSegment {
-    fn place(&self, (x, y): (f64, f64)) -> (f64, f64) {
-        (self.map[0] + x * self.map[2], self.map[1] + y * self.map[3])
+    fn place(&self, p:(f64,f64),time:f64) -> (f64, f64) {
+        self.map.point(p,time-self.start)
     }
 }
 
@@ -454,19 +454,24 @@ impl CursorTrack {
             let (start, end) = (output, output + duration);
             output = end;
             let Ok(source) = project.resolve_source(segment.source_id.as_deref()) else { continue };
-            let Ok(layout) = project.segment_layout(segment) else { continue };
-            let (w, h) = (project.width as f64, project.height as f64);
-            let map = [layout.left / w, layout.top / h, layout.width / w, layout.height / h];
+            let Ok(map)=project.media_plane(segment) else {continue};
             // Pointer events appear `time_offset` later on the source clock.
             let shift = project.cursor.time_offset;
             let source_end = segment.source_start + segment.source_duration;
             let mut ordered: Vec<&PointerEvent> = source.pointer_events.iter().filter(|e| e.time.is_finite()).collect();
             ordered.sort_by(|a, b| a.time.total_cmp(&b.time));
-            let lower = ordered.partition_point(|e| e.time + shift < segment.source_start);
-            let upper = ordered.partition_point(|e| e.time + shift < source_end).max(lower);
+            // Hold the last known position, including events at the sample.
+            // The resumed clip owns the click at that instant.
+            let frozen = segment.is_freeze();
+            let lower = ordered.partition_point(|e| if frozen {
+                e.time + shift <= segment.source_start
+            } else {
+                e.time + shift < segment.source_start
+            });
+            let upper = if frozen { lower } else { ordered.partition_point(|e| e.time + shift < source_end).max(lower) };
             let mut events = vec![];
             let exact = ordered.get(lower).is_some_and(|e| (e.time + shift - segment.source_start).abs() < 0.000_001);
-            if !exact && lower > 0 {
+            if (frozen || !exact) && lower > 0 {
                 // The position carried over the cut, as a move.
                 let mut seed = TrackEvent::from(ordered[lower - 1], start);
                 seed.click = false;
@@ -477,7 +482,7 @@ impl CursorTrack {
             }
             let track = PointerTrack::new(events, motion, &project.motion);
             let first_click = track.events.iter().find(|e| e.time >= start && e.click).map(|e| e.time);
-            segments.push(CursorSegment { start, end, track, first_click, map });
+            segments.push(CursorSegment { start, end, frozen, track, first_click, map });
         }
         // Cut seeds locate the pointer; they are not new activity.
         let mut activity = vec![];
@@ -528,9 +533,9 @@ impl CursorTrack {
             }
         }
         let place = |mut e: PointerEvaluation, segment: &CursorSegment| {
-            e.position = e.position.map(|p| segment.place(p));
+            e.position = e.position.map(|p| segment.place(p,time));
             if let Some(c) = e.cursor.as_mut() {
-                (c.x, c.y) = segment.place((c.x, c.y));
+                (c.x, c.y) = segment.place((c.x,c.y),time);
             }
             e
         };
@@ -538,7 +543,7 @@ impl CursorTrack {
         let fresh = active_zoom(&zooms.clips, time)
             .map(|i| &zooms.clips[i])
             .is_some_and(|clip| zooms.entry_starts_after_cut(clip) && (clip.start - segment.start).abs() <= ENDPOINT);
-        if index == 0 || fresh {
+        if index == 0 || fresh || segment.frozen {
             return place(current, segment);
         }
         match self.bridge(time, index) {
@@ -569,8 +574,8 @@ impl CursorTrack {
         }
         let previous = &self.segments[index - 1];
         let previous_time = previous.start.max(previous.end - ENDPOINT);
-        let from = previous.place(previous.track.evaluate(previous_time, &self.style).position?);
-        let to = segment.place(segment.track.evaluate(start + duration, &self.style).position?);
+        let from = previous.place(previous.track.evaluate(previous_time, &self.style).position?,previous_time);
+        let to = segment.place(segment.track.evaluate(start + duration, &self.style).position?,start+duration);
         let eased = smoother_step((time - start) / duration);
         Some((from.0 + (to.0 - from.0) * eased, from.1 + (to.1 - from.1) * eased))
     }

@@ -9,10 +9,10 @@ const {outputFiles} = await build({
     builder.onResolve({filter:/^(react\/jsx-runtime|lucide-react)$/},args=>({path:args.path,namespace:"adapter"}));
     builder.onLoad({filter:/.*/,namespace:"adapter"},args=>({contents:args.path==="react/jsx-runtime"
       ? "export const jsx=globalThis.__effectSelectionJsx; export const jsxs=jsx; export const Fragment='fragment';"
-      : ["Link2","Camera","ChevronDown","ChevronRight","Expand","Eye","EyeOff","Image","Music","Plus","Scan","Type","Volume2","VolumeX","ZoomIn"].map(name=>`export const ${name}=()=>null;`).join("\n")}));
+      : ["Link2","Camera","ChevronDown","ChevronRight","Expand","Eye","EyeOff","Focus","Image","Lock","LockOpen","MessageSquare","Music","Plus","Scan","Type","Volume2","VolumeX","ZoomIn"].map(name=>`export const ${name}=()=>null;`).join("\n")}));
   }}],
 });
-const {effectSelectionOrder:orderFor, selectTimelineEffects:select, moveSelectedEffects:move,deleteSelectedEffects:remove,newProject,buildEffectTracks,EffectTrackRows}=await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
+const {effectSelectionOrder:orderFor, selectTimelineEffects:select, moveSelectedEffects:move,deleteSelectedEffects:remove,newProject,buildEffectTracks,buildTimelineTracks,visibleEffectOrder,stabilizeTrackLanes,EffectTrackRows}=await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
 let count=0;
 function test(name,fn){fn();count++;console.log(`PASS ${name}`);}
 const ref=(kind,id)=>({kind,id});
@@ -26,6 +26,44 @@ function fixture(){
   p.redactions=[{id:"r1",start:6,duration:2}];
   return p;
 }
+test("locked lens tracks and stickers survive select-all and stale delete selections",()=>{
+  const p=fixture(), all=orderFor(p);
+  p.lockedTracks=["zooms","stickers"];
+  assert.deepEqual(orderFor(p),[r1]);
+  assert.equal(remove(p,all),1);
+  p.lockedTracks=[];
+  assert.deepEqual(orderFor(p),all.filter(e=>e.kind!=="redactions"));
+});
+test("media overlay resolves its library title and cached frame without treating video as a still image",()=>{
+  const p=fixture();
+  p.stickers[0].mediaSourceId="source";
+  p.stickers[0].sourcePath="movie.mp4";
+  const tree=EffectTrackRows({tracks:buildTimelineTracks(p,{}),pps:80,
+    mediaItems:[{id:"source",name:"Recording",thumbnail:"frame.png"}]});
+  const all=allNodes(tree);
+  assert.ok(all.some(n=>n.props?.className==="sticker-filmstrip" && n.props.style.backgroundImage.includes("frame.png")));
+  assert.ok(all.some(n=>n.props?.className==="effect-chip-label" && n.props.children==="Recording"));
+});
+test("graphic order, merged lens selection and live lane geometry follow the visible groups",()=>{
+  const p=fixture();
+  p.overlays=[{id:"a",start:1,duration:2},{id:"b",start:2,duration:2}];
+  const order=["overlays","zooms","stickers"];
+  const before=buildTimelineTracks(p,{},order);
+  assert.deepEqual(visibleEffectOrder(before).slice(0,6),[ref("overlays","a"),ref("overlays","b"),z1,s1,c1,z2]);
+  p.overlays[1].start=4;
+  const after=buildTimelineTracks(p,{},order);
+  const live=stabilizeTrackLanes(after,before)[0];
+  assert.equal(live.height,before[0].height);
+  assert.equal(live.items[1].lane,1);
+  assert.equal(live.items[1].item.start,4);
+  assert.equal(after[0].items[1].lane,0);
+});
+test("non-overlapping media share a row without changing overlap order",()=>{
+  const p=fixture();
+  p.stickers.push({id:"b",start:7,duration:2,layer:6},{id:"c",start:6,duration:2,layer:5});
+  const row=buildTimelineTracks(p,{}).find(track=>track.kind==="stickers");
+  assert.deepEqual(row.items.map(i=>i.lane),[0,0,1]);
+});
 const order=orderFor(fixture());
 test("track order precedes time across tracks and chronological order sorts within track",()=>{
   assert.deepEqual(order,[z1,z2,s1,c1,t1,r1]);assert.deepEqual(orderFor(null),[]);
@@ -131,7 +169,7 @@ test("return preview starts after the clip and uses its own temporal width",()=>
   assert.ok(tail);assert.equal(tail.props.style.left,240);assert.equal(tail.props.style.width,32);
   assert.equal(tail.props["aria-hidden"],"true");assert.equal(tail.props["data-effect-id"],undefined);
   const button=result.find(n=>n.props?.["data-effect-id"]==="s1");
-  assert.equal(button.props.style.width,120);assert.equal(button.props.title,"屏幕 3D · 3.0–6.0s");
+  assert.equal(button.props.style.width,120);assert.equal(button.props.title,"3D 运镜 · 3.0–6.0s");
 });
 function allNodes(node) { if(Array.isArray(node))return node.flatMap(allNodes); if(!node||typeof node!=="object")return []; return [node,...allNodes(typeof node.type === 'function' ? node.type(node.props) : node.props?.children)]; }
 function visibleText(node) { if(typeof node==='string')return node; if(Array.isArray(node))return node.map(visibleText).join(''); return node?.props ? visibleText(node.props.children) : ''; }
@@ -181,5 +219,20 @@ test("a video drag translates explicitly selected items without stretching any l
       assert.equal(dragged[i].props.style.left,left+(left>=80?160:0));
     }
   }
+});
+test("buildTimelineTracks merges lens effects with auto sub-lanes and hides empty tracks",()=>{
+  const empty=newProject("empty","a.mp4",10,1920,1080);
+  assert.equal(buildTimelineTracks(empty,{}).length,0,"empty project shows no empty effect tracks");
+  const p=fixture();
+  const tracks=buildTimelineTracks(p,{});
+  const lens=tracks.find(t=>t.kind==="zooms");
+  assert.ok(lens,"merged lens track exists");
+  assert.equal(lens.label,"镜头");
+  assert.equal(tracks.some(t=>t.kind==="screenMotions"||t.kind==="cameraMotions"),false,"screenMotions and cameraMotions merged into lens track");
+  assert.equal(lens.items.length,4,"2 zooms + 1 screenMotion + 1 cameraMotion");
+  assert.ok(lens.items.some(e=>e.lane>=1),"overlapping lens clips fan out into sub-lanes");
+  assert.deepEqual(new Set(lens.items.map(e=>e.itemKind)),new Set(["zooms","screenMotions","cameraMotions"]));
+  const redaction=tracks.find(t=>t.kind==="redactions");
+  assert.equal(redaction.label,"区域效果");
 });
 console.log(`${count} effect selection and component checks passed.`);

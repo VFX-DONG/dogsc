@@ -1,0 +1,74 @@
+{
+  "version": 2,
+  "name": "夜间演示",
+  "text": "保存",
+  "accent": "#FFB357",
+  "style": {
+    "family": "signal",
+    "purpose": "guide",
+    "scale": 1,
+    "rotation": 0,
+    "opacity": 1,
+    "motion": "gentle",
+    "surface": "dark",
+    "binding": "shortcut",
+    "component": {
+      "format": 2,
+      "id": "night-guide",
+      "revision": 1,
+      "layout": "row",
+      "padding": 22,
+      "gap": 18,
+      "radius": 14,
+      "align": "center",
+      "resources": [
+        {
+          "id": "bolt",
+          "points": [
+            [
+              0.52,
+              0
+            ],
+            [
+              0.1,
+              0.59
+            ],
+            [
+              0.44,
+              0.59
+            ],
+            [
+              0.36,
+              1
+            ],
+            [
+              0.94,
+              0.34
+            ],
+            [
+              0.58,
+              0.34
+            ],
+            [
+              0.71,
+              0
+            ]
+          ]
+        }
+      ],
+      "elements": [
+        {
+          "kind": "icon",
+          "resource": "bolt",
+          "size": 48
+        },
+        {
+          "kind": "content",
+          "size": 43,
+          "label": "",
+          "emphasis": false
+        }
+      ]
+    }
+  }
+}

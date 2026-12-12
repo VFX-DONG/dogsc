@@ -19,6 +19,14 @@ pub enum EditAction {
     Split {
         time: f64,
     },
+    FreezeFrame {
+        time: f64,
+        duration: f64,
+    },
+    FreezeDuration {
+        segment_id: String,
+        duration: f64,
+    },
     Delete {
         segment_id: String,
     },
@@ -26,6 +34,8 @@ pub enum EditAction {
         segment_id: String,
         source_start: f64,
         source_end: f64,
+        #[serde(default)]
+        anchor_end: bool,
     },
     Reorder {
         segment_id: String,
@@ -56,12 +66,21 @@ pub fn apply_edit(project: &Project, action: EditAction) -> CoreResult<Project> 
             next.duplicate_effect(&kind, &id, time)?
         }
         EditAction::Split { time } => next.split_at(time)?,
+        EditAction::FreezeFrame { time, duration } => next.insert_freeze_frame(time, duration)?,
+        EditAction::FreezeDuration { segment_id, duration } => next.set_freeze_duration(&segment_id, duration)?,
         EditAction::Delete { segment_id } => next.delete_segment(&segment_id)?,
         EditAction::Trim {
             segment_id,
             source_start,
             source_end,
-        } => next.trim_segment(&segment_id, source_start, source_end)?,
+            anchor_end,
+        } => {
+            if anchor_end {
+                next.trim_segment_anchored(&segment_id, source_start, source_end)?
+            } else {
+                next.trim_segment(&segment_id, source_start, source_end)?
+            }
+        }
         EditAction::Reorder {
             segment_id,
             to_index,
@@ -217,7 +236,7 @@ impl Project {
     /// endpoint resolves to the end of the final clip for a stopped playhead.
     pub fn source_time(&self, output_time: f64) -> Option<f64> {
         self.segment_at(output_time)
-            .map(|(s, offset)| s.source_start + offset * s.playback_rate)
+            .map(|(s, offset)| if s.is_freeze() { s.source_start } else { s.source_start + offset * s.playback_rate })
     }
     pub fn segment_at(&self, time: f64) -> Option<(&Segment, f64)> {
         if !time.is_finite() || time < 0.0 {
@@ -272,7 +291,9 @@ impl Project {
                 let mut right = old.clone();
                 right.extra.remove("start");
                 right.id = new_id();
-                right.source_start += left_length;
+                if !old.is_freeze() {
+                    right.source_start += left_length;
+                }
                 right.source_duration -= left_length;
                 self.segments[index].source_duration = left_length;
                 self.segments.insert(index + 1, right);
@@ -297,6 +318,9 @@ impl Project {
         self.validate()?;
         let mut next = self.clone();
         next.promote_sources();
+        if next.stickers.iter().any(|s|s.media_source_id()==Some(source_id)) {
+            return Err("Source is still used by an overlay".into());
+        }
         if !next.sources.iter().any(|source| source.id == source_id) {
             return Err(format!("Unknown recording source {source_id}"));
         }
@@ -309,7 +333,7 @@ impl Project {
             .collect();
         next.apply_sequence(entries)?;
         next.markers
-            .retain(|marker| marker.source_id.as_deref() != Some(source_id));
+            .retain(|marker| marker.extra.contains_key("outputTime") || marker.source_id.as_deref() != Some(source_id));
         next.sources.retain(|source| source.id != source_id);
         if next.sources.is_empty() {
             next.extra.insert("libraryEmpty".into(), Value::Bool(true));
@@ -324,18 +348,335 @@ impl Project {
         let index = self.index(id)?;
         let s = &self.segments[index];
         let source_duration = self.resolve_source(s.source_id.as_deref())?.duration;
+        let max_end = if s.is_freeze() { s.source_start + 3600.0 } else { source_duration };
         if !source_start.is_finite()
             || !source_end.is_finite()
             || source_start < 0.0
-            || source_end > source_duration + 1e-9
+            || source_end > max_end + 1e-9
             || source_end <= source_start
             || source_end - source_start + 1e-9 < s.source_duration.min(s.playback_rate / self.fps.max(1.0))
         {
             return Err("Trim must retain a non-empty range inside the original media".into());
         }
         let mut entries: Vec<_> = self.segments.iter().cloned().enumerate().collect();
-        entries[index].1.source_start = source_start;
+        if !s.is_freeze() { entries[index].1.source_start = source_start; }
         entries[index].1.source_duration = source_end - source_start;
+        self.apply_linked_sequence(entries)
+    }
+    /// Insert a still freeze-frame segment at `output_time`, holding the frame at
+    /// that exact moment for `freeze_duration` seconds and rippling following clips & effects.
+    pub fn insert_freeze_frame(&mut self, output_time: f64, freeze_duration: f64) -> CoreResult<()> {
+        if !output_time.is_finite() || !freeze_duration.is_finite() || freeze_duration < 0.1 || freeze_duration > 120.0 {
+            return Err("Freeze frame duration must be between 0.1 and 120 seconds".into());
+        }
+        let mut clock = 0.0;
+        let mut target: Option<(usize, f64, f64)> = None;
+        for (i, s) in self.segments.iter().enumerate() {
+            let start = s.timeline_start(clock);
+            let end = start + s.output_duration();
+            // Match segment_at: a cut belongs to the next clip, gaps to neither.
+            if output_time >= start && (output_time < end
+                || (i + 1 == self.segments.len() && (output_time - end).abs() < 1e-9)) {
+                target = Some((i, start, end));
+                break;
+            }
+            clock = end;
+        }
+        let Some((idx, seg_start, seg_end)) = target else {
+            return Err("Playhead must be on a video clip to insert a freeze frame".into());
+        };
+        let orig = self.segments[idx].clone();
+        let local = (output_time - seg_start).clamp(0.0, orig.output_duration());
+        let source_duration = self.resolve_source(orig.source_id.as_deref())?.duration;
+        let freeze_at = if orig.is_freeze() {
+            orig.source_start
+        } else {
+            (orig.source_start + local * orig.playback_rate).clamp(0.0, (source_duration - 1e-4).max(0.0))
+        };
+
+        let mut freeze = orig.clone();
+        freeze.id = new_id();
+        freeze.source_start = freeze_at;
+        freeze.source_duration = freeze_duration;
+        freeze.playback_rate = 1.0;
+        freeze.extra.insert("freeze".into(), serde_json::json!(true));
+        freeze.extra.remove("start");
+
+        let min_piece = 1.0 / self.fps.max(1.0);
+        let mut replacement: Vec<Segment> = Vec::new();
+        let has_left = local + 1e-9 >= min_piece;
+        let has_right = seg_end - (seg_start + local) + 1e-9 >= min_piece;
+        let mut right_seg_id: Option<String> = None;
+        if has_left {
+            let mut left = orig.clone();
+            left.source_duration = if orig.is_freeze() { local } else { local * orig.playback_rate };
+            replacement.push(left);
+        } else {
+            if let Some(st) = orig.extra.get("start").cloned() {
+                freeze.extra.insert("start".into(), st);
+            }
+        }
+        replacement.push(freeze);
+        if has_right {
+            let mut right = orig.clone();
+            right.id = new_id();
+            right.extra.remove("start");
+            if orig.is_freeze() {
+                right.source_duration = seg_end - (seg_start + local);
+            } else {
+                let consumed = local * orig.playback_rate;
+                right.source_start = orig.source_start + consumed;
+                right.source_duration = (orig.source_duration - consumed).max(min_piece * orig.playback_rate);
+            }
+            right_seg_id = Some(right.id.clone());
+            replacement.push(right);
+        }
+
+        let mut next = self.clone();
+        // Shift explicit start times on following segments so gaps stay preserved.
+        for s in next.segments.iter_mut().skip(idx + 1) {
+            if let Some(st) = s.extra.get("start").and_then(Value::as_f64) {
+                s.extra.insert("start".into(), serde_json::json!(st + freeze_duration));
+            }
+        }
+        let split_at_time = seg_start + local;
+        next.segments.splice(idx..=idx, replacement);
+
+        // Read existing clipLinks for orig.id so linked effects crossing the freeze point split cleanly
+        // and right-side linked effects re-bind to the new right segment.
+        let mut links: Vec<(String, String, String)> = next
+            .extra
+            .get("clipLinks")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| {
+                        Some((
+                            v.get("kind")?.as_str()?.to_string(),
+                            v.get("id")?.as_str()?.to_string(),
+                            v.get("clip")?.as_str()?.to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let is_linked_to_orig = |links: &[(String, String, String)], kind: &str, id: &str| {
+            links.iter().any(|(k, i, c)| k == kind && i == id && c == &orig.id)
+        };
+        let mut rebind_links = Vec::<(String, String, String)>::new();
+        let mut add_links = Vec::<(String, String, String)>::new();
+
+        macro_rules! process_effects {
+            ($vec:expr, $kind:expr $(, $resume:expr)?) => {{
+                let mut extra_items = Vec::new();
+                for item in $vec.iter_mut() {
+                    let linked = is_linked_to_orig(&links, $kind, &item.id);
+                    // Keep a single mask so its transitions never restart on the held frame.
+                    if $kind == "redactions" && item.start <= split_at_time && item.start + item.duration > split_at_time {
+                        item.duration += freeze_duration;
+                        if linked && local <= min_piece {
+                            if let Some(ref rid) = right_seg_id {
+                                rebind_links.push(($kind.to_string(), item.id.clone(), rid.clone()));
+                            }
+                        }
+                    } else if item.start >= split_at_time - 1e-6 {
+                        item.start += freeze_duration;
+                        if linked {
+                            if let Some(ref rid) = right_seg_id {
+                                rebind_links.push(($kind.to_string(), item.id.clone(), rid.clone()));
+                            }
+                        }
+                    } else if linked && item.start + item.duration > split_at_time + 1e-4 {
+                        let orig_end = item.start + item.duration;
+                        item.duration = (split_at_time - item.start).max(0.05);
+                        let mut clone = item.clone();
+                        clone.id = new_id();
+                        clone.start = split_at_time + freeze_duration;
+                        clone.duration = (orig_end - split_at_time).max(0.05);
+                        $(($resume)(&mut clone, split_at_time - item.start);)?
+                        if let Some(ref rid) = right_seg_id {
+                            add_links.push(($kind.to_string(), clone.id.clone(), rid.clone()));
+                        }
+                        extra_items.push(clone);
+                    }
+                }
+                $vec.extend(extra_items);
+            }};
+        }
+
+        process_effects!(next.zooms, "zooms");
+        process_effects!(next.screen_motions, "screenMotions");
+        process_effects!(next.camera_motions, "cameraMotions");
+        process_effects!(next.redactions, "redactions");
+        process_effects!(next.stickers, "stickers", |s: &mut Sticker, elapsed: f64| {
+            if s.media_source_id().is_some() && s.media_rate() > 0.0 {
+                let resume = s.media_time(s.start + elapsed);
+                s.extra.insert("mediaSourceStart".into(), resume.into());
+            }
+        });
+
+        for key in ["subtitles", "music", "overlays"] {
+            if let Some(arr) = next.extra.get_mut(key).and_then(Value::as_array_mut) {
+                let mut additions = Vec::new();
+                for item in arr.iter_mut() {
+                    let Some(st) = item.get("start").and_then(Value::as_f64) else { continue };
+                    let dur = item.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+                    let id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let linked = !id.is_empty() && is_linked_to_orig(&links, key, &id);
+                    if st >= split_at_time - 1e-6 {
+                        item["start"] = serde_json::json!(st + freeze_duration);
+                        if linked {
+                            if let Some(ref rid) = right_seg_id {
+                                rebind_links.push((key.to_string(), id, rid.clone()));
+                            }
+                        }
+                    } else if linked && st + dur > split_at_time + 1e-4 {
+                        let orig_end = st + dur;
+                        item["duration"] = serde_json::json!((split_at_time - st).max(0.05));
+                        let mut clone = item.clone();
+                        let cid = new_id();
+                        clone["id"] = serde_json::json!(cid);
+                        clone["start"] = serde_json::json!(split_at_time + freeze_duration);
+                        clone["duration"] = serde_json::json!((orig_end - split_at_time).max(0.05));
+                        if key == "music" {
+                            let source_start = item["sourceStart"].as_f64().unwrap_or(0.0);
+                            clone["sourceStart"] = (source_start + (split_at_time - st)).into();
+                        }
+                        if let Some(ref rid) = right_seg_id {
+                            add_links.push((key.to_string(), cid, rid.clone()));
+                        }
+                        additions.push(clone);
+                    }
+                }
+                arr.extend(additions);
+            }
+        }
+
+        if !rebind_links.is_empty() || !add_links.is_empty() {
+            for (rk, ri, rclip) in rebind_links {
+                for (lk, li, lclip) in &mut links {
+                    if *lk == rk && *li == ri {
+                        *lclip = rclip.clone();
+                    }
+                }
+            }
+            links.extend(add_links);
+            next.extra.insert(
+                "clipLinks".into(),
+                serde_json::json!(
+                    links
+                        .into_iter()
+                        .map(|(kind, id, clip)| serde_json::json!({ "kind": kind, "id": id, "clip": clip }))
+                        .collect::<Vec<_>>()
+                ),
+            );
+        }
+
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+    /// Adjust an existing freeze-frame segment's duration, rippling subsequent clips and effects.
+    pub fn set_freeze_duration(&mut self, id: &str, new_duration: f64) -> CoreResult<()> {
+        if !new_duration.is_finite() || new_duration < 0.1 || new_duration > 120.0 {
+            return Err("Freeze frame duration must be between 0.1 and 120 seconds".into());
+        }
+        let idx = self.index(id)?;
+        if !self.segments[idx].is_freeze() {
+            return Err("Segment is not a freeze frame".into());
+        }
+        let mut clock = 0.0;
+        for s in self.segments.iter().take(idx) {
+            clock = s.timeline_start(clock) + s.output_duration();
+        }
+        let seg_start = self.segments[idx].timeline_start(clock);
+        let old_duration = self.segments[idx].output_duration();
+        let old_end = seg_start + old_duration;
+        let delta = new_duration - old_duration;
+        if delta.abs() < 1e-6 {
+            return Ok(());
+        }
+        let mut next = self.clone();
+        next.segments[idx].source_duration = new_duration * next.segments[idx].playback_rate;
+        for s in next.segments.iter_mut().skip(idx + 1) {
+            if let Some(st) = s.extra.get("start").and_then(Value::as_f64) {
+                s.extra.insert("start".into(), serde_json::json!((st + delta).max(0.0)));
+            }
+        }
+        for z in &mut next.zooms {
+            if z.start >= old_end - 1e-6 { z.start = (z.start + delta).max(0.0); }
+        }
+        for m in &mut next.screen_motions {
+            if m.start >= old_end - 1e-6 { m.start = (m.start + delta).max(0.0); }
+        }
+        for m in &mut next.camera_motions {
+            if m.start >= old_end - 1e-6 { m.start = (m.start + delta).max(0.0); }
+        }
+        for r in &mut next.redactions {
+            if r.start <= seg_start && r.start + r.duration >= old_end - 1e-6 {
+                r.duration += delta;
+            } else if r.start >= old_end - 1e-6 {
+                r.start = (r.start + delta).max(0.0);
+            }
+        }
+        for s in &mut next.stickers {
+            if s.start >= old_end - 1e-6 { s.start = (s.start + delta).max(0.0); }
+        }
+        for key in ["subtitles", "music", "overlays"] {
+            if let Some(arr) = next.extra.get_mut(key).and_then(Value::as_array_mut) {
+                for item in arr {
+                    if let Some(st) = item.get("start").and_then(Value::as_f64) {
+                        if st >= old_end - 1e-6 {
+                            item["start"] = serde_json::json!((st + delta).max(0.0));
+                        }
+                    }
+                }
+            }
+        }
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+    /// Trim the left (in) edge while keeping the clip's timeline right (out) edge
+    /// anchored in place, opening or closing the gap on the left.
+    pub fn trim_segment_anchored(&mut self, id: &str, source_start: f64, source_end: f64) -> CoreResult<()> {
+        let index = self.index(id)?;
+        let s = &self.segments[index];
+        let source_duration = self.resolve_source(s.source_id.as_deref())?.duration;
+        let max_end = if s.is_freeze() { s.source_start + 3600.0 } else { source_duration };
+        if !source_start.is_finite()
+            || !source_end.is_finite()
+            || source_start < (if s.is_freeze() { source_end - 3600.0 } else { 0.0 })
+            || source_end > max_end + 1e-9
+            || source_end <= source_start
+            || source_end - source_start + 1e-9 < s.source_duration.min(s.playback_rate / self.fps.max(1.0))
+        {
+            return Err("Trim must retain a non-empty range inside the original media".into());
+        }
+        let mut cursor = 0.0;
+        let mut min_start = 0.0;
+        let mut old_start = 0.0;
+        for (i, seg) in self.segments.iter().enumerate() {
+            let st = seg.timeline_start(cursor);
+            if i == index {
+                min_start = cursor;
+                old_start = st;
+                break;
+            }
+            cursor = st + seg.output_duration();
+        }
+        let delta = (source_start - s.source_start) / s.playback_rate;
+        let new_start = (old_start + delta).max(min_start);
+        let clamped_source_start = s.source_start + (new_start - old_start) * s.playback_rate;
+        let mut entries: Vec<_> = self.segments.iter().cloned().enumerate().collect();
+        if new_start <= min_start + 1e-9 && index == 0 {
+            entries[index].1.extra.remove("start");
+        } else {
+            entries[index].1.extra.insert("start".into(), serde_json::json!(new_start));
+        }
+        let start = clamped_source_start.min(source_end - 1e-6);
+        if !s.is_freeze() { entries[index].1.source_start = start.max(0.0); }
+        entries[index].1.source_duration = source_end - start;
         self.apply_linked_sequence(entries)
     }
     pub fn set_playback_rate(&mut self, id: &str, rate: f64) -> CoreResult<()> {

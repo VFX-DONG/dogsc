@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import type { CaptureSource, Device } from "./model";
 import { t } from "./i18n";
+import DisplayPicker from "./DisplayPicker";
 import "./recorder.css";
 
 export interface RecorderConfig {
@@ -543,62 +544,31 @@ export default function RecorderPanel(props: RecorderPanelProps) {
                   page === "window" ||
                   page === "region") && (
                   <>
-                    {sourceChoices.length ? (
-                      sourceChoices.map((source) => (
-                        <Choice
-                          busy={busy}
-                          key={source.id}
-                          title={source.name}
-                          detail={
-                            page === "region"
-                              ? t("{width} × {height} · 在此显示器框选", { width: source.width, height: source.height })
-                              : source.width > 0
-                                ? `${source.width} × ${source.height}`
-                                : undefined
-                          }
-                          selected={
-                            config.sourceKind === page &&
-                            config.sourceId === source.id
-                          }
-                          disabled={
-                            readOnly || capabilities.captureAvailable === false
-                          }
-                          onClick={() => {
-                            if (readOnly) return;
-                            if (page === "region") {
-                              void run(() => props.onRegionSelect(source.id));
-                            } else
-                              void update({
-                                sourceKind: page!,
-                                sourceId: source.id,
-                              });
-                          }}
+                    {sourceChoices.length ? page === "window" ? (
+                      sourceChoices.map(source => (
+                        <Choice key={source.id} busy={busy} title={source.name}
+                          detail={source.width > 0 ? `${source.width} × ${source.height}` : undefined}
+                          selected={config.sourceKind === "window" && config.sourceId === source.id}
+                          disabled={readOnly || capabilities.captureAvailable === false}
+                          onClick={() => void update({ sourceKind: "window", sourceId: source.id })}
                         />
                       ))
+                    ) : (
+                      <DisplayPicker sources={sourceChoices} region={page === "region"}
+                        selected={config.sourceKind === page ? config.sourceId : undefined}
+                        extras={config.sourceKind === "display" && page === "display" ? config.screens : undefined}
+                        disabled={!!busy || readOnly || capabilities.captureAvailable === false}
+                        onSelect={id => page === "region"
+                          ? void run(() => props.onRegionSelect(id))
+                          : void update({ sourceKind: "display", sourceId: id })}
+                        onToggle={toggleScreen}
+                      />
                     ) : (
                       <div className="recorder-empty">
                         {page === "window"
                           ? t("没有可采集的窗口")
                           : t("没有可用显示器")}
                         <small>{t("请刷新列表后重试。")}</small>
-                      </div>
-                    )}
-                    {page === "display" && config.sourceKind === "display" && sourceChoices.length > 1 && (
-                      <div className="recorder-screen-group" role="group" aria-label={t("同时录制其他显示器")}>
-                        <p className="recorder-inline-note">{t("同时录制：勾选的显示器与主显示器同步录制，剪辑时作为一个屏幕组并排呈现。")}</p>
-                        {sourceChoices.filter(source => source.id !== config.sourceId).map(source => (
-                          <button key={source.id} type="button" role="menuitemcheckbox"
-                            className={`recorder-choice ${config.screens?.includes(source.id) ? "is-selected" : ""}`}
-                            aria-checked={!!config.screens?.includes(source.id)}
-                            disabled={busy || readOnly || capabilities.captureAvailable === false || (!config.screens?.includes(source.id) && (config.screens?.length || 0) >= 3)}
-                            onClick={() => toggleScreen(source.id)}>
-                            <span className="recorder-choice-text">
-                              <span>{t("同时录制 {name}", { name: source.name })}</span>
-                              <small>{source.width} × {source.height}</small>
-                            </span>
-                            {config.screens?.includes(source.id) && <Check size={16} />}
-                          </button>
-                        ))}
                       </div>
                     )}
                     {(page === "window" || page === "region") && <div className="recorder-inline-note">

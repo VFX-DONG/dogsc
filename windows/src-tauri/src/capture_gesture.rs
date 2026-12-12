@@ -86,9 +86,8 @@ pub(super) fn bounds(hwnd: usize) -> Result<Region> {
         height: (rect.bottom - rect.top) as u32,
     })
 }
-pub(super) fn acquire(hwnd: usize) -> Result<(Point, Region)> {
+pub(super) fn acquire(hwnd: usize) -> Result<Region> {
     owner(hwnd)?;
-    let point = cursor()?;
     let initial = bounds(hwnd)?;
     unsafe {
         ReleaseCapture();
@@ -97,7 +96,7 @@ pub(super) fn acquire(hwnd: usize) -> Result<(Point, Region)> {
     if unsafe { GetCapture() } != hwnd as *mut c_void {
         return Err("无法取得录制框鼠标捕获。".into());
     }
-    Ok((point, initial))
+    Ok(initial)
 }
 pub(super) fn release(hwnd: usize) -> Result<()> {
     owner(hwnd)?;

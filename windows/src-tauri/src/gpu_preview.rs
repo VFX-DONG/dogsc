@@ -20,6 +20,45 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 type Result<T> = std::result::Result<T, String>;
+mod timing;
+use timing::{FrameTimes, PresentationStats};
+
+#[tauri::command]
+pub fn monitor_double_click_ms() -> u32 {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" { fn GetDoubleClickTime() -> u32; }
+        // This parameterless Win32 query reads the user's configured interval.
+        unsafe { GetDoubleClickTime() }
+    }
+    #[cfg(not(windows))]
+    { 500 }
+}
+
+// Both WebViews project the same native sample to their own animation-frame
+// timestamps. Estimate the picture speed once, independent of IPC delivery order,
+// refresh rate and whether a window was opened halfway through playback.
+#[derive(Clone, Copy, serde::Serialize)]
+struct DisplayAnchor {
+    ms: f64,
+    time: f64,
+    rate: f64,
+}
+
+impl DisplayAnchor {
+    fn next(previous: Option<Self>, ms: f64, sample: f64) -> Self {
+        // Playback::now already smooths audio drift. Preserve the exact time
+        // used for this picture, extrapolating only between native samples.
+        let rate = match previous {
+            Some(prev) if ms - prev.ms >= 1.0 => {
+                ((sample - prev.time) * 1000.0 / (ms - prev.ms)).clamp(0.92, 1.08)
+            }
+            _ => 1.0,
+        };
+        Self { ms, time: sample, rate }
+    }
+}
 
 enum Message {
     Project(Box<Project>, Option<f64>),
@@ -27,7 +66,7 @@ enum Message {
     Place { x: f64, y: f64, width: u32, height: u32, visible: bool },
     /// Show this time (paused: the playhead or the hovered time).
     Time(f64),
-    Play(f64, u64),
+    Play(f64, u64, Instant),
     Pause,
     /// Preview volume (0 when muted).
     Gain(f32),
@@ -143,7 +182,7 @@ pub fn gpu_preview_time(time: f64, preview: State<'_, GpuPreview>) -> Result<()>
 
 #[tauri::command]
 pub fn gpu_preview_play(from: f64, session: u64, preview: State<'_, GpuPreview>) -> Result<()> {
-    preview.send(Message::Play(from, session))
+    preview.send(Message::Play(from, session, Instant::now()))
 }
 
 #[tauri::command]
@@ -209,15 +248,38 @@ struct Monitor {
 
 // Keep probing, filter planning and process startup off the presentation thread.
 // A cancelled seek drops its receiver, so stale players can never start.
-type PendingSound = Receiver<Result<Option<Player>>>;
+// A stale prepared reply can be dropped on the render thread too. Signal the
+// device immediately, then reap the process and join its threads elsewhere.
+struct PreviewSound {
+    player: Option<Player>,
+    retire: Sender<Player>,
+}
+impl std::ops::Deref for PreviewSound {
+    type Target = Player;
+    fn deref(&self) -> &Player { self.player.as_ref().unwrap() }
+}
+impl Drop for PreviewSound {
+    fn drop(&mut self) {
+        if let Some(player) = self.player.take() {
+            player.request_stop();
+            let _ = self.retire.send(player);
+        }
+    }
+}
+type PendingSound = Receiver<Result<Option<PreviewSound>>>;
 fn sound_worker(engine: MediaEngine, scratch: PathBuf) -> Result<impl Fn(&Project, f64) -> PendingSound> {
-    let (tx, rx) = channel::<(Project, f64, Sender<Result<Option<Player>>>)>();
+    let (retire, retired) = channel::<Player>();
+    std::thread::Builder::new().name("preview-mix-cleanup".into()).spawn(move || {
+        for player in retired { drop(player); }
+    }).map_err(|e| e.to_string())?;
+    let (tx, rx) = channel::<(Project, f64, Sender<Result<Option<PreviewSound>>>)>();
     std::thread::Builder::new().name("preview-mix".into()).spawn(move || {
         let mut mix = AudioMix::default();
         while let Ok(first) = rx.recv() {
             let (project, time, reply) = rx.try_iter().last().unwrap_or(first);
             let result = mix.spawn(&engine, &project, time, &scratch)
-                .and_then(|child| child.map(|c| Player::prepare(c, 1.0)).transpose());
+                .and_then(|child| child.map(|c| Player::prepare(c, 1.0)).transpose())
+                .map(|player| player.map(|player| PreviewSound { player: Some(player), retire: retire.clone() }));
             let _ = reply.send(result);
         }
     }).map_err(|e| e.to_string())?;
@@ -234,7 +296,7 @@ fn sound_worker(engine: MediaEngine, scratch: PathBuf) -> Result<impl Fn(&Projec
 struct Playback {
     from: f64,
     began: Instant,
-    player: Option<Player>,
+    player: Option<PreviewSound>,
     pending: Option<PendingSound>,
     /// The last time given: the clock only moves forward.
     last: f64,
@@ -338,6 +400,12 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
     let mut gain = 1.0f32;
     let mut playback: Option<Playback> = None;
     let mut session = 0_u64;
+    // performance.timeOrigin + RAF timestamps share this epoch. Sample wall
+    // time once so NTP or a manual clock change cannot move playback.
+    let origin_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_secs_f64() * 1000.0;
+    let origin = Instant::now();
+    let mut anchor = None;
     // Sound made ready while paused (its time and what it was mixed from):
     // pressing play there starts at once. `settle`: when the paused time last
     // changed, until the sound is made ready.
@@ -354,8 +422,14 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
     let mut frame: Option<(dogsc_gpu::ID3D11Texture2D, (u32, u32))> = None;
     // Keep edits pending while both views are hidden, and after configure fails.
     let mut reconfigure = true;
-    // Frames drawn, their total and longest drawing time, since the last report.
-    let mut stats = (0u32, 0.0f64, 0.0f64, Instant::now());
+    let mut stats = PresentationStats::new(Instant::now());
+    let publish = |stats: &mut PresentationStats, session, playing, time, exact,
+                   main: &Option<dogsc_gpu::Surface>, monitor: &Option<Monitor>| {
+        if let Some(sample) = stats.report(session, playing, time, exact, main.as_ref(),
+            monitor.as_ref().and_then(|m| m.surface.as_ref())) {
+            let _ = app.emit("gpu-preview-stats", sample);
+        }
+    };
     let mut cache_reported = Instant::now();
     let report_cache = |compositor: &mut Compositor, reported: &mut Instant, force: bool| {
         if force || reported.elapsed() >= Duration::from_millis(250) {
@@ -401,11 +475,19 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
                 },
                 None => messages.push(rx.recv().map_err(|_| "GPU preview closed".to_string())?),
             }
-        } else {
-            match rx.recv_timeout(Duration::from_millis(1)) {
+        } else if stats.needs_backoff() || !last_error.is_empty() {
+            match rx.recv_timeout(Duration::from_millis(8)) {
                 Ok(m) => messages.push(m),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Err("GPU preview closed".into()),
+            }
+        } else {
+            // Present(1) already waits for the compositor. A second nominal
+            // 1 ms wait can consume ~15.6 ms and miss the next vertical blank.
+            match rx.try_recv() {
+                Ok(m) => messages.push(m),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err("GPU preview closed".into()),
             }
         }
         messages.extend(rx.try_iter());
@@ -450,14 +532,19 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
                     // A scrub is an atomic pause + seek. Separate IPC pause/time
                     // calls may arrive in either order; never discard the target
                     // because the native playback clock has not paused yet.
+                    if playback.is_some() {
+                        publish(&mut stats, session, false, time, exact, &surface, &monitor);
+                        stats = PresentationStats::new(Instant::now());
+                    }
                     playback = None;
                     volume_restart = None;
                     time = project.as_ref().map_or(t.max(0.0), |p| t.clamp(0.0, p.output_duration()));
                     settle = Some(Instant::now());
                 }
-                Message::Play(from, id) => {
+                Message::Play(from, id, requested) => {
                     session = id;
-                    stats = (0, 0.0, 0.0, Instant::now());
+                    anchor = None;
+                    stats = PresentationStats::new(requested);
                     playback = None; // stops the sound playing before
                     volume_restart = None;
                     if let Some(p) = &project {
@@ -470,7 +557,8 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
                     }
                 }
                 Message::Pause => {
-                    stats = (0, 0.0, 0.0, Instant::now());
+                    publish(&mut stats, session, false, time, exact, &surface, &monitor);
+                    stats = PresentationStats::new(Instant::now());
                     volume_restart = None;
                     if let Some(mut p) = playback.take() {
                         time = p.now();
@@ -543,17 +631,23 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
                 playback = Some(Playback::new(current, prepare_sound(p, current)));
             }
         }
+        let mut timings = FrameTimes::default();
+        let was_playing = playback.is_some();
         if let (Some(p), Some(play)) = (&project, &mut playback) {
             if let Err(error) = play.poll_sound(gain) {
                 let _ = app.emit("gpu-preview-error-sound", error);
             }
             time = play.now();
+            stats.sound(play.player.is_some(), play.player.as_ref().is_some_and(|p| p.played().is_some()));
+            anchor = Some(DisplayAnchor::next(anchor, origin_ms + origin.elapsed().as_secs_f64() * 1000.0, time));
             let end = p.output_duration();
             if time >= end {
                 time = end;
                 playback = None;
             }
-            let _ = app.emit("gpu-preview-time", json!({ "session": session, "time": time, "playing": playback.is_some() }));
+            let emitted = Instant::now();
+            let _ = app.emit("gpu-preview-time", json!({ "session": session, "time": time, "playing": playback.is_some(), "anchor": anchor, "end": end }));
+            timings.emit = emitted.elapsed();
         }
         let (x, y, width, height) = place;
         // Native move/resize events wake a paused monitor too. Measure again
@@ -602,12 +696,15 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
                 reconfigure = true;
             }
             if reconfigure {
+                let started = Instant::now();
                 compositor.configure(&engine, p, size.0, size.1, p.fps.round().max(1.0) as u32, &scratch)?;
+                timings.configure = started.elapsed();
                 reconfigure = false;
             }
             let picture = &frame.as_ref().unwrap().0;
             let begun = Instant::now();
             exact = compositor.render(time, dogsc_gpu::Output::Rgba(picture), Some(DECODE_BUDGET))?;
+            timings.render = begun.elapsed();
             prefetching = exact && playback.is_none();
             if main_on {
                 let target = surface.as_mut().unwrap();
@@ -632,7 +729,11 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
                     }
                     compositor.blit(picture, target.back_buffer())?;
                     // Only one view waits for the display, or each frame would wait twice.
-                    target.present(!main_on)
+                    let presenting = Instant::now();
+                    target.present(!main_on)?;
+                    timings.present += presenting.elapsed();
+                    timings.monitor = true;
+                    Ok::<(), String>(())
                 })();
                 if let Err(error) = shown {
                     let _ = app.emit_to("monitor", "gpu-monitor-error", &error);
@@ -646,19 +747,17 @@ fn run(app: &AppHandle, hwnd: isize, engine: MediaEngine, scratch: PathBuf, rx: 
                 }
             }
             if main_on {
+                let presenting = Instant::now();
                 surface.as_ref().unwrap().present(true)?;
+                timings.present += presenting.elapsed();
+                timings.main = true;
             }
-            let drawn = begun.elapsed().as_secs_f64() * 1000.0;
-            stats.0 += 1;
-            stats.1 += drawn;
-            stats.2 = stats.2.max(drawn);
+            let presented = Instant::now();
+            stats.record(presented, presented.duration_since(begun), &timings, exact);
             Ok(())
         })();
-        if stats.3.elapsed().as_secs_f64() >= 1.0 {
-            if stats.0 > 0 {
-                let _ = app.emit("gpu-preview-stats", json!({ "frames": stats.0, "seconds": stats.3.elapsed().as_secs_f64(), "averageMs": stats.1 / stats.0 as f64, "maxMs": stats.2, "playing": playback.is_some(), "time": time, "exact": exact && result.is_ok() }));
-            }
-            stats = (0, 0.0, 0.0, Instant::now());
+        if stats.due() || (was_playing && playback.is_none()) {
+            publish(&mut stats, session, playback.is_some(), time, exact && result.is_ok(), &surface, &monitor);
         }
         match result {
             Ok(()) if !announced => {
@@ -698,6 +797,17 @@ fn preview_size(views: impl Iterator<Item = (u32, u32)>, project: (u32, u32), qu
 #[cfg(test)]
 mod size_tests {
     use super::{preview_size, project_message, Message, Project};
+    #[test]
+    fn display_anchor_preserves_picture_time_and_measures_native_speed() {
+        use super::DisplayAnchor;
+        let first = DisplayAnchor::next(None, 1000.0, 3.0);
+        assert_eq!(first.rate, 1.0);
+        let next = DisplayAnchor::next(Some(first), 1100.0, 3.095);
+        assert_eq!(next.time, 3.095);
+        assert!((next.rate - 0.95).abs() < 1e-9);
+        assert_eq!(DisplayAnchor::next(Some(next), 1110.0, 5.0).rate, 1.08);
+        assert_eq!(DisplayAnchor::next(None, 1110.0, 0.0).rate, 1.0);
+    }
     #[test]
     fn sound_handoff_does_not_freeze_or_jump() {
         for offset in [-0.055, 0.045] {

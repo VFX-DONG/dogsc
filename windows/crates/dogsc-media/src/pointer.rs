@@ -52,15 +52,17 @@ impl PointerRecorder {
             let origin = Instant::now();
             let mut result = vec![];
             let mut journal = File::create(journal).ok().map(BufWriter::new);
-            let (mut left, mut right) = (false, false);
+            let (mut left, mut right, mut middle) = (false, false, false);
+            let mut prev_keys = [false; 256];
             // The last recorded position, outside state and cursor shape.
             let mut last: Option<(f64, f64, bool)> = None;
             let mut last_move = f64::NEG_INFINITY;
             let mut shape: Option<&'static str> = None;
-            // Clears the "pressed since the last call" state of earlier clicks.
+            // Clears the "pressed since the last call" state of earlier clicks & keys.
             let _ = sample();
+            let _ = sample_pressed_keys(&mut prev_keys);
             while !token.load(Ordering::Relaxed) {
-                if let Some((px, py, l, r)) = sample() {
+                if let Some((px, py, l, r, m)) = sample() {
                     let (x, y, width, height) = window
                         .and_then(window_bounds)
                         .unwrap_or((x, y, width, height));
@@ -90,6 +92,8 @@ impl PointerRecorder {
                         "leftClick"
                     } else if r.pressed && !right {
                         "rightClick"
+                    } else if m.pressed && !middle {
+                        "middleClick"
                     } else {
                         "move"
                     };
@@ -104,6 +108,12 @@ impl PointerRecorder {
                         if let Some(id) = shape {
                             extra.insert("cursorAssetID".into(), id.into());
                         }
+                        if kind.ends_with("Click") {
+                            let mods = active_modifiers();
+                            if !mods.is_empty() {
+                                extra.insert("modifiers".into(), serde_json::json!(mods));
+                            }
+                        }
                         result.push(PointerEvent { time, x: nx, y: ny, kind: kind.into(), extra });
                         if let Some(file) = journal.as_mut() {
                             if let Some(event) = result.last() {
@@ -115,8 +125,25 @@ impl PointerRecorder {
                             }
                         }
                     }
+                    // Record keyboard presses & shortcuts (non-destructive metadata for Keystroke HUD)
+                    for (label, is_shortcut) in sample_pressed_keys(&mut prev_keys) {
+                        let mut extra = Extra::new();
+                        extra.insert("label".into(), label.into());
+                        extra.insert("shortcut".into(), is_shortcut.into());
+                        if let Some(id) = shape {
+                            extra.insert("cursorAssetID".into(), id.into());
+                        }
+                        result.push(PointerEvent { time, x: nx, y: ny, kind: "key".into(), extra });
+                        if let Some(file) = journal.as_mut() {
+                            if let Some(event) = result.last() {
+                                let _ = serde_json::to_writer(&mut *file, event);
+                                let _ = file.write_all(b"\n");
+                            }
+                        }
+                    }
                     left = l.down;
                     right = r.down;
+                    middle = m.down;
                 }
                 thread::sleep(Duration::from_millis(4));
             }
@@ -176,7 +203,7 @@ struct Button {
     pressed: bool,
 }
 #[cfg(windows)]
-fn sample() -> Option<(i32, i32, Button, Button)> {
+fn sample() -> Option<(i32, i32, Button, Button, Button)> {
     #[repr(C)]
     struct Point {
         x: i32,
@@ -197,11 +224,79 @@ fn sample() -> Option<(i32, i32, Button, Button)> {
             return None;
         }
     }
-    Some((p.x, p.y, button(1), button(2)))
+    Some((p.x, p.y, button(1), button(2), button(4)))
 }
 #[cfg(not(windows))]
-fn sample() -> Option<(i32, i32, Button, Button)> {
+fn sample() -> Option<(i32, i32, Button, Button, Button)> {
     None
+}
+#[cfg(windows)]
+fn active_modifiers() -> Vec<&'static str> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+    let held = |vk: i32| unsafe { GetAsyncKeyState(vk) < 0 };
+    let mut mods = Vec::new();
+    if held(0x11) { mods.push("Ctrl"); }
+    if held(0x12) { mods.push("Alt"); }
+    if held(0x10) { mods.push("Shift"); }
+    if held(0x5B) || held(0x5C) { mods.push("Win"); }
+    mods
+}
+#[cfg(not(windows))]
+fn active_modifiers() -> Vec<&'static str> {
+    Vec::new()
+}
+#[cfg(windows)]
+fn sample_pressed_keys(prev: &mut [bool; 256]) -> Vec<(String, bool)> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+    const KEYS: &[(usize, &str, bool)] = &[
+        (0x08, "Backspace", true), (0x09, "Tab", true), (0x0D, "Enter", true),
+        (0x1B, "Esc", true), (0x20, "Space", true), (0x21, "PgUp", true),
+        (0x22, "PgDn", true), (0x23, "End", true), (0x24, "Home", true),
+        (0x25, "←", true), (0x26, "↑", true), (0x27, "→", true), (0x28, "↓", true),
+        (0x2E, "Del", true),
+        (0x30, "0", false), (0x31, "1", false), (0x32, "2", false), (0x33, "3", false),
+        (0x34, "4", false), (0x35, "5", false), (0x36, "6", false), (0x37, "7", false),
+        (0x38, "8", false), (0x39, "9", false),
+        (0x41, "A", false), (0x42, "B", false), (0x43, "C", false), (0x44, "D", false),
+        (0x45, "E", false), (0x46, "F", false), (0x47, "G", false), (0x48, "H", false),
+        (0x49, "I", false), (0x4A, "J", false), (0x4B, "K", false), (0x4C, "L", false),
+        (0x4D, "M", false), (0x4E, "N", false), (0x4F, "O", false), (0x50, "P", false),
+        (0x51, "Q", false), (0x52, "R", false), (0x53, "S", false), (0x54, "T", false),
+        (0x55, "U", false), (0x56, "V", false), (0x57, "W", false), (0x58, "X", false),
+        (0x59, "Y", false), (0x5A, "Z", false),
+        (0x70, "F1", true), (0x71, "F2", true), (0x72, "F3", true), (0x73, "F4", true),
+        (0x74, "F5", true), (0x75, "F6", true), (0x76, "F7", true), (0x77, "F8", true),
+        (0x78, "F9", true), (0x79, "F10", true), (0x7A, "F11", true), (0x7B, "F12", true),
+        (0xBA, ";", false), (0xBB, "=", false), (0xBC, ",", false), (0xBD, "-", false),
+        (0xBE, ".", false), (0xBF, "/", false), (0xDB, "[", false), (0xDD, "]", false),
+    ];
+    let mods = active_modifiers();
+    let has_cmd_mod = mods.iter().any(|m| matches!(*m, "Ctrl" | "Alt" | "Win"));
+    let mut pressed = Vec::new();
+    for &(vk, name, special) in KEYS {
+        let down = unsafe { GetAsyncKeyState(vk as i32) < 0 };
+        if down && !prev[vk] {
+            let label = if mods.is_empty() {
+                name.to_string()
+            } else {
+                format!("{} + {name}", mods.join(" + "))
+            };
+            let is_shortcut = has_cmd_mod || special || (!mods.is_empty() && name.len() == 1 && !name.chars().all(|c| c.is_ascii_alphabetic()));
+            pressed.push((label, is_shortcut));
+        }
+        prev[vk] = down;
+    }
+    pressed
+}
+#[cfg(not(windows))]
+fn sample_pressed_keys(_prev: &mut [bool; 256]) -> Vec<(String, bool)> {
+    Vec::new()
 }
 /// The system cursor shown now, as a macOS cursor id (`CursorAssetID`);
 /// `None` for a shape it has no counterpart for.

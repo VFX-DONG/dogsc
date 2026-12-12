@@ -9,6 +9,8 @@ const compiled = await build({
     export { cloneProject } from "./src/projectClone";
     export { requireFiniteProjectNumbers } from "./src/projectNumbers";
     export { createPreviewProjectTransport } from "./src/previewProjectTransport";
+    export { monitorReceiver } from "./src/monitorOverlays";
+    export { previewOverlayInputs } from "./src/subtitleTrack";
     export { createPlaybackClock } from "./src/playbackClock";
     export { createPreviewQueue } from "./src/mediaPreviewQueue";
   `, resolveDir: process.cwd() },
@@ -34,6 +36,17 @@ api.requireFiniteProjectNumbers(next, project);
 const edit = transport.prepare(next);
 assert.equal(Object.keys(edit.args.pointerTracks).length, 0, "metadata edits reuse the native track");
 assert(Buffer.byteLength(JSON.stringify(edit.args)) < 10000, "steady-state IPC must not contain recording history");
+const receive = api.monitorReceiver();
+const mirrored = receive(structuredClone(first.args));
+const updated = receive(structuredClone(edit.args));
+assert.equal(updated.pointerEvents, mirrored.pointerEvents);
+assert.equal(updated.sources[0].pointerEvents, mirrored.pointerEvents);
+assert.equal(updated.canvas.padding, next.canvas.padding);
+assert.equal(receive({project:null}), null);
+const attached = { ...project, overlays: [{kind:"callout", attachToScreen:true}] };
+const cache = p => JSON.stringify(api.previewOverlayInputs(p));
+assert.notEqual(cache(attached), cache({...attached, canvas:next.canvas}));
+assert.notEqual(cache(attached), cache({...attached, motion:{duration:1}}));
 edit.commit();
 const changed = { ...next, pointerEvents: [...events, { time: 601, x: .5, y: .5, kind: "move" }] };
 assert.equal(Object.keys(transport.prepare(changed).args.pointerTracks).length, 1, "changed recording events are uploaded");
@@ -62,21 +75,25 @@ console.log("PASS playback subscriptions update independently and unsubscribe cl
 {
   let now=0, pending=null;
   const original=globalThis.performance;
-  globalThis.performance={now:()=>now};
+  const epoch=1700000000000;
+  globalThis.performance={now:()=>now,timeOrigin:epoch};
+  const sample=(session,ms,time,rate=1)=>({session,time,playing:true,anchor:{ms:epoch+ms,time,rate}});
   globalThis.requestAnimationFrame=fn=>{pending=fn;return 1;};
   globalThis.cancelAnimationFrame=()=>{pending=null;};
   const c=api.createPlaybackClock(), first=c.start(3,10);
+  c.update(sample(first,0,3));
   let last=3;
   for(let i=1;i<=60;i++){
     now=i*1000/60;
     // Irregular native delivery, including a late audio handoff.
-    if(i%5===0)c.update({session:first,time:3+i/60-0.04,playing:true});
+    if(i%5===0)c.update(sample(first,now,3+i/60));
     pending();
     const dt=c.getSnapshot()-last;
     assert.ok(dt>0.014 && dt<0.019, "display advances once per refresh without a catch-up jump");
     last=c.getSnapshot();
   }
   const second=c.start(1,2);
+  c.update(sample(second,now,1));
   assert.equal(c.update({session:first,time:4,playing:false}),false);
   assert.equal(c.getSnapshot(),1);
   now+=500;pending();
@@ -85,6 +102,33 @@ console.log("PASS playback subscriptions update independently and unsubscribe cl
   assert.equal(c.getSnapshot(),2);
   assert.equal(pending,null);
   c.start(0,1);c.stop();assert.equal(pending,null);
+  for(const hz of [60,120,144]){
+    const origin=now,session=c.start(0,10);
+    c.update(sample(session,origin,0));
+    for(let i=1;i<=hz*2;i++){
+      const stamp=origin+1000*i/hz;
+      // Native timestamps arrive in batches. Browser callbacks can run later
+      // in the same frame when other views are busy.
+      now=stamp+(i%3)*2;
+      if(i%4===0)c.update(sample(session,stamp,i/hz));
+      pending(stamp);
+      assert.ok(Math.abs(c.getSnapshot()-i/hz)<1e-6,`nonlinear frame ${i} at ${hz}Hz`);
+    }
+    c.stop();
+  }
+  console.log("PASS exact 1x at 60, 120 and 144 Hz with batched updates and delayed callbacks");
+  for(const [offset,delay] of [[0,3],[850,37]]) {
+    // Different navigation epochs and delivery latencies, same refresh instant.
+    globalThis.performance.timeOrigin=epoch+offset;
+    const session=c.start(2,10);
+    now=1500-offset+delay;
+    c.update(sample(session,1500,2.4,0.95));
+    c.update(sample(session,1490,2.0)); // reordered native notification
+    pending(1550-offset);
+    assert.ok(Math.abs(c.getSnapshot()-2.4475)<1e-8);
+    c.stop();
+  }
+  console.log("PASS shared playback anchor across window epochs, IPC delays and reordered samples");
   globalThis.performance=original;
   delete globalThis.requestAnimationFrame;delete globalThis.cancelAnimationFrame;
   console.log("PASS display cadence, stale sessions, stall bound, pause and end");

@@ -17,7 +17,7 @@ export function unusedMaterialIds(project: Project, takes: readonly { id: string
     if (Array.isArray(value)) { value.forEach(visit); return; }
     if (!value || typeof value !== "object") return;
     for (const [key, child] of Object.entries(value)) {
-      if (key === "assetId" && typeof child === "string") ids.add(child);
+      if ((key === "assetId" || key === "mediaSourceId") && typeof child === "string") ids.add(child);
       else if (["sourcePath", "imagePath", "microphonePath"].includes(key) && typeof child === "string" && child) paths.add(pathKey(child));
       else if (key === "background" && typeof child === "string" && /^(image|video):/.test(child)) paths.add(pathKey(child.replace(/^(image|video):/, "")));
       else if (typeof child === "object") visit(child);

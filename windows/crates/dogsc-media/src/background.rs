@@ -17,11 +17,11 @@ pub struct PatternSpec {
 pub fn pattern_spec(id: &str) -> Option<PatternSpec> {
     let gray = |w: f64| [w, w, w];
     Some(match id {
-        "obsidianGrid" => PatternSpec { background: gray(0.060), stroke: Some((gray(0.24), 1.0)), dot: None, fraction: 0.0425, isometric: false },
-        "engineeringWhiteGrid" => PatternSpec { background: gray(0.970), stroke: Some((gray(0.79), 1.0)), dot: None, fraction: 0.040, isometric: false },
-        "midnightDots" => PatternSpec { background: gray(0.065), stroke: None, dot: Some(([0.76, 0.68, 0.54], 0.90)), fraction: 0.032, isometric: false },
-        "architecturalDots" => PatternSpec { background: gray(0.975), stroke: None, dot: Some((gray(0.58), 0.75)), fraction: 0.030, isometric: false },
-        "isometricMesh" => PatternSpec { background: gray(0.075), stroke: Some(([0.31, 0.29, 0.26], 1.0)), dot: None, fraction: 0.050, isometric: true },
+        "obsidianGrid" => PatternSpec { background: gray(0.060), stroke: Some((gray(0.32), 0.34)), dot: None, fraction: 0.0425, isometric: false },
+        "engineeringWhiteGrid" => PatternSpec { background: gray(0.968), stroke: Some((gray(0.68), 0.34)), dot: None, fraction: 0.040, isometric: false },
+        "midnightDots" => PatternSpec { background: gray(0.065), stroke: None, dot: Some(([0.76, 0.68, 0.54], 0.36)), fraction: 0.032, isometric: false },
+        "architecturalDots" => PatternSpec { background: gray(0.972), stroke: None, dot: Some((gray(0.54), 0.30)), fraction: 0.030, isometric: false },
+        "isometricMesh" => PatternSpec { background: gray(0.075), stroke: Some(([0.44, 0.41, 0.38], 0.34)), dot: None, fraction: 0.050, isometric: true },
         _ => return None,
     })
 }
@@ -134,9 +134,9 @@ mod tests {
         let (grid, n) = pattern_tile("obsidianGrid", 45.0, 1.0).unwrap();
         assert_eq!(n, 90);
         let alpha = |rgba: &[u8], n: u32, x: u32, y: u32| rgba[((y * n + x) * 4 + 3) as usize];
-        assert!(alpha(&grid, n, 0, 45) > 200 && alpha(&grid, n, 45, 45) == 0);
+        assert!(alpha(&grid, n, 0, 45) > 60 && alpha(&grid, n, 0, 45) < 140 && alpha(&grid, n, 45, 45) == 0);
         let (dots, n) = pattern_tile("midnightDots", 34.0, 0.5).unwrap();
-        assert!(alpha(&dots, n, 34, 34) > 100 && alpha(&dots, n, 2, 2) == 0);
+        assert!(alpha(&dots, n, 34, 34) > 30 && alpha(&dots, n, 34, 34) < 100 && alpha(&dots, n, 2, 2) == 0);
         assert!(pattern_tile("obsidianGrid", 45.0, 0.0).is_none());
     }
     #[test]

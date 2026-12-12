@@ -1,3 +1,12 @@
+type Anchor = { ms: number; time: number; rate: number };
+export type PlaybackSample = {
+  session: number;
+  time: number;
+  playing: boolean;
+  anchor?: Anchor;
+  end?: number;
+};
+
 /** Native playback time is independent of editor/document React state. */
 export function createPlaybackClock() {
   let time = 0;
@@ -13,28 +22,22 @@ export function createPlaybackClock() {
   let frame = 0,
     session = 0,
     running = false;
-  let sample = 0,
-    received = 0,
-    previous = 0,
-    end = 0;
+  let anchor: Anchor | undefined, sample = 0, end = 0;
   function stop() {
     running = false;
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
   }
-  function tick() {
+  function tick(timestamp = performance.now()) {
     if (!running) return;
-    const now = performance.now();
-    const dt = Math.max(0, now - previous) / 1000;
-    previous = now;
-    // Render at display cadence even when the native renderer delivers several
-    // timestamps together. Limit extrapolation if decoding actually stalls.
-    const target = sample + Math.min(0.12, (now - received) / 1000);
-    const predicted = time + dt;
-    const correction = Math.max(-dt * 0.1, Math.min(dt * 0.1, (target - predicted) * Math.min(1, dt * 6)));
-    const next = target - predicted > 0.2 ? target : predicted + correction;
-    set(Math.max(time, Math.min(end, sample + 0.12, next)));
-    if (running) frame = requestAnimationFrame(tick);
+    const id = session;
+    // A native sample can arrive after the refresh timestamp but before this
+    // callback. Project in either direction and hold on a real decoder stall.
+    if (anchor) {
+      const dt = (performance.timeOrigin + timestamp - anchor.ms) / 1000;
+      set(Math.max(time, Math.min(end, sample + 0.12, anchor.time + dt * anchor.rate)));
+    }
+    if (running && id === session) frame = requestAnimationFrame(tick);
   }
   return {
     getSnapshot: () => time,
@@ -52,24 +55,25 @@ export function createPlaybackClock() {
       running = true;
       sample = from;
       end = duration;
-      previous = received = performance.now();
+      anchor = undefined;
       set(from);
-      frame = requestAnimationFrame(tick);
+      if (running && !frame) frame = requestAnimationFrame(tick);
       return session;
     },
     active(id: number) {
       return running && session === id;
     },
-    update(event: { session: number; time: number; playing: boolean }) {
+    update(event: PlaybackSample) {
       if (!running || event.session !== session || !Number.isFinite(event.time)) return false;
       if (!event.playing) {
         stop();
         set(event.time);
         return true;
       }
-      if (event.time > sample) {
+      if (event.anchor && (!anchor || event.anchor.ms >= anchor.ms)) {
+        anchor = event.anchor;
         sample = event.time;
-        received = performance.now();
+        if (event.end !== undefined) end = event.end;
       }
       return false;
     },

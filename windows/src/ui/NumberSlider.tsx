@@ -51,7 +51,12 @@ export function NumberSlider({ label, value, onChange, min = 0, max = 1, step = 
   const shown = String(current);
   const modified = defaultValue !== undefined && Math.abs(current - defaultValue) > Number.EPSILON * Math.max(1, Math.abs(current), Math.abs(defaultValue));
   const set = (raw: number) => { const next = sliderValue(raw, min, max, step); if (next !== null && next !== current) onChange(next); };
-  const commit = () => { const next = typedSliderValue(draft ?? "", min, max); if (next !== null && next !== current) onChange(next); setDraft(null); };
+  const original = useRef(current);
+  const commit = (cancel = false) => {
+    const next = cancel ? original.current : draft === null ? current : typedSliderValue(draft, min, max) ?? original.current;
+    if (next !== current) onChange(next);
+    setDraft(null);
+  };
   const nudge = (direction: number, large: boolean) => set(current + direction * step * (large ? 10 : 1));
   return (
     <div className={`range-control ${modified ? "is-modified" : ""}`} role="group" aria-label={label}>
@@ -88,12 +93,16 @@ export function NumberSlider({ label, value, onChange, min = 0, max = 1, step = 
           )}
           <input className="range-number" type="text" inputMode="decimal" aria-label={t("{label}数值", { label })}
             value={draft ?? shown}
-            onFocus={event => { skipBlur.current = false; setDraft(shown); event.currentTarget.select(); }}
-            onChange={event => setDraft(event.target.value)}
+            onFocus={event => { skipBlur.current = false; original.current = current; setDraft(shown); event.currentTarget.select(); }}
+            onChange={event => {
+              setDraft(event.target.value);
+              const next = typedSliderValue(event.target.value, min, max);
+              if (next !== null && next !== current) onChange(next);
+            }}
             onBlur={() => { if (!skipBlur.current) commit(); skipBlur.current = false; }}
             onKeyDown={event => {
               if (event.key === "Enter") { event.preventDefault(); skipBlur.current = true; commit(); event.currentTarget.blur(); }
-              else if (event.key === "Escape") { event.preventDefault(); skipBlur.current = true; setDraft(null); event.currentTarget.blur(); }
+              else if (event.key === "Escape") { event.preventDefault(); skipBlur.current = true; commit(true); event.currentTarget.blur(); }
               else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
                 event.preventDefault(); setDraft(null); nudge(event.key === "ArrowUp" ? 1 : -1, event.shiftKey);
               }

@@ -1,5 +1,5 @@
 //! Times preparing and drawing a project package with the compositor.
-//! Usage: cargo run --release --example compositor_bench -- <package> [width height]
+//! Usage: cargo run --release --example compositor_bench -- <package> [width height [--throughput]]
 use dogsc_media::{compositor::Compositor, MediaEngine};
 use std::time::Instant;
 
@@ -14,6 +14,30 @@ fn main() -> Result<(), String> {
     let gpu = dogsc_gpu::Gpu::new()?;
     let scratch = std::env::temp_dir().join("dogsc-compositor-bench");
     let mut compositor = Compositor::new(gpu.clone());
+    if args.get(4).is_some_and(|s| s == "--throughput") {
+        // No swap chain or encoder. Fence every one-second block by reading
+        // its last image, so queued GPU work is included in the measurement.
+        let fps = project.fps.round().clamp(1., 120.) as u32;
+        compositor.configure(&engine, &project, width, height, fps, &scratch)?;
+        let frames = compositor.frame_count();
+        let target = gpu.render_target(width, height)?;
+        let start = Instant::now();
+        let mut block = start;
+        let mut exact = 0;
+        for n in 0..frames {
+            if compositor.render(n as f64 / fps as f64, dogsc_gpu::Output::Rgba(&target), None)? {
+                exact += 1;
+            }
+            if (n + 1) % fps as u64 == 0 || n + 1 == frames {
+                let _ = gpu.read_rgba(&target)?;
+                println!("through frame {} block {:.2} ms", n+1, block.elapsed().as_secs_f64()*1000.);
+                block = Instant::now();
+            }
+        }
+        let elapsed = start.elapsed().as_secs_f64();
+        println!("{width}x{height} {exact}/{frames} exact, {:.2} frames/s offscreen in {elapsed:.3}s", frames as f64 / elapsed);
+        return Ok(());
+    }
     for round in 0..2 {
         let t = Instant::now();
         compositor.configure(&engine, &project, width, height, 30, &scratch)?;

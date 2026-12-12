@@ -3,6 +3,7 @@ import { EFFECT_KINDS, effectSelectionOrder, type EffectSelection } from "./effe
 import type { EffectKind } from "./TimelineEffectTracks";
 import { t } from "./i18n";
 import { timelineSnapPoints } from "./timelineSnap";
+import { assertTimelineInsertion } from "./timelineObjects";
 import { cloneProject } from "./projectClone";
 
 type EffectItem = { id: string; start: number; duration: number; [key: string]: unknown };
@@ -71,6 +72,23 @@ export function pasteEffectAttributes(project: Project, clipboard: EffectClipboa
       const replacement: EffectItem = kind === "subtitles"
         ? { ...target }
         : { ...structuredClone(copy.effect), id: target.id, start: target.start, duration: target.duration };
+      if(kind==="overlays" || kind==="music"){
+        const preserve=kind==="music"
+          ? ["sourcePath","relativePath","name","sourceStart","sourceDuration","assetId"]
+          : ["beforeStickerId","markerId","isChapter","followPlane","followSourceId","text","title","subtitle","badge","badgeNumber","attachToScreen","targetX","targetY"];
+        if(kind==="overlays"){
+          if(target.kind!==replacement.kind || Boolean(target.graphic)!==Boolean(replacement.graphic))return;
+          if(target.graphic && replacement.graphic){
+            const original=target.graphic as Record<string,unknown>;
+            Object.assign(replacement.graphic,{purpose:original.purpose,binding:original.binding});
+            replacement.variant=target.variant;
+          }
+        }
+        for(const field of preserve){
+          delete replacement[field];
+          if(field in target)replacement[field]=target[field];
+        }
+      }
       if (kind === "subtitles") {
         // Style paste must preserve the target's text, timing and other content.
         delete replacement.style;
@@ -84,7 +102,7 @@ export function pasteEffectAttributes(project: Project, clipboard: EffectClipboa
       if (kind === "stickers") {
         replacement.sourcePath = target.sourcePath;
         replacement.layer = target.layer;
-        for (const field of ["relativePath", "layerIndex"]) {
+        for (const field of ["relativePath", "layerIndex","mediaSourceId","mediaSourceStart","mediaRate","mediaMuted","mediaVolume","mediaFrozen"]) {
           delete replacement[field];
           if (field in target) replacement[field] = target[field];
         }
@@ -134,11 +152,18 @@ export function pasteEffects(project: Project, clipboard: EffectClipboard, propo
     throw Error(t("当前项目没有摄像头素材，无法粘贴摄像运动片段。"));
   const next = cloneProject(project), selection: EffectSelection[] = [];
   let layer = Math.max(-1, ...(next.stickers || []).map(item => item.layer)) + 1;
-  for (const {kind, effect} of placed(at)) {
-    const copy = structuredClone(effect); copy.id = uid();
+  const items=placed(at);
+  const mediaIds=new Map(items.filter(x=>x.kind==="stickers").map(x=>[x.effect.id,uid()]));
+  for (const {kind, effect} of items) {
+    const copy = structuredClone(effect);
+    copy.id = kind==="stickers" ? mediaIds.get(effect.id)! : uid();
+    if(kind==="overlays" && typeof copy.beforeStickerId==="string")
+      copy.beforeStickerId=mediaIds.get(copy.beforeStickerId) ?? copy.beforeStickerId;
     if (kind === "screenMotions" || kind === "cameraMotions") { delete copy.groupID; delete copy.groupId; }
     if (kind === "stickers") {
-      if (typeof copy.sourcePath !== "string" || !copy.sourcePath) throw Error(t("复制的贴图源文件已不可用，请重新复制该贴图。"));
+      if (typeof copy.mediaSourceId==="string") assertTimelineInsertion(next,copy.mediaSourceId);
+      if (copy.mediaSourceId && !next.sources?.some(s=>s.id===copy.mediaSourceId)) throw Error(t("当前项目没有引用的素材，请先导入。"));
+      if (!copy.mediaSourceId && (typeof copy.sourcePath !== "string" || !copy.sourcePath)) throw Error(t("复制的贴图源文件已不可用，请重新复制该贴图。"));
       copy.layer = layer++;
     }
     (tracks(next)[kind] ||= []).push(copy);

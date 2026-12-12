@@ -1,15 +1,17 @@
 // Stickers and timed overlays. Mirrors dogsc-core/src/stickers.rs;
 // tests/scene-parity.mjs compares the two.
-import type { ElementCurve, Project, Redaction, Sticker } from "./model";
+import type { BezierCurve, ElementCurve, Project, Redaction, Sticker } from "./model";
+import { bezierValue, CURVES } from "./motion";
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 
-export function curveProgress(curve: ElementCurve | undefined, value: number) {
+export function curveProgress(curve: ElementCurve | undefined, value: number, customCurve?: BezierCurve) {
   const x = Number.isFinite(value) ? clamp(value, 0, 1) : 0;
   switch (curve ?? "swift") {
     case "smooth": return x * x * x * (x * (x * 6 - 15) + 10);
     case "gentle": return 1 - (1 - x) ** 3;
+    case "custom": return bezierValue(customCurve ?? CURVES.cubic, x);
     default: return 1 - (1 - x) ** 4;
   }
 }
@@ -64,14 +66,14 @@ export interface StickerScene {
 
 const ENDPOINT = 0.0000001;
 interface Entry { s: Sticker; enter: number; exit: number; entryJoin: number | null; exitJoin: number | null }
-interface Join { start: number; end: number; outgoing: StickerBackdrop; incoming: StickerBackdrop; curve: ElementCurve | undefined }
+interface Join { start: number; end: number; outgoing: StickerBackdrop; incoming: StickerBackdrop; curve: ElementCurve | undefined; customCurve?: BezierCurve }
 const entryEnd = (e: Entry) => e.s.start + e.s.duration;
 const joinEnter = (e: Entry) => (e.s.animation === "none" ? 0 : e.enter);
 const joinExit = (e: Entry) => (exitPreset(e.s) === "none" ? 0 : e.exit);
 const joinContains = (j: Join, t: number) => t >= j.start && t < j.end;
 const joinProgress = (j: Join, t: number) => (j.end <= j.start ? (t >= j.end ? 1 : 0) : clamp((t - j.start) / (j.end - j.start), 0, 1));
 
-function animationTransform(preset: string, progress: number, x: number, y: number, width: number): [number, [number, number]] {
+export function animationTransform(preset: string, progress: number, x: number, y: number, width: number): [number, [number, number]] {
   const p = clamp(progress, 0, 1), travel = 1 - p;
   const half = Math.max(width, 0.02) / 2;
   const leading = Math.min(-0.85, -half - 0.06), trailing = Math.max(1.85, 1 + half + 0.06);
@@ -90,13 +92,25 @@ function animationTransform(preset: string, progress: number, x: number, y: numb
   }
 }
 
-const byLayerThenId = (a: Sticker, b: Sticker) => {
+export const byLayerThenId = (a: Sticker, b: Sticker) => {
   if (a.layer !== b.layer) return a.layer - b.layer;
   const x = a.id.toUpperCase(), y = b.id.toUpperCase();
   return x < y ? -1 : x > y ? 1 : 0;
 };
 
 /** The stickers shown at `time` (bottom layer first) and their backdrop. */
+export function holdScale(s:Partial<Sticker>,local:number,duration:number) {
+  const t=clamp(local/Math.max(.001,duration),0,1);
+  const a=clamp(s.motionAmount??.08,0,.5);
+  const cycles=Math.max(.1,s.motionSpeed??1);
+  switch(s.holdMotion){
+    case "push":return 1+a*Math.pow(t,1/cycles);
+    case "pull":return 1+a*Math.pow(1-t,1/cycles);
+    case "breathe":return 1+a*(1-Math.cos(2*Math.PI*t*cycles))/2;
+    default:return 1;
+  }
+}
+
 export function stickersAt(project: Project, time: number, suppressInitialEntry = false): { stickers: StickerScene[]; backdrop: StickerBackdrop } {
   const entries: Entry[] = (project.stickers || [])
     .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.duration) && s.duration > 0)
@@ -135,6 +149,7 @@ export function stickersAt(project: Project, time: number, suppressInitialEntry 
       outgoing: out,
       incoming: inc,
       curve: entries[Math.max(...incoming)].s.animationCurve,
+      customCurve: entries[Math.max(...incoming)].s.customCurve,
     });
     for (const i of outgoing) entries[i].exitJoin = join;
     for (const i of incoming) entries[i].entryJoin = join;
@@ -163,7 +178,7 @@ export function stickersAt(project: Project, time: number, suppressInitialEntry 
   for (const [start, end, treatment] of bridges) if (time >= start && time < end) merge(backdrop, treatment);
   for (const j of joins)
     if (joinContains(j, time)) {
-      const t = curveProgress(j.curve, joinProgress(j, time));
+      const t = curveProgress(j.curve, joinProgress(j, time), j.customCurve);
       merge(backdrop, {
         dimming: mix(j.outgoing.dimming, j.incoming.dimming, t),
         screenSuppression: mix(j.outgoing.screenSuppression, j.incoming.screenSuppression, t),
@@ -183,7 +198,7 @@ export function stickersAt(project: Project, time: number, suppressInitialEntry 
     const suppress = suppressInitialEntry && s.start <= 0.0001;
     const linearEnter = ej ? joinProgress(ej, time) : suppress ? 1 : entry.enter > 0 ? Math.min(local / entry.enter, 1) : 1;
     const linearExit = xj ? 1 - joinProgress(xj, time) : entry.exit > 0 ? Math.min(remaining / entry.exit, 1) : 1;
-    const enterProgress = curveProgress(s.animationCurve, linearEnter), exitProgress = curveProgress(s.animationCurve, linearExit);
+    const enterProgress = curveProgress(s.animationCurve, linearEnter, s.customCurve), exitProgress = curveProgress(s.animationCurve, linearExit, s.customCurve);
     const exit = exitPreset(s);
     const visibility = Math.min(s.animation === "none" ? 1 : enterProgress, exit === "none" ? 1 : exitProgress);
     const exiting = xj ? time >= xj.start : entry.exit > 0 && remaining < entry.exit;
@@ -197,7 +212,7 @@ export function stickersAt(project: Project, time: number, suppressInitialEntry 
       width: clamp(s.width, 0.02, 2),
       rotation: s.rotation,
       opacity: clamp(s.opacity, 0, 1) * visibility,
-      scale,
+      scale:scale*holdScale(s,local,s.duration),
       layer: s.layer,
       cornerRadius: Math.max(s.cornerRadius, 0),
       borderWidth: Math.max(s.borderWidth, 0),

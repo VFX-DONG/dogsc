@@ -55,7 +55,7 @@
 [data-theme="dark"] .trim-feedback { background: #1a2638; color: #dce8fb; }
 [data-theme="dark"] .clip-insertion, [data-theme="dark"] .clip-insertion span { background: #ffaf29; color: #1f1f1f; }
 [data-theme="dark"] .timeline-marquee { border-color: var(--accent-strong); background: #4772b326; }
-[data-theme="dark"] .timeline-hover-guide > i { background: #8a8a8a; }
+[data-theme="dark"] .timeline-hover-guide > i { border-color: #9ba5b377; }
 [data-theme="dark"] .timeline-hover-guide > span { background: #111; color: #ddd; }
 [data-theme="dark"] .timeline-scroll::-webkit-scrollbar-thumb { background: #4a4a4a; }
 [data-theme="dark"] .timeline-scroll::-webkit-scrollbar-thumb:hover { background: #5e5e5e; }
@@ -66,10 +66,10 @@
 [data-theme="dark"] .zoom-segment { background: #5a4a2c; border-color: #7a6538; color: #f0d9a6; }
 
 /* Playhead: a thin line with a small head, in both themes. */
-.playhead::after { left: 11.25px; width: 1.5px; box-shadow: none; background: var(--playhead, #2f6650); }
+.playhead-stem::after { left: 11.25px; width: 1.5px; box-shadow: none; background: var(--playhead, #2f6650); }
 .playhead > span { width: 12px; height: 14px; margin-left: 6px; border-radius: 3px 3px 6px 6px; background: var(--playhead, #2f6650); box-shadow: none; }
 .playhead:hover > span, .playhead.dragging > span { background: var(--playhead-hover, #3f8a6b); }
-[data-theme="dark"] .playhead::after,
+[data-theme="dark"] .playhead-stem::after,
 [data-theme="dark"] .playhead > span { background: var(--playhead); }
 [data-theme="dark"] .playhead:hover > span,
 [data-theme="dark"] .playhead.dragging > span { background: #7aa7ee; }
@@ -86,7 +86,7 @@
 /* The track line stays under the sticky ruler (z 9) so it never shows above the
    head when the timeline scrolls; the head draws its own stem down through the
    ruler, so head and line always meet. */
-.playhead::after { top: 10px; z-index: 7; }
+.playhead-stem::after { top: 10px; z-index: 7; }
 .playhead > span { z-index: 12; }
 .playhead > span::after {
   content: ""; position: absolute; left: 50%; top: 100%; width: 1.5px; margin-left: -0.75px;

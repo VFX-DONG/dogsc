@@ -1,6 +1,7 @@
 // The automatic camera inside automatic zooms. Mirrors ZoomTrack in
 // dogsc-core/src/autozoom.rs; tests/scene-parity.mjs compares the two.
 import { defaults, videoDuration, type MotionSettings, type Project } from "./model";
+import {mediaPoint} from "./mediaGeometry";
 import { resolveSource, sourcePoint } from "./projectSources";
 import { CursorTrack, type PointerEvaluation } from "./pointer";
 import {
@@ -42,18 +43,22 @@ export function outputPointerSegments(project: Project): OutputPointerSegment[] 
     const duration = segment.sourceDuration / segment.playbackRate;
     const start = output, end = output + duration;
     output = end;
-    const sourceEnd = segment.sourceStart + segment.sourceDuration;
+    const sourceEnd = segment.sourceStart + (segment.freeze ? 0 : segment.sourceDuration);
     const afterDiscontinuity = gap || (previous === null
       ? Math.abs(segment.sourceStart) > ENDPOINT
       : (previous.id ?? null) !== (segment.sourceId ?? null) || Math.abs(segment.sourceStart - previous.end) > ENDPOINT);
     previous = { id: segment.sourceId, end: sourceEnd };
+    if (segment.freeze) {
+      result.push({ start, end, afterDiscontinuity, events: [] });
+      continue;
+    }
     let source;
     try {
       source = resolveSource(project, segment);
     } catch {
       continue;
     }
-    const map = (x: number, y: number) => sourcePoint(project, source, x, y, segment);
+    const map = (x:number,y:number,local=0) => segment.mediaStyle?mediaPoint(project,segment,local,x,y):sourcePoint(project, source, x, y, segment);
     const ordered = (source.pointerEvents || []).filter((e) => Number.isFinite(e.time)).sort((a, b) => a.time - b.time);
     const lower = lowerBound(ordered, (e) => e.time + shift < segment.sourceStart);
     const upper = lowerBound(ordered, (e) => e.time + shift < sourceEnd);
@@ -64,7 +69,7 @@ export function outputPointerSegments(project: Project): OutputPointerSegment[] 
       events.push({ time: start, x: p.x, y: p.y, click: false, hidden: seed.kind === "hidden", seed: true });
     }
     for (const e of ordered.slice(lower, Math.max(upper, lower))) {
-      const p = map(e.x, e.y);
+      const p = map(e.x,e.y,(e.time+shift-segment.sourceStart)/segment.playbackRate);
       events.push({
         time: start + (e.time + shift - segment.sourceStart) / segment.playbackRate,
         x: p.x,
@@ -83,7 +88,7 @@ export function outputPointerSegments(project: Project): OutputPointerSegment[] 
 export function hasAutoZoomActivity(project: Project, selectedIds?: readonly string[]): boolean {
   const crop = { x: 0, y: 0, width: 1, height: 1, ...project.canvas.crop };
   return project.segments.some(segment => {
-    if (selectedIds && !selectedIds.includes(segment.id)) return false;
+    if (segment.freeze || (selectedIds && !selectedIds.includes(segment.id))) return false;
     let source;
     try { source = resolveSource(project, segment); } catch { return false; }
     const multi = (source.screens?.length ?? 0) > 1;
@@ -91,7 +96,7 @@ export function hasAutoZoomActivity(project: Project, selectedIds?: readonly str
     const usable = (event: SourceEvent) => {
       if (event.kind === "hidden") return false;
       if (!multi && event.kind !== "leftClick" && event.kind !== "rightClick") return false;
-      const point = sourcePoint(project, source, event.x, event.y, segment);
+      const point = segment.mediaStyle?mediaPoint(project,segment,Math.max(0,(event.time+shift-segment.sourceStart)/segment.playbackRate),event.x,event.y):sourcePoint(project,source,event.x,event.y,segment);
       if (point.x < crop.x || point.x > crop.x + crop.width || point.y < crop.y || point.y > crop.y + crop.height) return false;
       return !multi || source.screens!.some(s => event.x * source.width >= s.x && event.x * source.width < s.x + s.w
         && event.y * source.height >= s.y && event.y * source.height < s.y + s.h);

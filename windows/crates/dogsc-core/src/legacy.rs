@@ -610,6 +610,7 @@ fn import_opening(intro: &Value) -> Intro {
         preset: OPENING_PRESET_NAMES.iter().find(|(_, raw)| Some(*raw) == intro["preset"].as_str()).map(|(id, _)| *id).unwrap_or("light3D").into(),
         duration: intro["duration"].as_f64().unwrap_or(2.2).clamp(0.4, 8.0),
         motion_curve: serde_json::from_value(intro["motionCurve"].clone()).unwrap_or_default(),
+        custom_curve: None,
         stagger: intro["stagger"].as_f64().unwrap_or(0.16).clamp(0.0, 1.2),
         included_elements: elements("includedElements", &d.included_elements),
         element_order: elements("elementOrder", &d.element_order),

@@ -1,3 +1,6 @@
+import SubtitleLayer from "./SubtitleLayer";
+import { monitorReceiver, type MonitorFrame } from "./monitorOverlays";
+import type { Project } from "./model";
 import { useEffect, useRef, useState } from "react";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -17,9 +20,27 @@ const CLICK_SLOP = 4;
  */
 export default function MonitorApp() {
   const [project, setProject] = useState<MonitorSnapshot | null>(null);
+  const [overlay, setOverlay] = useState<Project | null>(null);
+  const [frame, setFrame] = useState<MonitorFrame>({ time: 0, playing: false });
   const [fullscreen, setFullscreen] = useState(false);
   const [hint, setHint] = useState(true);
   const press = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
+  const clickMs = useRef(500);
+  const clickTimer = useRef<number | undefined>(undefined);
+  const cancelClick = () => {
+    window.clearTimeout(clickTimer.current);
+    clickTimer.current = undefined;
+  };
+  useEffect(() => {
+    void invoke<number>("monitor_double_click_ms").then(ms => { clickMs.current = ms; }).catch(() => {});
+    window.addEventListener("blur", cancelClick);
+    return () => {
+      window.removeEventListener("blur", cancelClick);
+      cancelClick();
+    };
+  }, []);
+  // An explicit transport change in the editor supersedes a pending click.
+  useEffect(() => cancelClick, [frame.playing]);
   const ratio = project?.ratio || 16 / 9;
   const ratioRef = useRef(ratio);
   ratioRef.current = ratio;
@@ -51,7 +72,10 @@ export default function MonitorApp() {
   }, [hasPicture]);
   useEffect(() => {
     document.documentElement.classList.add("monitor-view");
+    const receive = monitorReceiver();
     const subscriptions = [
+      listen<Parameters<typeof receive>[0]>("monitor-overlays", event => setOverlay(receive(event.payload))),
+      listen<MonitorFrame>("monitor-frame", event => setFrame(event.payload)),
       listen<MonitorSnapshot | null>("monitor-project", event => setProject(event.payload)),
     ];
     void Promise.all(subscriptions).then(() => emitTo("main", "monitor-ready", {}));
@@ -77,10 +101,12 @@ export default function MonitorApp() {
     return () => { sizer.dispose(); subscriptions.forEach(p => void p.then(stop => stop()).catch(() => {})); };
   }, [ratio]);
   const closeMonitor = async () => {
+    cancelClick();
     await emitTo("main", "monitor-closed", {});
     await getCurrentWindow().destroy();
   };
   const toggleFullscreen = async () => {
+    cancelClick();
     const win = getCurrentWindow();
     const next = !(await win.isFullscreen());
     await win.setFullscreen(next);
@@ -89,11 +115,12 @@ export default function MonitorApp() {
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        cancelClick();
         event.preventDefault();
         if (fullscreen) void getCurrentWindow().setFullscreen(false).then(() => setFullscreen(false));
         else void closeMonitor();
       }
-      if (event.code === "Space") { event.preventDefault(); if (!event.repeat) void emitTo("main", "monitor-toggle-play", {}); }
+      if (event.code === "Space") { event.preventDefault(); cancelClick(); if (!event.repeat) void emitTo("main", "monitor-toggle-play", {}); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "u") { event.preventDefault(); void closeMonitor(); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") { event.preventDefault(); void toggleFullscreen(); }
     };
@@ -104,22 +131,36 @@ export default function MonitorApp() {
     <div className={`monitor-app ${fullscreen ? "is-fullscreen" : ""}`}
       onContextMenu={event => event.preventDefault()}
       onPointerDown={event => {
+        // Cancel on the second press, even if that button stays down until
+        // after the original single-click deadline.
+        cancelClick();
         if (event.button !== 0 || (event.target as Element).closest(".monitor-resize, .monitor-close, .monitor-connection")) return;
         press.current = { x: event.clientX, y: event.clientY, dragged: false };
       }}
       onPointerMove={event => {
         const p = press.current;
-        if (!p || p.dragged || fullscreen) return;
+        if (!p || p.dragged || !(event.buttons & 1)) return;
         if (Math.hypot(event.clientX - p.x, event.clientY - p.y) < CLICK_SLOP) return;
         p.dragged = true;
-        void getCurrentWindow().startDragging();
+        if (!fullscreen) void getCurrentWindow().startDragging();
       }}
+      onPointerCancel={() => { press.current = null; cancelClick(); }}
       onPointerUp={() => {
         const p = press.current;
         press.current = null;
-        if (p && !p.dragged) void emitTo("main", "monitor-toggle-play", {});
+        if (p && !p.dragged) clickTimer.current = window.setTimeout(() => {
+          clickTimer.current = undefined;
+          void emitTo("main", "monitor-toggle-play", {});
+        }, clickMs.current);
       }}
       onDoubleClick={() => void toggleFullscreen()}>
+      {hasPicture && overlay && (
+        <div className="monitor-overlays" style={{ width: `min(100vw, ${ratio * 100}vh)`, aspectRatio: ratio }}>
+          <SubtitleLayer hideBehindGraphics={!!overlay.exportSubtitleTrack} project={overlay} time={frame.time} playing={frame.playing}
+            width={1080 * ratio} height={1080} interactive={false}
+            onSelect={() => {}} onEdit={() => {}} onChange={() => {}} />
+        </div>
+      )}
       {!hasPicture && <div className="monitor-connection" role={error ? "alert" : "status"}>
         <p>{error ? t("监视器连接失败") : !project ? t("正在连接编辑器…") : project.duration > 0 ? t("正在连接 GPU 预览…") : t("暂无可播放的画面")}</p>
         {error && <p>{error}</p>}

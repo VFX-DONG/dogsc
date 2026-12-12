@@ -23,3 +23,6 @@ html.monitor-view, html.monitor-view body, html.monitor-view #root { margin: 0; 
 
 /* The GPU preview draws the picture under the page: keep the page clear. */
 html.gpu-monitor, html.gpu-monitor body, html.gpu-monitor #root, html.gpu-monitor .monitor-app { background: transparent; }
+
+.monitor-overlays { position: relative; pointer-events: none; isolation: isolate; }
+.monitor-overlays .subtitle-layer { position: absolute; inset: 0; width: 100%; height: 100%; }

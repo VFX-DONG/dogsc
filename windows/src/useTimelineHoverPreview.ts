@@ -8,6 +8,7 @@ export interface TimelineHoverPreviewOptions {
   generation: unknown;
   duration: number;
   pixelsPerSecond: number;
+  playheadTime?: number;
   viewportRef: RefObject<HTMLElement | null>;
   /** A void transport adapter publishes immediately; async adapters publish
    * after completion and must honor the abort signal before changing transport. */
@@ -56,8 +57,17 @@ export function useTimelineHoverPreview(options: TimelineHoverPreviewOptions) {
     const viewport=latest.current.viewportRef.current, cursor=point.current;
     if(!allowed() || !viewport || !cursor){cancel({restore:!latest.current.playing});return;}
     const bounds=viewport.getBoundingClientRect();
-    if(cursor.x<bounds.left||cursor.x>bounds.right||cursor.y<bounds.top||cursor.y>bounds.bottom){cancel();return;}
-    const time=timelineHoverTime(cursor.x,bounds.left,viewport.scrollLeft,latest.current.pixelsPerSecond,latest.current.duration);
+    const left=bounds.left+(viewport.clientLeft||0), top=bounds.top+(viewport.clientTop||0);
+    const right=viewport.clientWidth ? left+viewport.clientWidth : bounds.right;
+    const bottom=viewport.clientHeight ? top+viewport.clientHeight : bounds.bottom;
+    const {duration,pixelsPerSecond,playheadTime}=latest.current;
+    const x=cursor.x-left+viewport.scrollLeft;
+    // Scrollbars, empty tail space and the playhead itself are not preview
+    // targets. Clamping tail space would leave a second line at the last frame.
+    if(cursor.x<left||cursor.x>=right||cursor.y<top||cursor.y>=bottom||
+       x>duration*pixelsPerSecond||
+       (playheadTime!==undefined && Math.abs(x-playheadTime*pixelsPerSecond)<=1)){cancel();return;}
+    const time=timelineHoverTime(cursor.x,left,viewport.scrollLeft,pixelsPerSecond,duration);
     if(time===null){cancel();return;}
     active.current=true;setHoverX(time*latest.current.pixelsPerSecond);setHoverTargetTime(time);
     if(last.current===time)return;
@@ -65,7 +75,11 @@ export function useTimelineHoverPreview(options: TimelineHoverPreviewOptions) {
   };
   const schedule = () => {if(!frame.current)frame.current=requestAnimationFrame(position);};
   const onMove = (event: PointerEvent<HTMLElement>) => {
-    if(event.pointerType==="touch" || event.buttons!==0 || !allowed()){cancel({restore:!latest.current.playing});return;}
+    if(event.pointerType==="touch" || event.buttons!==0 || !allowed() ||
+       (event.target as Element | undefined)?.closest?.(".playhead")){
+      if(point.current || active.current)cancel({restore:!latest.current.playing});
+      return;
+    }
     point.current={x:event.clientX,y:event.clientY};schedule();
   };
   useEffect(()=>{
@@ -74,7 +88,7 @@ export function useTimelineHoverPreview(options: TimelineHoverPreviewOptions) {
     }
     if(!options.enabled || options.playing || options.blocked)cancel({restore:!options.playing});
   },[options.enabled,options.playing,options.blocked,options.generation]);
-  useEffect(()=>{if(point.current)schedule();},[options.duration,options.pixelsPerSecond]);
+  useEffect(()=>{if(point.current)schedule();},[options.duration,options.pixelsPerSecond,options.playheadTime]);
   useEffect(()=>{
     mounted.current=true;
     const blur=()=>cancel(), down=()=>cancel();
@@ -85,7 +99,10 @@ export function useTimelineHoverPreview(options: TimelineHoverPreviewOptions) {
       window.removeEventListener("blur",blur);window.removeEventListener("pointerdown",down,true);
     };
   },[]);
-  return {hoverTime,hoverTargetTime,hoverX,cancel,onScroll:()=>{if(point.current)schedule();},handlers:{
+  // React effects run after render. Never pass the previous hover frame to
+  // playback, a newly opened sequence or the monitor during that interval.
+  const visible=allowed() && Object.is(seenGeneration.current,options.generation);
+  return {hoverTime:visible?hoverTime:null,hoverTargetTime:visible?hoverTargetTime:null,hoverX:visible?hoverX:null,cancel,onScroll:()=>{if(point.current)schedule();},handlers:{
     onPointerMove:onMove,onPointerLeave:()=>cancel(),onPointerDownCapture:()=>cancel(),
   }};
 }

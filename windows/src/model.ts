@@ -7,6 +7,9 @@ export interface SegmentPlacement {
   positionY: number;
 }
 export interface Segment {
+  mediaStyle?: Partial<Sticker>;
+  mediaMuted?: boolean;
+  mediaVolume?: number;
   /** Output seconds. Absent in contiguous legacy timelines. */
   start?: number;
   transition?: import("./videoTransitions").VideoTransition;
@@ -16,7 +19,9 @@ export interface Segment {
   sourceStart: number;
   sourceDuration: number;
   playbackRate: number;
-  placement?: SegmentPlacement | null;
+  placement?: SegmentPlacement;
+  /** When true, holds the single frame at `sourceStart` for `sourceDuration` seconds (muted). */
+  freeze?: boolean;
 }
 export type Easing = "linear" | "quadratic" | "cubic" | "quintic" | "spring" | "custom";
 export interface BezierCurve { x1: number; y1: number; x2: number; y2: number }
@@ -61,12 +66,20 @@ export interface Zoom extends TransitionFields {
   focusEffect?: FocusEffect;
 }
 export interface Marker {
+  /** Absolute project seconds. Absent only on legacy recording markers. */
+  outputTime?: number;
   id: string;
   sourceId?: string | null;
   sourceTime: number;
   number: number;
   name?: string;
   color?: string;
+}
+/** Keep the legacy numeric field readable without assigning a media owner. */
+export function placeMarker(marker: Marker, seconds: number) {
+  if (!Number.isFinite(seconds)) return;
+  marker.outputTime = marker.sourceTime = Math.max(0, seconds);
+  delete marker.sourceId;
 }
 export interface SourceAsset {
   /** Recorded take or a live editable timeline reference (no media file). */
@@ -88,7 +101,11 @@ export interface SourceAsset {
   [key: string]: unknown;
 }
 export interface Project {
+  /** Active unified visual style pack ("acid" | "doodle" | "zine" | "marker" | custom id). */
+  activePackId?: string;
+  presentationTheme?: import("./presentationThemes").ThemeBaseline;
   clipLinks?: import("./clipLinks").ClipLink[];
+  orphanedLinks?: import("./effectSelection").EffectSelection[];
   timelineLibrary?: import("./timelineObjects").TimelineLibrary;
   /** Render-only duration retained when tracks are disabled; never an edit bound. */
   objectColors?: Record<string, string>;
@@ -151,7 +168,7 @@ export interface Project {
   cameraMotions?: CameraMotion[];
   stickers?: Sticker[];
   redactions?: Redaction[];
-  pointerEvents?: { time: number; x: number; y: number; kind: string }[];
+  pointerEvents?: { time: number; x: number; y: number; kind: string; label?: string; shortcut?: boolean; modifiers?: string[] }[];
   /** Imported audio and image files shown in the library (videos are sources). */
   mediaAssets?: MediaAsset[];
   /** Library folders and which folder each library item sits in (by item id). */
@@ -160,8 +177,14 @@ export interface Project {
   music?: MusicClip[];
   subtitles?: import("./subtitles").Subtitle[];
   subtitleStyle?: Partial<import("./subtitles").SubtitleStyle>;
+  chapterBar?: Partial<import("./chapterBar").ChapterBarSettings>;
+  keystrokeHud?: Partial<import("./keystrokeHud").KeystrokeHudSettings>;
+  overlays?: import("./visualOverlays").VisualOverlay[];
   /** Tracks whose items are kept but left out of preview and export. */
+  /** Tracks temporarily muted/hidden from preview & export. */
   disabledTracks?: string[];
+  /** Tracks locked against any editing, trimming, selection, or canvas transform ("video" or EffectKind). */
+  lockedTracks?: string[];
   [key: string]: unknown;
 }
 export interface MediaAsset {
@@ -228,14 +251,15 @@ export function clipRanges(segments: readonly Segment[]) {
   });
 }
 export const videoDuration = (p: Project | null) => p?.segments.reduce(clipEnd, 0) || 0;
-/** Content owns the project clock; effects never extend it. */
+/** A timeline bookmark pins its instant only. It never adds a trailing frame. */
 export const totalDuration = (p: Project | null) => {
   let end = videoDuration(p);
-  for (const items of [p?.subtitles, p?.stickers, p?.music])
+  for (const items of [p?.subtitles, p?.stickers, p?.music, p?.overlays])
     for (const item of items || []) end = Math.max(end, item.start + item.duration);
+  for (const m of p?.markers ?? []) if (m.outputTime != null && Number.isFinite(m.outputTime)) end = Math.max(end, m.outputTime);
   return Math.max(end, p?.renderDuration ?? 0);
 };
-export const isContentTrack = (kind: string) => ["subtitles", "stickers", "music"].includes(kind);
+export const isContentTrack = (kind: string) => ["subtitles", "stickers", "music", "overlays"].includes(kind);
 export function locate(p: Project, t: number) {
   if (t < 0 || t >= videoDuration(p)) return null;
   let offset = 0;
@@ -355,7 +379,7 @@ export interface IntroStyle {
   preset: string;
   duration: number;
   motionCurve?: ElementCurve;
-  /** Delay between the elements' entrances. */
+  customCurve?: BezierCurve;
   stagger?: number;
   /** Which of screen, camera and stickers enter, and in what order. */
   includedElements?: string[];
@@ -416,23 +440,35 @@ export interface FocusEffect {
   dimming: number;
   angle: number;
 }
-export type ElementCurve = "smooth" | "swift" | "gentle";
+export type ElementCurve = "smooth" | "swift" | "gentle" | "custom";
 export interface Sticker {
+  flipX?:boolean;
+  flipY?:boolean;
+  holdMotion?:"none"|"push"|"pull"|"breathe";
+  motionAmount?:number;
+  motionSpeed?:number;
+  mediaSourceId?: string;
+  mediaFrozen?: boolean;
+  mediaSourceStart?: number;
+  mediaRate?: number;
+  mediaMuted?: boolean;
+  mediaVolume?: number;
   crop?: MediaCrop;
   id: string;
   start: number;
   duration: number;
   sourcePath: string;
-  /** Centre and width, fractions of the canvas. */
   x: number;
   y: number;
   width: number;
   rotation: number;
   opacity: number;
-  /** Entrance preset; the exit mirrors it unless `exitAnimation` is set. */
+  /** Entrance preset (none, fade, pop, slide…, diagonal slides). */
   animation: string;
+  /** Exit preset; absent mirrors the entrance. */
   exitAnimation?: string;
   animationCurve: ElementCurve;
+  customCurve?: BezierCurve;
   enterDuration: number;
   exitDuration: number;
   /** Card styling in pixels of a 1920-wide canvas. */
@@ -453,6 +489,8 @@ export interface Sticker {
   layer: number;
 }
 export interface Redaction {
+  followSourceId?:string;
+  followPlane?: number[][];
   id: string;
   start: number;
   duration: number;
@@ -461,8 +499,12 @@ export interface Redaction {
   width: number;
   height: number;
   intensity: number;
-  /** blur, spotlight, pixelate or black. */
+  /** blur, spotlight, magnifier, pixelate or black. */
   style: string;
+  /** Optional mask shape: rect (default), circle, ellipse or pill. */
+  shape?: "rect" | "circle" | "ellipse" | "pill";
+  /** Optional anchor mode: fixed (default) or pointer (follows cursor). */
+  target?: "fixed" | "pointer";
   /** Fraction of the area's shorter side. */
   cornerRadius: number;
   spotlightDimming: number;

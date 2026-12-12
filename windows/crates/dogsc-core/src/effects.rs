@@ -250,6 +250,8 @@ pub struct Intro {
     pub preset: String,
     pub duration: f64,
     pub motion_curve: ElementCurve,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_curve: Option<BezierCurve>,
     /// Delay between the elements' entrances.
     pub stagger: f64,
     /// Which of screen, camera and stickers enter, and in what order.
@@ -265,6 +267,7 @@ impl Default for Intro {
             preset: "light3D".into(),
             duration: 2.2,
             motion_curve: ElementCurve::Swift,
+            custom_curve: None,
             stagger: 0.16,
             included_elements: OPENING_ELEMENTS.map(String::from).to_vec(),
             element_order: OPENING_ELEMENTS.map(String::from).to_vec(),

@@ -38,6 +38,11 @@ export default function useTimelineScrub(scroll: RefObject<HTMLDivElement | null
       onPointerDown: (event: PointerEvent<HTMLElement>) => {
         if (event.button !== 0 || latest.current.duration <= 0) return;
         event.preventDefault(); event.stopPropagation();
+        // preventDefault suppresses the browser's normal focus transfer. Finish
+        // any text edit before dragging so shortcuts belong to the timeline.
+        const head = scroll.current?.querySelector<HTMLElement>(".playhead");
+        if (head) head.focus({ preventScroll: true });
+        else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         event.currentTarget.setPointerCapture(event.pointerId);
         active.current = { x: event.clientX, element: event.currentTarget, pointerId: event.pointerId };
         latest.current.pause(); setDragging(true); position();

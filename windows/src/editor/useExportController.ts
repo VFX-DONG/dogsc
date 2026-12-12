@@ -43,6 +43,7 @@ export interface UseExportControllerOptions {
   projectPath: string;
   projectDirectory: string;
   timeRef: MutableRefObject<number>;
+  workRange: { start: number; end: number } | null;
   pause: () => void;
   report: (error: unknown) => void;
   saveTimelineObject: (name?: string) => Promise<boolean>;
@@ -62,12 +63,14 @@ export function useExportController({
   projectPath,
   projectDirectory,
   timeRef,
+  workRange,
   pause,
   report,
   saveTimelineObject,
   withSubtitleTrack,
 }: UseExportControllerOptions) {
   const [batchExport, setBatchExport] = useState(false);
+  const [exportWorkArea, setExportWorkArea] = useState(true);
   const mode = batchExport ? "batch" : "current";
   const [profiles, setProfiles] = useState(() => ({
     current: loadMode("current"),
@@ -239,13 +242,16 @@ export function useExportController({
     });
   }
 
-  const previewStamp = new Date();
+  const [exportStamp, setExportStamp] = useState(() => new Date());
+  useEffect(() => {
+    if (modal === "export") setExportStamp(new Date());
+  }, [modal, exportTargetKey]);
   const batchRows =
     batchExport && modal === "export" && project
       ? exportTracks.map((item) => ({
           ...item,
           filename:
-            batchName(project.name, item.name, item.format, previewStamp) +
+            batchName(project.name, item.name, item.format, exportStamp) +
             "." +
             (audioOnly ? "m4a" : videoFormat),
         }))
@@ -255,7 +261,7 @@ export function useExportController({
   )?.filename;
 
   const exportBaseNow =
-    modal === "export" && project ? exportBaseName(new Date()) : "";
+    modal === "export" && project ? exportBaseName(exportStamp) : "";
   const exportProjectFolder = projectFolder(projectDirectory, projectPath);
 
   useEffect(() => {
@@ -366,7 +372,7 @@ export function useExportController({
         !Number.isFinite(gifStart) ||
         !Number.isFinite(gifEnd) ||
         gifStart < 0 ||
-        gifEnd <= gifStart ||
+        Math.min(gifEnd, totalDuration(doc)) <= gifStart ||
         Math.min(gifEnd, totalDuration(doc)) - gifStart > 15)
     ) {
       throw Error(
@@ -392,6 +398,14 @@ export function useExportController({
       prepared.exportRangeStart = gifStart;
       prepared.exportRangeEnd = Math.min(gifEnd, totalDuration(doc));
       prepared.gifLoop = gifLoop;
+    } else if (!batchExport && exportWorkArea && workRange) {
+      const total = totalDuration(doc);
+      const start = Math.max(0, Math.min(workRange.start, total));
+      const end = Math.max(start, Math.min(workRange.end, total));
+      if (end - start > 0.02) {
+        prepared.exportRangeStart = start;
+        prepared.exportRangeEnd = end;
+      }
     }
     if (
       path.toLowerCase().endsWith(".mp4") &&
@@ -410,7 +424,9 @@ export function useExportController({
       options: { outputPath: path, width, height, fps, audioOnly: audio, quality },
     });
     if (run.cancelled) throw Error(t("已取消导出"));
-    return { width, height, fps };
+    const start = Number(prepared.exportRangeStart ?? 0);
+    const end = Number(prepared.exportRangeEnd ?? totalDuration(doc));
+    return { width, height, fps, start, duration: end - start };
   }
 
   function openExport(ids: string[] = []) {
@@ -428,6 +444,15 @@ export function useExportController({
     setExportDone(false);
     setExportMessage("");
     setExportedPaths([]);
+    if (workRange && !ids.length) {
+      setExportWorkArea(true);
+      // The previous dialog may still have batch mode selected in this render.
+      setProfiles(old => ({ ...old, current: {
+        ...old.current,
+        gifStart: workRange.start,
+        gifEnd: Math.min(workRange.end, workRange.start + 15),
+      } }));
+    }
     setModal("export");
   }
 
@@ -471,7 +496,7 @@ export function useExportController({
           extension: audioOnly ? "m4a" : videoFormat,
         });
         setExportPath(path);
-        const facts = await encodeProject(
+        const { start, ...facts } = await encodeProject(
           task.project,
           path,
           run!,
@@ -486,7 +511,6 @@ export function useExportController({
           audioOnly,
           ...facts,
           quality: exportQuality,
-          duration: totalDuration(task.project),
         });
         setExportedPaths((paths) => [...paths, path]);
         setExportProgress((run!.index + 1) / run!.total);
@@ -494,7 +518,7 @@ export function useExportController({
           void invoke<string>("save_project_cover", {
             package: exportPackage,
             video: path,
-            time: timeRef.current,
+            time: Math.max(0, Math.min(timeRef.current - start, facts.duration - 1 / facts.fps)),
           })
             .then((cover) =>
               setExportCover(`${convertFileSrc(cover)}?v=${Date.now()}`),
@@ -573,7 +597,14 @@ export function useExportController({
       gifLoop,
       exportDimensions,
       exportFps,
+      // GIF in/out are absolute timeline positions, even for a work area.
       exportDuration,
+      workRange,
+      exportWorkArea,
+      onExportWorkAreaChange: (value: boolean) => {
+        setExportWorkArea(value);
+        setExportDone(false);
+      },
       exportCover,
       exporting,
       exportDone,

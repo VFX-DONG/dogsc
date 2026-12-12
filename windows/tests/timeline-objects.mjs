@@ -10,6 +10,45 @@ function addObject(p,name,segments=p.segments){
  return [api.replaceTimelineRender(p,api.renderedTimelineSource(api.newProject(name,`C:/cache/${object.id}.mp4`,api.totalDuration(doc),1920,1080),object)),object.id];
 }
 const segment=(id,duration=10)=>({id:Math.random().toString(),sourceId:id,sourceStart:0,sourceDuration:duration,playbackRate:1});
+await test('navigation follows actual callers, survives saves, remembers views and skips removed ancestors',()=>{
+ let p,a,b,c;
+ [p,a]=addObject(fresh(),'A');
+ [p,b]=addObject(p,'B');
+ [p,c]=addObject(p,'C');
+ const view=time=>({time,scale:2,left:40,top:9,clip:'sample'});
+ p=api.openTimelineObject(p,a,view(1));
+ p=api.openTimelineObject(p,b,view(2));
+ p=api.openTimelineObject(p,c,view(3));
+ p=JSON.parse(JSON.stringify(api.syncTimelineSources(api.commitActiveTimeline(p))));
+ assert.equal(api.timelineParent(p).id,b);
+ p=api.openTimelineObject(p,b,view(4),true);
+ assert.deepEqual(api.timelineView(p),view(3));
+ assert.equal(api.timelineParent(p).id,a);
+ p=api.openTimelineObject(p,null,view(5));
+ assert.deepEqual(api.timelineView(p),view(1));
+ p=api.openTimelineObject(p,c,view(6));
+ assert.deepEqual(api.timelineView(p),view(4));
+ assert.equal(api.timelineParent(p),undefined);
+ p=api.openTimelineObject(p,b,view(7));
+ p=api.openTimelineObject(p,a,view(8));
+ p.timelineLibrary.objects=p.timelineLibrary.objects.filter(o=>o.id!==b);
+ assert.equal(api.timelineParent(p).id,c);
+ p=api.openTimelineObject(p,c,view(9),true);
+ assert.equal(api.timelineParent(p),undefined);
+ assert.deepEqual(api.timelineView(p),view(7));
+ p=api.openTimelineObject(p,a,view(10));
+ p=api.openTimelineObject(p,c,view(11));
+ assert.equal(api.timelineParent(p).id,a);
+ p=api.openTimelineObject(p,a,view(12),true);
+ assert.equal(api.timelineParent(p).id,c);
+ p=api.openTimelineObject(p,c,view(13),true);
+ assert.deepEqual(api.timelineView(p),view(10),'revisiting from the library preserves each caller position');
+ delete p.timelineLibrary.parents;
+ delete p.timelineLibrary.views;
+ assert.equal(api.timelineParent(p),undefined);
+ assert.equal(api.timelineView(p),undefined);
+ assert.equal(api.openTimelineObject(p,null).timelineLibrary.activeId,undefined);
+});
 await test('timeline posters follow nested trims and speed to the matching source frame',()=>{
  const p=fresh(),source=p.sources[0];
  p.sources.push({...source,id:'child',sourcePath:'',libraryKind:'timeline'});
@@ -70,6 +109,40 @@ await test('child updates propagate through all parents and resize full referenc
  assert.equal(api.objectProject(p,b).segments[0].sourceDuration,6);
  for(const id of [b,c]) { const obj=api.timelineObjects(p).find(o=>o.id===id),doc=api.objectProject(p,id);p=api.replaceTimelineRender(p,api.renderedTimelineSource(api.newProject(obj.name,`C:/cache/${id}-v2.mp4`,api.totalDuration(doc),1280,720),obj)); }
  p=api.openTimelineObject(p,null);assert.equal(p.segments[0].sourceDuration,6);assert.equal(p.sources.find(s=>s.id===a).sourcePath,'');
+});
+await test('shortening a child clamps held samples but never shortens the parent hold',()=>{
+ let [p,a]=addObject(fresh(),'Held');
+ p.segments=[{...segment(a,12),freeze:true,sourceStart:8}];
+ p.stickers=[{id:'hold',mediaSourceId:a,mediaSourceStart:9,mediaFrozen:true,start:0,duration:14}];
+ const child=api.timelineObjects(p)[0];
+ child.content.segments[0].sourceDuration=3;
+ const resized=api.syncTimelineSources(p);
+ assert.equal(resized.segments[0].sourceDuration,12);
+ assert.equal(resized.stickers[0].duration,14);
+ assert.ok(resized.segments[0].sourceStart<3 && resized.segments[0].sourceStart>2.9);
+ assert.equal(resized.stickers[0].mediaSourceStart,resized.segments[0].sourceStart);
+ const source=p.sources[0];
+ child.content.segments[0].freeze=true;
+ child.content.segments[0].sourceStart=2;
+ const frame=api.timelineFrames(p,{[source.sourcePath]:{thumbnails:Array.from({length:10},(_,i)=>String(i))}});
+ assert.equal(frame(a,0),frame(a,2.8),'a held sample must not drift in the filmstrip');
+});
+await test('a shortened child leaves one visible frame in fast trimmed instances',()=>{
+ let [p,a]=addObject(fresh(),'Fast');
+ p.segments=[{...segment(a,3),sourceStart:7,playbackRate:4}];
+ api.timelineObjects(p)[0].content.segments[0].sourceDuration=5;
+ const resized=api.syncTimelineSources(p);
+ const clip=resized.segments[0];
+ assert.ok(clip.sourceDuration/clip.playbackRate+1e-9>=1/p.fps);
+ assert.ok(clip.sourceStart+clip.sourceDuration<=5+1e-9);
+ assert.equal(clip.playbackRate,4);
+ p.stickers=[{id:'fast',mediaSourceId:a,mediaSourceStart:7,mediaRate:4,start:0,duration:.75}];
+ api.timelineObjects(p)[0].content.segments[0].sourceDuration=1/p.fps;
+ const short=api.syncTimelineSources(p);
+ assert.equal(short.segments[0].playbackRate,1);
+ assert.equal(short.stickers[0].mediaRate,1);
+ assert.ok(Math.abs(short.segments[0].sourceDuration-1/p.fps)<1e-9);
+ assert.ok(Math.abs(short.stickers[0].duration-1/p.fps)<1e-9);
 });
 await test('shortened children clamp trims and move following effects',()=>{
  let [p,a]=addObject(fresh(),'A');let b;[p,b]=addObject(p,'B',[{...segment(a,3),sourceStart:7},segment(p.sources[0].id)]);

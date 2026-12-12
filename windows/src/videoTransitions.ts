@@ -1,18 +1,20 @@
-import { clipRanges, type Project, type Segment } from "./model";
+import { clipRanges, type BezierCurve, type Project, type Segment } from "./model";
+import { bezierValue, CURVES } from "./motion";
 export type VideoTransitionKind = "dissolve" | "fadeBlack" | "push";
 export type PushDirection = "left" | "right" | "up" | "down";
-export type TransitionEasing = "linear" | "easeIn" | "easeOut" | "easeInOut" | "smoothstep";
-export function transitionEase(value: number, easing: TransitionEasing = "linear") {
+export type TransitionEasing = "linear" | "easeIn" | "easeOut" | "easeInOut" | "smoothstep" | "custom";
+export function transitionEase(value: number, easing: TransitionEasing = "linear", customCurve?: BezierCurve) {
   const x = Math.max(0, Math.min(1, value));
   switch(easing) {
     case "easeIn": return x*x;
     case "easeOut": return 1-(1-x)*(1-x);
     case "easeInOut": return x < .5 ? 2*x*x : 1-2*(1-x)*(1-x);
     case "smoothstep": return x*x*(3-2*x);
+    case "custom": return bezierValue(customCurve ?? CURVES.cubic, x);
     default: return x;
   }
 }
-export interface VideoTransition { kind: VideoTransitionKind; duration: number; nextId: string; direction: PushDirection; easing?: TransitionEasing }
+export interface VideoTransition { kind: VideoTransitionKind; duration: number; nextId: string; direction: PushDirection; easing?: TransitionEasing; customCurve?: BezierCurve }
 export const DEFAULT_TRANSITION_DURATION = .5;
 
 export function transitionJoins(project: Project) {
@@ -39,7 +41,7 @@ export function setVideoTransition(project: Project, leftId: string, change: Par
   next.duration = Math.min(join.max, Math.max(Math.min(1/Math.max(1,project.fps),join.max),next.duration));
   segment.transition = next;
 }
-export type TransitionSettings = Pick<VideoTransition, "kind" | "duration" | "direction" | "easing">;
+export type TransitionSettings = Pick<VideoTransition, "kind" | "duration" | "direction" | "easing" | "customCurve">;
 /** Batch operations stay in the current document; never descend into child objects. */
 export function transitionTargets(project: Project, ids: readonly string[] | "all") {
   const selected = ids === "all" ? null : new Set(ids);

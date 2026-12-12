@@ -1,14 +1,17 @@
+import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   Check,
   ChevronDown,
+  Copy,
   Folder,
   FolderOpen,
   LoaderCircle,
   Play,
   Share,
 } from "lucide-react";
+import { copyDirectoryText, formatChapterDirectory } from "../chapterBar";
 import type { ExportSettings } from "../exportModes";
 import {
   exportFolderLabel,
@@ -63,6 +66,9 @@ export interface ExportDialogProps {
   exportDimensions: { width: number; height: number };
   exportFps: number;
   exportDuration: number;
+  workRange?: { start: number; end: number } | null;
+  exportWorkArea?: boolean;
+  onExportWorkAreaChange?: (value: boolean) => void;
   exportCover: string;
   exporting: boolean;
   exportDone: boolean;
@@ -112,6 +118,9 @@ export function ExportDialog({
   exportDimensions,
   exportFps,
   exportDuration,
+  workRange,
+  exportWorkArea = true,
+  onExportWorkAreaChange,
   exportCover,
   exporting,
   exportDone,
@@ -130,6 +139,8 @@ export function ExportDialog({
   onBeginExport,
   onCancelExport,
 }: ExportDialogProps) {
+  const [chaptersCopied, setChaptersCopied] = useState(false);
+  const chapterDir = formatChapterDirectory(project);
   const nameParts = {
     resolution: t("分辨率"),
     fps: t("帧率"),
@@ -207,6 +218,28 @@ export function ExportDialog({
         >
           {t("改回项目的“{folder}”文件夹", { folder: OUTPUT_FOLDER })}
         </button>
+      )}
+      {workRange && !batchExport && (audioOnly || videoFormat !== "gif") && onExportWorkAreaChange && (
+        <>
+          <h3>{t("导出范围")}</h3>
+          <SegmentedControl
+            className="export-choices"
+            label={t("导出范围")}
+            value={exportWorkArea ? "work" : "full"}
+            onChange={(value) => onExportWorkAreaChange(value === "work")}
+            disabled={exporting}
+            options={[
+              {
+                value: "work",
+                label: t("工作区 ({start}–{end})", {
+                  start: timecode(workRange.start),
+                  end: timecode(workRange.end),
+                }),
+              },
+              { value: "full", label: t("全部时长") },
+            ]}
+          />
+        </>
       )}
       <h3>{t("输出比例")}</h3>
       <SegmentedControl
@@ -491,7 +524,9 @@ export function ExportDialog({
                 {timecode(
                   videoFormat === "gif" && !audioOnly && !batchExport
                     ? Math.max(0, Math.min(gifEnd, exportDuration) - gifStart)
-                    : exportDuration,
+                    : !batchExport && exportWorkArea && workRange
+                      ? Math.max(0, workRange.end - workRange.start)
+                      : exportDuration,
                 )}
               </dd>
             </div>
@@ -541,6 +576,20 @@ export function ExportDialog({
               >
                 <FolderOpen size={13} /> {t("在文件夹中显示")}
               </button>
+              {chapterDir && (
+                <button
+                  className="text-button"
+                  onClick={() => {
+                    void copyDirectoryText(chapterDir).then(()=>{
+                      setChaptersCopied(true);
+                      setTimeout(() => setChaptersCopied(false), 1800);
+                    },onError);
+                  }}
+                >
+                  <Copy size={13} />{" "}
+                  {chaptersCopied ? t("已复制章节目录") : t("复制章节目录")}
+                </button>
+              )}
             </div>
           )}
         </div>

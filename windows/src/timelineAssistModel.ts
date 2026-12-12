@@ -1,4 +1,4 @@
-import type { Project, Zoom } from "./model";
+import { placeMarker, totalDuration, uid, type Marker, type Project, type Zoom } from "./model";
 import type { EffectKind } from "./TimelineEffectTracks";
 import { t } from "./i18n";
 
@@ -10,11 +10,72 @@ export function timelineTimeLabel(time: number): string {
   const value = Math.floor(Math.max(0, Number.isFinite(time) ? time : 0) * 100 + 1e-8);
   return `${Math.floor(value / 6000).toString().padStart(2, "0")}:${Math.floor(value / 100 % 60).toString().padStart(2, "0")}.${(value % 100).toString().padStart(2, "0")}`;
 }
-/** Each retained occurrence is listed; deleting its source marker removes all
- * occurrences. A trimmed-away marker remains in Project, but is absent here. */
+export function timelineMarker(project: Project, at: number, options: Partial<Pick<Marker,"id"|"name"|"color">> = {}): Marker {
+  const number = project.markers.reduce((max, m) => Math.max(max, m.number), 0) + 1;
+  const marker: Marker = { ...options, id: options.id ?? uid(), number, sourceTime: 0 };
+  placeMarker(marker, Number.isFinite(at) ? at : 0);
+  return marker;
+}
+
+/** Materialize visible legacy occurrences once, before edits can change their
+ * positions. Preserve trimmed source records for a later restore. */
+export function migrateMarkers(project: Project) {
+  const library = project.timelineLibrary;
+  for (const content of [library?.main, ...(library?.objects ?? []).map(o => o.content)]) {
+    if (!content?.markers?.some(m => m.outputTime == null)) continue;
+    const child = { ...project, ...content, segments: content.segments ?? [], markers: content.markers, overlays: content.overlays };
+    migrateVisibleMarkers(child);
+    content.markers = child.markers;
+  }
+  migrateVisibleMarkers(project);
+}
+
+export function migrateVisibleMarkers(project: Project) {
+  if (!project.markers.some(m => m.outputTime == null)) return;
+  const occurrences = new Map<string, RecordingMarkerRow[]>();
+  for (const row of recordingMarkerRows(project)) {
+    let rows = occurrences.get(row.markerId);
+    if (!rows) occurrences.set(row.markerId, rows = []);
+    rows.push(row);
+  }
+  const used = new Set(project.markers.map(m => m.id));
+  project.markers = project.markers.flatMap(marker => {
+    const rows = occurrences.get(marker.id);
+    if (marker.outputTime != null || !rows) return [marker];
+    const copies = rows.map((row, index) => {
+      const copy = { ...marker };
+      if (index) {
+        copy.id = marker.id + "-" + row.segmentId;
+        while (used.has(copy.id)) copy.id += "-";
+        used.add(copy.id);
+      }
+      placeMarker(copy, row.outputTime);
+      return copy;
+    });
+    // A title attached to the second use of a recording must keep that
+    // occurrence when the formerly shared marker becomes independent.
+    if (copies.length > 1) for (const card of project.overlays ?? []) {
+      if (card.kind !== "titleCard" || card.markerId !== marker.id) continue;
+      const nearest = rows.reduce((best, row, i) =>
+        Math.abs(row.outputTime - card.start) < Math.abs(rows[best].outputTime - card.start) ? i : best, 0);
+      card.markerId = copies[nearest].id;
+    }
+    return copies;
+  });
+}
+
 export function recordingMarkerRows(project: Project | null): RecordingMarkerRow[] {
   if (!project) return [];
   const rows: RecordingMarkerRow[] = [];
+  const end = totalDuration(project);
+  for (const marker of project.markers) {
+    const outputTime = marker.outputTime;
+    if (outputTime == null || !Number.isFinite(outputTime) || outputTime < 0 || outputTime > end + 1e-9) continue;
+    rows.push({ key: JSON.stringify([marker.id, null]), markerId: marker.id, segmentId: "",
+      number: marker.number, outputTime, sourceTime: outputTime, sourceName: project.name,
+      label: t("标记 {number}", { number: marker.number }), timestamp: timelineTimeLabel(outputTime) });
+  }
+  if (project.markers.every(m => m.outputTime != null)) return rows.sort((a,b) => a.outputTime - b.outputTime);
   // Older multi-source documents left the primary recording's marker/segment
   // IDs implicit; retain the editor's established first-source interpretation.
   const primaryId = project.sources?.[0]?.id ?? null;
@@ -22,9 +83,10 @@ export function recordingMarkerRows(project: Project | null): RecordingMarkerRow
   for (const segment of project.segments) {
     offset = Math.max(offset, segment.start ?? 0);
     const source = segment.sourceId == null ? project : project.sources?.find(s => s.id === segment.sourceId);
-    if (source && segment.playbackRate > 0 && Number.isFinite(segment.playbackRate)) {
+    // A freeze holds one sample. Its display duration does not traverse source events.
+    if (!segment.freeze && source && segment.playbackRate > 0 && Number.isFinite(segment.playbackRate)) {
       for (const marker of project.markers) {
-        if ((marker.sourceId ?? primaryId) !== (segment.sourceId ?? primaryId)
+        if (marker.outputTime != null || (marker.sourceId ?? primaryId) !== (segment.sourceId ?? primaryId)
           || !Number.isFinite(marker.sourceTime)
           || marker.sourceTime < segment.sourceStart
           || marker.sourceTime >= segment.sourceStart + segment.sourceDuration) continue;
@@ -37,7 +99,8 @@ export function recordingMarkerRows(project: Project | null): RecordingMarkerRow
     const length = segment.sourceDuration / segment.playbackRate;
     if (Number.isFinite(length) && length > 0) offset += length;
   }
-  return rows.sort((a, b) => a.outputTime - b.outputTime || a.number - b.number);
+  // Stable sort preserves creation order for coincident source bookmarks.
+  return rows.sort((a, b) => a.outputTime - b.outputTime);
 }
 export type HiddenTimelineTracks = Partial<Record<EffectKind, boolean>>;
 const tracks: Array<{ kind: EffectKind; label: string }> = [

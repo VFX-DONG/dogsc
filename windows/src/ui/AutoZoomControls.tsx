@@ -6,7 +6,7 @@ export type AutoZoomExisting = "overwrite" | "preserve";
 
 export function AutoZoomButton({ onClick, busy }: { onClick: () => void; busy: boolean }) {
   return <button type="button" className="button primary auto-zoom-button" disabled={busy} onClick={onClick}>
-    <MousePointer2 size={15} />{busy ? t("正在生成自动运镜…") : t("自动缩放运镜")}
+    <MousePointer2 size={15} />{busy ? t("正在生成自动聚焦…") : t("自动聚焦")}
   </button>;
 }
 

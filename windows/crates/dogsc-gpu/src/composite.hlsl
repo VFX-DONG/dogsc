@@ -21,11 +21,14 @@ cbuffer Frame : register(b0) {
     float4 layer_colors[16]; // per layer: BT.709 matrix (else BT.601), full range
     float4 layer_clip[16];
     float4 layer_shape[16];
+    float4 layer_card;   // radius, outline, shadow alpha, sigma (project pixels)
+    float4 layer_shadow; // offset
+    float4 layer_border;
     float4 blur;          // direction x, direction y (texels), sigma, radius (texels)
     float4 warp[3];       // output pixel -> pixel before the screen motion (homography rows)
     float4 extra;         // motion opacity, chrome shown, motion on, sprites in this batch
     float4 sprites[8];    // per sprite of the batch: centre x, y, width, height (output px)
-    float4 sprite_params[8]; // per sprite: cos, sin of the clockwise rotation, opacity
+    float4 sprite_params[8]; // per sprite: cos, sin of the clockwise rotation, opacity, wipe side
     float4 focus_a;       // centre x, y (0..1 of the screen), clear radius, feather (output px)
     float4 focus_b;       // linear band normal x, y; linear shape; amount
     float4 focus_c;       // dimming, blurred canvas ready, focus on, projected
@@ -189,36 +192,89 @@ float4 layers_at(float2 plane, float2 plane_per_pixel) {
             float4 r = layers[i];
             float2 delta=plane-(r.xy+r.zw*0.5);float sn=sin(layer_colors[i].w),cs=cos(layer_colors[i].w);
             float2 uv=float2(delta.x*cs+delta.y*sn,-delta.x*sn+delta.y*cs)/r.zw+0.5;
-            if (all(uv >= 0) && all(uv <= 1)) {
+            float2 flips = layer_shape[i].zw;
+            uv = (uv - 0.5) * flips + 0.5;
+            float4 crop = layer_clip[i];
+            float4 picture = 0;
+            if (all(uv >= 0) && all(uv <= 1) && all(uv >= crop.xy) && all(uv <= crop.xy + crop.zw)) {
                 float2 footprint = plane_per_pixel * layer_texels[i].xy / r.zw;
-                if (all(uv >= layer_clip[i].xy) && all(uv <= layer_clip[i].xy + layer_clip[i].zw)) {
-                    float4 picture = layer_colors[i].z > 0 ? layer_rgba[i].SampleLevel(linear_clamp, uv, 0) : float4(sample_nv12(layer_luma[i], layer_chroma[i], layer_texels[i], layer_colors[i], uv, footprint), 1);
-                    if(layer_shape[i].x>0) picture *= saturate(0.5-rounded_box((uv-0.5)*layer_texels[i].xy,layer_texels[i].xy*0.5,layer_shape[i].x));
-                    content = picture + content * (1-picture.a);
-                }
+                picture = layer_colors[i].z > 0 ? layer_rgba[i].SampleLevel(linear_clamp, uv, 0) : float4(sample_nv12(layer_luma[i], layer_chroma[i], layer_texels[i], layer_colors[i], uv, footprint), 1);
+                if(layer_shape[i].x>0) picture *= saturate(0.5-rounded_box((uv-0.5)*layer_texels[i].xy,layer_texels[i].xy*0.5,layer_shape[i].x));
             }
+            content = picture + content * (1-picture.a);
         }
     }
-    return content;
+    // A screen group is one media instance. Apply its decoration once after
+    // combining all displays so seams never receive a second shadow or ring.
+    float4 style = layer_card;
+    if (count > 0 && any(style.xyz > 0)) {
+        float4 r = layers[0], crop = layer_clip[0];
+        float2 delta = plane - (r.xy+r.zw*0.5);
+        float sn = sin(layer_colors[0].w), cs = cos(layer_colors[0].w);
+        float2 local = float2(delta.x*cs+delta.y*sn,-delta.x*sn+delta.y*cs)
+            - (crop.xy+crop.zw*0.5-0.5)*r.zw*layer_shape[0].zw;
+        float2 half_size = crop.zw*r.zw*0.5;
+        float radius = min(style.x,min(half_size.x,half_size.y));
+        float inner = rounded_box(local,half_size,radius);
+        content *= saturate(0.5-inner);
+        if (style.y>0) {
+            float ring = saturate(0.5-rounded_box(local,half_size+style.y,radius+style.y))*saturate(inner+0.5);
+            content += float4(layer_border.rgb,1)*layer_border.a*ring*(1-content.a);
+        }
+        if (style.z>0) {
+            float shadow = style.z*rounded_box_shadow(local-layer_shadow.xy,half_size,radius,style.w);
+            content.a += shadow*(1-content.a);
+        }
+    }
+    return content*layer_shape[0].y;
+}
+
+// Signed distance for a redaction patch:
+// radius >= 0 -> rounded rectangle; radius < 0 -> smooth anti-aliased ellipse.
+float redaction_sdf(float2 p, float2 half_size, float radius) {
+    if (radius < -0.5) {
+        float2 hs = max(half_size, float2(1e-4, 1e-4));
+        float2 n = p / hs;
+        float len_n = length(n);
+        if (len_n < 1e-5) return -min(hs.x, hs.y);
+        float2 grad = (n / len_n) / hs;
+        return (len_n - 1.0) / max(length(grad), 1e-4);
+    }
+    return rounded_box(p, half_size, radius);
 }
 
 // Redactions over the video layers (under the cursor), as the FFmpeg export
-// overlays each patch: black, pixelated (cell averages) or blurred.
-float4 redact(float4 content, float2 plane) {
+// overlays each patch: black, pixelated (cell averages), blurred or optical magnifier.
+float4 redact(float4 content, float2 plane, float2 plane_per_pixel) {
+    float px = max(max(plane_per_pixel.x, plane_per_pixel.y), 1e-4);
     [unroll] for (int i = 0; i < 16; i++) {
         if (i < (int)region.w) {
             float4 r = redactions[i];
             float4 q = redaction_params[i];
-            // Rounded (pixelation keeps its grid square); a spotlight only dims.
-            float inside = q.x == 4 ? 0 : saturate(0.5 - rounded_box(plane - (r.xy + r.zw * 0.5), r.zw * 0.5, q.x == 2 ? 0 : q.w));
+            float2 center = r.xy + r.zw * 0.5;
+            float shape_radius = q.x == 2 ? (q.w < -0.5 ? -1.0 : 0.0) : q.w;
+            float d = redaction_sdf(plane - center, r.zw * 0.5, shape_radius);
+            float d_px = d / px;
+            // Soft outer drop shadow for optical magnifier loupes (q.x == 5)
+            if (q.x == 5 && d_px > 0 && d_px < 18.0) {
+                float sh = 1.0 - saturate(d_px / 18.0);
+                content.rgb *= (1.0 - sh * sh * 0.36 * q.y);
+            }
+            float inside = q.x == 4 ? 0 : saturate(0.5 - (q.x == 5 ? d_px : d));
             if (inside > 0) {
                 float2 local = saturate((plane - r.xy) / r.zw);
                 float4 patch = float4(0, 0, 0, content.a);
                 if (q.x == 2) {
-                    // One texel per cell, drawn by the region pass.
-                    patch = redaction_blurred[i].SampleLevel(linear_clamp, (floor(local * q.zw) + 0.5) / q.zw, 0);
+                    // One texel per cell, drawn by the region pass; negative q.w flags an ellipse mask.
+                    float2 cells = abs(q.zw);
+                    patch = redaction_blurred[i].SampleLevel(linear_clamp, (floor(local * cells) + 0.5) / cells, 0);
                 } else if (q.x == 3) {
                     patch = redaction_blurred[i].SampleLevel(linear_clamp, local, 0);
+                } else if (q.x == 5) {
+                    patch = redaction_blurred[i].SampleLevel(linear_clamp, local, 0);
+                    // Crisp 2px optical inner bezel highlight
+                    float rim = saturate(1.0 - abs(d_px + 1.2) / 1.6);
+                    patch.rgb = lerp(patch.rgb, float3(0.92, 0.96, 1.0) * max(patch.a, 0.001), rim * 0.65);
                 }
                 content = lerp(content, patch, q.y * inside);
             }
@@ -229,7 +285,7 @@ float4 redact(float4 content, float2 plane) {
 
 // Video layers and redactions at a point of the plane: premultiplied colour, alpha.
 float4 plane_content(float2 plane, float2 plane_per_pixel) {
-    return redact(layers_at(plane, plane_per_pixel), plane);
+    return redact(layers_at(plane, plane_per_pixel), plane, plane_per_pixel);
 }
 
 // The cursor at p (before the screen motion), premultiplied: over the screen,
@@ -446,15 +502,57 @@ float4 base_color(float2 uv, out float2 p, out bool front) {
     return layer + color * (1 - layer.a);
 }
 
+// C2-continuous quintic smootherstep: zero 1st & 2nd derivatives at endpoints,
+// eliminating Mach-band hard rings around focus blur & dimming boundaries.
+float smootherstep01(float t) {
+    t = saturate(t);
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
 // The focus mask at p (before the screen motion): 1 in the clear region, 0
-// outside, a linear ramp across the feather. It spans the canvas; a tilted
-// screen carries it only over its own rectangle.
+// outside, using a wide quintic S-curve across the feather for organic falloff.
 float focus_mask(float2 p, bool front) {
     if (!front) return 0;
-    if (focus_c.w > 0 && (any(p < focus_d.xy) || any(p > focus_d.xy + focus_d.zw))) return 0;
+    float bounds_clear = 1.0;
+    if (focus_c.w > 0) {
+        float2 edge_dist = min(p - focus_d.xy, (focus_d.xy + focus_d.zw) - p);
+        float min_edge = min(edge_dist.x, edge_dist.y);
+        bounds_clear = smootherstep01((min_edge + 2.0) / max(focus_a.w * 0.25, 6.0));
+        if (bounds_clear <= 0) return 0;
+    }
     float2 d = p - (screen.xy + focus_a.xy * screen.zw);
-    float distance = focus_b.z > 0 ? abs(dot(d, focus_b.xy)) : length(d);
-    return 1 - saturate((distance - focus_a.z) / max(focus_a.w, 1e-3));
+    // focus_b.xy = (-sin(angle), cos(angle)); u_axis = (cos, sin), v_axis = (-sin, cos)
+    float2 u_axis = float2(focus_b.y, -focus_b.x);
+    float2 v_axis = focus_b.xy;
+    float2 local_d = float2(dot(d, u_axis), dot(d, v_axis));
+    float mode = focus_b.z;
+    float distance;
+    if (mode > 3.5) {
+        // 4: Pill capsule (1.65:1 rounded pill with full half-height radius)
+        float2 hs = float2(max(focus_a.z * 1.65, 1e-3), max(focus_a.z, 1e-3));
+        distance = focus_a.z + rounded_box(local_d, hs, min(hs.x, hs.y));
+    } else if (mode > 2.5) {
+        // 3: Wide ellipse (1.65:1 UI bar aspect) with pixel-accurate SDF falloff
+        float2 hs = float2(max(focus_a.z * 1.65, 1e-3), max(focus_a.z, 1e-3));
+        float2 n = local_d / hs;
+        float len_n = length(n);
+        float2 grad = len_n > 1e-5 ? (n / len_n) / hs : float2(0.0, 1.0 / hs.y);
+        distance = focus_a.z + (len_n - 1.0) / max(length(grad), 1e-4);
+    } else if (mode > 1.5) {
+        // 2: Rounded UI rectangle (1.5:1 card aspect)
+        float2 hs = float2(max(focus_a.z * 1.5, 1e-3), max(focus_a.z, 1e-3));
+        float cr = min(hs.x, hs.y) * 0.22;
+        distance = focus_a.z + rounded_box(local_d, hs, cr);
+    } else if (mode > 0.5) {
+        // 1: Linear tilt-shift band
+        distance = abs(local_d.y);
+    } else {
+        // 0: Classic radial circle
+        distance = length(d);
+    }
+    float feather = max(focus_a.w * 1.35, 1e-3);
+    float clear = 1.0 - smootherstep01((distance - focus_a.z) / feather);
+    return clear * bounds_clear;
 }
 
 // The canvas under the camera, for the focus effect's blur.
@@ -476,16 +574,16 @@ float spotlight_dimming(float2 p, bool front, float focus_clear, out float share
         coverage[i] = 0;
         if (i < (int)region.w && redaction_params[i].x == 4) {
             float4 r = redactions[i];
-            float d = rounded_box(plane - (r.xy + r.zw * 0.5), r.zw * 0.5, redaction_params[i].w) / max(per_pixel.x, 1e-6);
+            float d = redaction_sdf(plane - (r.xy + r.zw * 0.5), r.zw * 0.5, redaction_params[i].w) / max(per_pixel.x, 1e-6);
             coverage[i] = saturate(0.5 - d) * on_screen;
             shared_clear = max(shared_clear, coverage[i] * redaction_params[i].z);
         }
     }
     float dimming = 0;
-    [unroll] for (int i = 0; i < 16; i++) {
-        if (i < (int)region.w && redaction_params[i].x == 4) {
-            float outside = 1 - max(coverage[i], shared_clear);
-            dimming = max(dimming, redaction_params[i].y * outside);
+    [unroll] for (int j = 0; j < 16; j++) {
+        if (j < (int)region.w && redaction_params[j].x == 4) {
+            float outside = 1 - max(coverage[j], shared_clear);
+            dimming = max(dimming, redaction_params[j].y * outside);
         }
     }
     return dimming;
@@ -500,15 +598,27 @@ float4 canvas_color(float2 uv) {
     float focus_clear = focus_c.z > 0 ? focus_mask(p, front) : 0;
     float shared_clear;
     float spot_dim = spotlight_dimming(p, front, focus_clear, shared_clear);
-    float focus_dim = focus_c.x * focus_b.w * (1 - max(focus_clear, shared_clear));
+    float focus_dim = focus_c.x * focus_b.w * (1.0 - max(focus_clear, shared_clear));
     if (focus_c.z > 0) {
-        float3 blurred = focus_c.y > 0 ? focus_blurred.SampleLevel(linear_clamp, uv, 0).rgb : color.rgb;
-        float blur_amount = focus_b.w * (1 - focus_clear);
-        color.rgb = color.rgb * (1 - blur_amount) + blurred * (blur_amount - focus_dim);
+        float outside = 1.0 - focus_clear;
+        float blur_mix = focus_b.w * smootherstep01(saturate(outside * 1.15));
+        if (focus_c.y > 0 && blur_mix > 1e-4) {
+            // Soft 5-tap disk sample of the Gaussian buffer prevents double-image ghosting
+            // across the transition zone and produces smooth optical bokeh falloff.
+            float2 spread = output.zw * (1.25 + 2.25 * blur_mix);
+            float3 blurred = focus_blurred.SampleLevel(linear_clamp, uv, 0).rgb * 0.4;
+            blurred += focus_blurred.SampleLevel(linear_clamp, uv + float2( spread.x,  spread.y), 0).rgb * 0.15;
+            blurred += focus_blurred.SampleLevel(linear_clamp, uv + float2(-spread.x,  spread.y), 0).rgb * 0.15;
+            blurred += focus_blurred.SampleLevel(linear_clamp, uv + float2( spread.x, -spread.y), 0).rgb * 0.15;
+            blurred += focus_blurred.SampleLevel(linear_clamp, uv + float2(-spread.x, -spread.y), 0).rgb * 0.15;
+            float3 lin_sharp = srgb_to_linear(max(color.rgb, 0.0));
+            float3 lin_blur = srgb_to_linear(max(blurred, 0.0));
+            color.rgb = linear_to_srgb(lerp(lin_sharp, lin_blur, blur_mix));
+        }
+        color.rgb *= (1.0 - focus_dim);
     }
-    // The focus blend already includes focus_dim. Only attenuate further
-    // if a spotlight requires a darker result at this pixel.
-    if (spot_dim > focus_dim) color.rgb *= (1 - spot_dim) / (1 - focus_dim);
+    // Only attenuate further if a spotlight requires a darker result at this pixel.
+    if (spot_dim > focus_dim) color.rgb *= (1.0 - spot_dim) / max(1.0 - focus_dim, 1e-4);
     return color;
 }
 
@@ -544,7 +654,8 @@ float4 ps_sprites(VertexOut v) : SV_Target {
             float2 d = p - sprites[i].xy;
             float2 local = float2(d.x * sprite_params[i].x + d.y * sprite_params[i].y, -d.x * sprite_params[i].y + d.y * sprite_params[i].x);
             float2 uv = local / sprites[i].zw + 0.5;
-            if (sprite_shadow[i].z > 0) {
+            if (sprite_shadow[i].z != 0) {
+                uv = local * sprite_shadow[i].zw / sprites[i].zw + 0.5;
                 // A styled card (macOS): the picture in a rounded rectangle,
                 // a border ring outside it, over a blurred rounded shadow;
                 // all turned and faded together.
@@ -565,7 +676,11 @@ float4 ps_sprites(VertexOut v) : SV_Target {
                 card *= sprite_params[i].z;
                 color = card + color * (1 - card.a);
             } else if (all(uv > -0.01) && all(uv < 1.01)) {
+                // Complementary half-open clips never double-blend translucent pixels.
+                float side = sprite_params[i].w;
+                bool visible = side == 0 || ((p.x < sprite_style[i].x) == (side > 0));
                 float4 c = sprite_images[i].SampleLevel(linear_border, uv, 0) * sprite_params[i].z;
+                if (!visible) c = 0;
                 color = c + color * (1 - c.a);
             }
         }

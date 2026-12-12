@@ -16,6 +16,7 @@ globalThis.__inspectorAdapters = {
   useMemo: (fn) => fn(),
   useRef: (value) => ({ current: value }),
   useEffect: (effect) => effect(),
+  useLayoutEffect: (effect) => effect(),
   jsx,
   jsxs: jsx,
   Fragment: Symbol("fragment"),
@@ -32,16 +33,27 @@ globalThis.window = {
   removeEventListener: () => {},
 };
 const icons = [
-  "RotateCcw",
-  "Music",
+  "AlertTriangle",
   "Camera",
   "Check",
+  "ChevronDown",
+  "ChevronRight",
+  "ClipboardPaste",
+  "Copy",
   "EyeOff",
+  "Focus",
   "ImagePlus",
+  "Info",
+  "Link2",
   "Mic",
+  "Music",
+  "Pipette",
+  "Play",
   "Plus",
+  "RotateCcw",
   "Scan",
   "Trash2",
+  "Unlink2",
   "Video",
   "Volume2",
 ];
@@ -70,7 +82,7 @@ const compiled = await build({
         build.onLoad({ filter: /.*/, namespace: "adapter" }, (args) => ({
           contents:
             args.path === "react"
-              ? "export const {useState,useMemo,useEffect,useRef,useId}=globalThis.__inspectorAdapters;"
+              ? "export const {useState,useMemo,useEffect,useLayoutEffect,useRef,useId}=globalThis.__inspectorAdapters;"
               : args.path === "react/jsx-runtime"
                 ? "export const {jsx,jsxs,Fragment}=globalThis.__inspectorAdapters;"
                 : args.path === "lucide-react"
@@ -194,7 +206,7 @@ await check(
     const host = inspector(fixture());
     assert.ok(text(host.tree).includes("second-camera.mp4"));
     assert.ok(!text(host.tree).includes("first-camera.mp4"));
-    assert.deepEqual(host.slider("素材偏移").props.value, [2]);
+    assert.deepEqual(host.slider("源素材摄像头偏移").props.value, [2]);
   },
 );
 await check(
@@ -227,11 +239,11 @@ await check(
     const first = structuredClone(host.project.sources[0]),
       global = structuredClone(host.project.audio);
     assert.ok(text(host.tree).includes("second-mic.wav"));
-    assert.deepEqual(host.slider("音频偏移").props.value, [0.7]);
+    assert.deepEqual(host.slider("源素材音频偏移").props.value, [0.7]);
     selectedPath = "replacement-mic.wav";
     await host.button("替换麦克风素材").props.onClick();
     host.render();
-    host.slider("音频偏移").props.onValueChange([1.25]);
+    host.slider("源素材音频偏移").props.onValueChange([1.25]);
     assert.equal(
       host.project.sources[1].audio.microphonePath,
       "replacement-mic.wav",
@@ -292,6 +304,20 @@ await check(
     assert.equal(host.project.sources[0].camera.sourcePath, "first-camera.mp4");
   },
 );
+await check("a removed source never redirects a pending import", async () => {
+  const host = inspector(fixture());
+  let finish;
+  picker = new Promise(resolve => { finish = resolve; });
+  const importing = host.button("替换摄像头素材").props.onClick();
+  host.project.sources.pop();
+  host.project.segments.pop();
+  const remaining = structuredClone(host.project);
+  finish("removed-source.mp4");
+  await importing;
+  picker = undefined;
+  assert.deepEqual(host.project, remaining);
+  assert.equal(host.errors.length, 1);
+});
 await check(
   "a late picker does not apply to a newly opened project",
   async () => {

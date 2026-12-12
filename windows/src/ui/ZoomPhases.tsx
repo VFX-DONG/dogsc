@@ -34,12 +34,19 @@ export function formatZoomSeconds(value: number) {
 function PhaseInput({label,value,onChange}:{label:string;value:number;onChange:(value:number)=>void}) {
   const [draft,setDraft]=useState<string|null>(null);
   const cancelled=useRef(false);
+  const original=useRef(value);
   return <label>{label}<input type="number" min={0} step="any" inputMode="decimal"
     aria-label={t("{phase}时长（秒）",{phase:label})} value={draft??formatZoomSeconds(value)}
-    onChange={event=>setDraft(event.currentTarget.value)}
+    onFocus={()=>{original.current=value;}}
+    onChange={event=>{
+      setDraft(event.currentTarget.value);
+      const raw=event.currentTarget.value;
+      const seconds=Number(raw);
+      if (raw.trim() && Number.isFinite(seconds) && seconds>=0) onChange(seconds);
+    }}
     onBlur={event=>{
       const seconds=event.currentTarget.valueAsNumber;
-      if (!cancelled.current && draft!==null && Number.isFinite(seconds)) onChange(seconds);
+      if (draft!==null && (cancelled.current || !Number.isFinite(seconds) || seconds<0)) onChange(original.current);
       cancelled.current=false;
       setDraft(null);
     }}

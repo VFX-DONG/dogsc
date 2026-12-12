@@ -9,9 +9,12 @@ pub enum VideoTransitionKind { Dissolve, FadeBlack, Push }
 pub enum PushDirection { #[default] Left, Right, Up, Down }
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub enum TransitionEasing { #[default] Linear, EaseIn, EaseOut, EaseInOut, Smoothstep }
+pub enum TransitionEasing { #[default] Linear, EaseIn, EaseOut, EaseInOut, Smoothstep, Custom }
 impl TransitionEasing {
     pub fn sample(self, value: f64) -> f64 {
+        self.sample_with_custom(None, value)
+    }
+    pub fn sample_with_custom(self, custom_curve: Option<crate::BezierCurve>, value: f64) -> f64 {
         let x=value.clamp(0.0,1.0);
         match self {
             Self::Linear => x,
@@ -19,6 +22,7 @@ impl TransitionEasing {
             Self::EaseOut => 1.0-(1.0-x)*(1.0-x),
             Self::EaseInOut => if x<0.5 {2.0*x*x} else {1.0-2.0*(1.0-x)*(1.0-x)},
             Self::Smoothstep => x*x*(3.0-2.0*x),
+            Self::Custom => custom_curve.unwrap_or(crate::BezierCurve::CUBIC).value(x),
         }
     }
 }
@@ -30,6 +34,7 @@ pub struct VideoTransition {
     pub next_id: String,
     #[serde(default)] pub direction: PushDirection,
     #[serde(default)] pub easing: TransitionEasing,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub custom_curve: Option<crate::BezierCurve>,
 }
 #[derive(Clone, Debug)]
 pub struct VideoTransitionSample {
@@ -74,7 +79,7 @@ impl Project {
                             // source frame when a recording has no extra frames.
                             (segment.source_start + (time-begin)*segment.playback_rate).clamp(0.0, (length-1.0/rate).max(0.0))
                         };
-                        return Some(VideoTransitionSample { left, right:left+1, progress:tr.easing.sample((time-cut+duration/2.0)/duration),
+                        return Some(VideoTransitionSample { left, right:left+1, progress:tr.easing.sample_with_custom(tr.custom_curve, (time-cut+duration/2.0)/duration),
                             left_time:source_time(left,left_start), right_time:source_time(left+1,cut), kind:tr.kind, direction:tr.direction });
                     }
                 }

@@ -31,6 +31,7 @@ export interface UseTimelineGesturesOptions {
   dirtyRef: MutableRefObject<boolean>;
   timelineRef: MutableRefObject<HTMLDivElement | null>;
   effectDragClick: MutableRefObject<boolean>;
+  toMain?: (id:string,copy:boolean,at:number)=>void;
   playbackClock: PlaybackClock;
   selectionDomain: "clips" | "effects" | "mixed";
   selectedClipIds: string[];
@@ -75,7 +76,7 @@ export function useTimelineGestures({
   timeRef,
   dirtyRef,
   timelineRef,
-  effectDragClick,
+  effectDragClick,toMain,
   playbackClock,
   selectionDomain,
   selectedClipIds,
@@ -222,9 +223,11 @@ export function useTimelineGestures({
         const earliest =
           kind === "music" && "sourceStart" in item
             ? Math.max(0, item.start - item.sourceStart)
-            : 0;
+            : "mediaSourceId" in item && item.mediaSourceId && !item.mediaFrozen ? Math.max(0,item.start-(item.mediaSourceStart||0)/(item.mediaRate||1)) : 0;
         target.start = Math.max(earliest, Math.min(end - 0.05, snapped.value));
         target.duration = end - target.start;
+        if ("mediaSourceId" in item && item.mediaSourceId && !item.mediaFrozen && "mediaSourceId" in target)
+          target.mediaSourceStart=Math.max(0,(item.mediaSourceStart||0)+(target.start-item.start)*(item.mediaRate||1));
         if (kind === "music" && "sourceStart" in target && "sourceStart" in item) {
           target.sourceStart = item.sourceStart + target.start - item.start;
         }
@@ -239,7 +242,7 @@ export function useTimelineGestures({
             isContentTrack(kind)
               ? kind === "music" && "sourceDuration" in item && "sourceStart" in item
                 ? item.sourceDuration - item.sourceStart
-                : Infinity
+                : "mediaSourceId" in item && item.mediaSourceId && !item.mediaFrozen ? ((baseline.sources?.find(s=>s.id===item.mediaSourceId)?.duration||0)-(item.mediaSourceStart||0))/(item.mediaRate||1) : Infinity
               : videoDuration(baseline) - item.start,
             snapped.value - item.start,
           ),
@@ -285,6 +288,15 @@ export function useTimelineGestures({
         projectRef.current = original;
         setProject(original);
         effectDragClick.current = changed;
+        return;
+      }
+      const pointer=event as PointerEvent;
+      if (toMain && kind==="stickers" && edge==="move" && selectedGroup.length===1 && !mixedIds.length &&
+          document.elementFromPoint(pointer.clientX,pointer.clientY)?.closest(".video-track")) {
+        const at=projectRef.current?.stickers?.find(s=>s.id===(duplicate?copyId:id))?.start??item.start;
+        projectRef.current=original;setProject(original);setSelectedEffects(selectedGroup);
+        effectDragClick.current=true;
+        toMain(id,duplicate,at);
         return;
       }
       if (changed) {
@@ -345,7 +357,7 @@ export function useTimelineGestures({
       changed = true;
       if (edge === "start") {
         sourceStart = Math.max(
-          0,
+          segment.freeze ? segment.sourceStart + segment.sourceDuration - 3600 : 0,
           Math.min(
             segment.sourceStart +
               segment.sourceDuration -
@@ -354,20 +366,32 @@ export function useTimelineGestures({
           ),
         );
       } else {
+        const maxEnd = segment.freeze
+          ? segment.sourceStart + 3600
+          : resolveSource(baseline, segment).duration;
         sourceEnd = Math.max(
           segment.sourceStart +
             Math.min(segment.sourceDuration, segment.playbackRate / baseline.fps),
           Math.min(
-            resolveSource(baseline, segment).duration,
+            maxEnd,
             segment.sourceStart + segment.sourceDuration + delta,
           ),
         );
       }
-      setTrimFeedback({ id, edge, start: sourceStart, end: sourceEnd });
+      const anchorEnd = edge === "start";
       const next = retainTracks(
         baseline,
-        trimTimelineSegment(baseline, id, sourceStart, sourceEnd),
+        trimTimelineSegment(baseline, id, sourceStart, sourceEnd, anchorEnd),
       );
+      const actual = next.segments.find((s) => s.id === id);
+      if (actual) {
+        // Frozen clips keep their sampled frame even when the left edge moves.
+        sourceStart = segment.freeze && anchorEnd
+          ? segment.sourceStart + segment.sourceDuration - actual.sourceDuration
+          : actual.sourceStart;
+        sourceEnd = sourceStart + actual.sourceDuration;
+      }
+      setTrimFeedback({ id, edge, start: sourceStart, end: sourceEnd });
       projectRef.current = next;
       setProject(next);
       seek(trimPreviewTime(next, id, edge));
@@ -416,7 +440,13 @@ export function useTimelineGestures({
         if (native) {
           const updated = await invoke<Project>("edit_project", {
             project: baseline,
-            action: { type: "trim", segmentId: id, sourceStart, sourceEnd },
+            action: {
+              type: "trim",
+              segmentId: id,
+              sourceStart,
+              sourceEnd,
+              anchorEnd: edge === "start",
+            },
           });
           retainTracks(baseline, updated);
           setProject(updated);

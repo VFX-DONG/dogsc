@@ -24,6 +24,7 @@ const { outputFiles } = await build({
       "export * as library from './src/mediaLibrary.ts';",
       "export { makeMusicClip } from './src/effectFactory.ts';",
       "export * as subs from './src/subtitles.ts';",
+      "export * as timing from './src/editor/panels/textTiming.ts';",
       "export * as tracks from './src/trackLayout.ts';",
     ].join("\n"),
     resolveDir: process.cwd(), loader: "ts",
@@ -324,12 +325,50 @@ await check("subtitles round-trip through SRT and split into constant intervals"
   const made = subs.makeSubtitle(9, 10);
   assert.deepEqual([made.start, made.duration], [9, 1]);
 });
+await check("insert at the playhead trims only overlapping tails and preserves later cues", () => {
+  const p = m.newProject("test", "x", 30, 640, 360);
+  const a = { id: "a", start: 0, duration: 5, text: "A" };
+  const b = { id: "b", start: 8, duration: 4, text: "B" };
+  p.subtitles = [b, a];
+  const cue = m.subs.insertSubtitleAt(p, 3);
+  assert.deepEqual([a.duration, cue.start, cue.duration, b.start, b.duration], [3, 3, 5, 8, 4]);
+  assert.equal(m.subs.insertSubtitleAt(p, 8), b);
+  assert.equal(p.subtitles.length, 3);
+  assert.equal(m.subs.insertSubtitleAt(p, 16).duration, 3);
+  assert.equal(m.subs.insertSubtitleAt(p, 15.875).duration, 0.125);
+  assert.equal(b.duration, 4);
+});
+await check("text rail compresses gaps, follows cue progress and handles precision edits", () => {
+  const { railPosition, parseStamp, timingStep, changeTiming } = m.timing;
+  const rows = [{ id: "a", start: 2, duration: 4 }, { id: "b", start: 20, duration: 1 }];
+  assert.equal(railPosition(rows, 0).index, -1);
+  assert.equal(railPosition(rows, 4).progress, 0.5);
+  assert.deepEqual(railPosition(rows, 19), { index: 0, progress: 1, active: false });
+  assert.equal(railPosition(rows, 20).progress, 0);
+  assert.equal(railPosition(rows, 100).progress, 1);
+  assert.equal(railPosition([{ id: "m", start: 2 }], 3).progress, 1);
+  assert.equal(parseStamp("1:02.125"), 62.125);
+  assert.equal(parseStamp("1:62"), null);
+  assert.equal(timingStep(60, true, false), 1 / 60);
+  assert.equal(timingStep(60, false, true), 1);
+  const p = m.newProject("test", "x", 30, 640, 360);
+  p.subtitles = rows;
+  changeTiming(p, rows[0], "start", 5);
+  assert.deepEqual([rows[0].start, rows[0].duration], [5, 4]);
+  changeTiming(p, rows[0], "duration", -1);
+  assert.equal(rows[0].duration, 1 / p.fps);
+  p.markers = [{ id: "m", sourceTime: 0, number: 1 }];
+  p.segments[0].playbackRate = 2;
+  changeTiming(p, { id: "m", start: 0 }, "start", 3);
+  assert.equal(p.markers[0].outputTime, 3);
+  assert.equal(p.markers[0].sourceId, undefined);
+});
 await check("track order is normalized and reorderable; disabled tracks render empty", () => {
   const { tracks, newProject } = m;
-  assert.deepEqual(tracks.DEFAULT_TRACK_ORDER, ["zooms", "subtitles", "screenMotions", "stickers", "redactions", "music", "cameraMotions"]);
-  assert.deepEqual(tracks.normalizeTrackOrder(["music", "bogus", "music", "zooms"]), ["music", "zooms", "subtitles", "screenMotions", "stickers", "redactions", "cameraMotions"]);
+  assert.deepEqual(tracks.DEFAULT_TRACK_ORDER, ["zooms", "subtitles", "overlays", "stickers", "redactions", "music"]);
+  assert.deepEqual(tracks.normalizeTrackOrder(["music", "bogus", "music", "zooms"]), ["music", "zooms", "subtitles", "overlays", "stickers", "redactions"]);
   assert.deepEqual(tracks.moveTrack(tracks.DEFAULT_TRACK_ORDER, "music", "zooms").slice(0, 2), ["music", "zooms"]);
-  assert.deepEqual(tracks.moveTrack(tracks.DEFAULT_TRACK_ORDER, "zooms", "stickers").slice(0, 4), ["subtitles", "screenMotions", "stickers", "zooms"]);
+  assert.deepEqual(tracks.moveTrack(tracks.DEFAULT_TRACK_ORDER, "zooms", "stickers").slice(0, 4), ["subtitles", "overlays", "stickers", "zooms"]);
   const p = newProject("p", "p.mp4", 4, 320, 180);
   p.stickers = [{ id: "s", start: 0, duration: 1 }];
   p.music = [{ id: "m", start: 0, duration: 1 }];

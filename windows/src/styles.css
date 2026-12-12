@@ -2343,9 +2343,9 @@ html:has(.recorder-window), body:has(.recorder-window), #root:has(.recorder-wind
 }
 .effect-preview-curve {
   position: absolute;
-  left: 10px;
+  left: 0;
   bottom: 5px;
-  width: calc(100% - 20px);
+  width: 100%;
   height: 24px;
   overflow: hidden;
   pointer-events: none;
@@ -2403,8 +2403,9 @@ html:has(.recorder-window), body:has(.recorder-window), #root:has(.recorder-wind
 .marker-track button:hover {
   background: #d8c29b33;
 }
-.playhead {
+.playhead, .playhead-hit, .playhead-stem {
   position: absolute;
+  left: 0;
   top: 5px;
   bottom: 0;
   width: 24px;
@@ -2415,7 +2416,23 @@ html:has(.recorder-window), body:has(.recorder-window), #root:has(.recorder-wind
   z-index: auto;
   background: transparent;
 }
-.playhead::after {
+.playhead {
+  z-index: 12;
+  pointer-events: none;
+}
+/* The slider spans the tracks. Keep keyboard focus on its visible grip. */
+.playhead[role="slider"]:focus-visible {
+  outline: none;
+}
+.playhead[role="slider"]:focus-visible > span {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 1px;
+}
+.playhead-stem {
+  z-index: 7;
+  pointer-events: none;
+}
+.playhead-stem::after {
   content: "";
   position: absolute;
   top: 12px;
@@ -2429,6 +2446,7 @@ html:has(.recorder-window), body:has(.recorder-window), #root:has(.recorder-wind
 }
 .playhead > span {
   position: sticky;
+  pointer-events: auto;
   display: block;
   width: 16px;
   height: 18px;

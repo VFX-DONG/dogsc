@@ -21,6 +21,7 @@ export interface GpuPreviewOptions {
   project: Project | null;
   time: number;
   playing?: boolean;
+  isPlaying?:()=>boolean;
   cacheRanges?: boolean;
   /** Read the native clock without rendering the entire editor per frame. */
   currentTime?: () => number;
@@ -39,11 +40,25 @@ export interface GpuPreviewStats {
   frames: number;
   seconds: number;
   /** Time to draw and present one frame, on average and at most. */
+  desktopHz?: number | null;
+  remoteSession?: boolean;
+  renderAverageMs?: number;
+  presentAverageMs?: number;
+  intervalP95Ms?: number;
+  intervalMaxMs?: number;
+  firstPresentMs?: number | null;
+  exactFrames?: number;
   averageMs: number;
   maxMs: number;
 }
 
+// Include child manifests in the acknowledgement. A parent may have no text of its own.
+export function previewTrackKey(p:Project|null){
+  const paths=p?.timelineLibrary?.objects.map(o=>[o.id,(o.content as Partial<Project>).exportSubtitleTrack]).filter(pair=>pair[1])??[];
+  return p?.exportSubtitleTrack || paths.length ? JSON.stringify([p?.exportSubtitleTrack,paths]) : null;
+}
 export interface GpuPreviewState {
+  acceptedTrack:string|null;
   cachedSources: CachedSourceRanges[];
   /** Frames are on screen: the page may hide its own picture. */
   active: boolean;
@@ -133,17 +148,18 @@ function underlay(canvas: HTMLElement): () => void {
   };
 }
 
-export function useGpuPreview({ enabled, canvas, project, time, playing = false, cacheRanges = true, currentTime, gain, quality }: GpuPreviewOptions): GpuPreviewState {
+export function useGpuPreview({ enabled, canvas, project, time, playing = false, isPlaying, cacheRanges = true, currentTime, gain, quality }: GpuPreviewOptions): GpuPreviewState {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Render-ready events from the old scene must not dismiss a rejected edit.
   const [projectError, setProjectError] = useState<string | null>(null);
   const projectQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const [acceptedTrack,setAcceptedTrack]=useState<string|null>(null);
   const acceptedProject = useRef<Project | null | undefined>(undefined);
   const transport = useRef(createPreviewProjectTransport());
   const validatedProject = useRef<Project | null>(null);
-  const playback = useRef({ playing, currentTime });
-  playback.current = { playing, currentTime };
+  const playback = useRef({ playing, currentTime, isPlaying });
+  playback.current = { playing, currentTime, isPlaying };
   const collectCache = useRef(cacheRanges);
   collectCache.current = cacheRanges;
   const latestTime = useRef(time);
@@ -195,7 +211,7 @@ export function useGpuPreview({ enabled, canvas, project, time, playing = false,
       alive = false;
       unlisten.forEach(u => { void u.then(f => f()).catch(() => {}); });
       setStarted(false);
-      acceptedProject.current = undefined;
+      acceptedProject.current = undefined; setAcceptedTrack(null);
       transport.current.reset();
       validatedProject.current = null;
       setReady(false);
@@ -206,13 +222,23 @@ export function useGpuPreview({ enabled, canvas, project, time, playing = false,
     };
   }, [enabled]);
 
+  // Keep the scheduled frame across consecutive edits. Cancelling and rescheduling
+  // on every drag event can starve the paused renderer until pointer release.
+  const pendingScene = useRef<(() => void) | null>(null);
+  const sceneFrame = useRef(0);
+  useEffect(() => () => {
+    cancelAnimationFrame(sceneFrame.current);
+    sceneFrame.current = 0;
+    pendingScene.current = null;
+  }, [started]);
+
   // Everything below is sent once the renderer runs (and sent again when it
   // starts anew); before that there is nobody to receive it.
   // The project, at most once per frame however fast it is edited.
   useEffect(() => {
     if (!started) return;
     let current = true;
-    const frame = requestAnimationFrame(() => {
+    pendingScene.current = () => {
       // Serialize updates and discard superseded edits before sending. A late
       // failure/reset must never replace a newer accepted scene.
       projectQueue.current = projectQueue.current.catch(() => {}).then(async () => {
@@ -226,8 +252,9 @@ export function useGpuPreview({ enabled, canvas, project, time, playing = false,
           update.commit();
           if (current) {
             acceptedProject.current = project;
+            setAcceptedTrack(previewTrackKey(project));
             setProjectError(null);
-            if (project && !playback.current.playing && latestTime.current !== frameTime)
+            if (project && !(playback.current.isPlaying?.() ?? playback.current.playing) && latestTime.current !== frameTime)
               await invoke("gpu_preview_time", { time: latestTime.current });
           }
         } catch (e) {
@@ -236,14 +263,20 @@ export function useGpuPreview({ enabled, canvas, project, time, playing = false,
           console.error("GPU preview project:", e);
           setProjectError(e instanceof Error ? e.message : String(e));
           setReady(false);
-          acceptedProject.current = undefined;
+          acceptedProject.current = undefined; setAcceptedTrack(null);
           // Both the viewer and floating monitor must stop showing the old
           // animation after an edit is rejected. Editor data stays untouched.
           await invoke("gpu_preview_project", { project: null }).catch(() => {});
         }
       });
+    };
+    if (!sceneFrame.current) sceneFrame.current = requestAnimationFrame(() => {
+      sceneFrame.current = 0;
+      const send = pendingScene.current;
+      pendingScene.current = null;
+      send?.();
     });
-    return () => { current = false; cancelAnimationFrame(frame); };
+    return () => { current = false; };
   }, [started, project]);
 
   useEffect(() => {
@@ -252,7 +285,7 @@ export function useGpuPreview({ enabled, canvas, project, time, playing = false,
     // Keep seeks behind scene updates. Otherwise an older scene's frameTime
     // can land after the newest seek and leave the paused viewer on an old frame.
     projectQueue.current = projectQueue.current.catch(() => {}).then(async () => {
-      if (current && !playback.current.playing && acceptedProject.current === project)
+      if (current && !(playback.current.isPlaying?.() ?? playback.current.playing) && acceptedProject.current === project)
         await invoke("gpu_preview_time", { time: playback.current.currentTime?.() ?? latestTime.current });
     }).catch(e => { if (current) setError(String(e)); });
     return () => { current = false; };
@@ -298,5 +331,5 @@ export function useGpuPreview({ enabled, canvas, project, time, playing = false,
     return underlay(canvas);
   }, [showing, canvas]);
 
-  return { active: showing, error: projectError ?? error, stats, cachedSources: showing && cacheRanges ? cachedSources : [] };
+  return { acceptedTrack, active: showing, error: projectError ?? error, stats, cachedSources: showing && cacheRanges ? cachedSources : [] };
 }

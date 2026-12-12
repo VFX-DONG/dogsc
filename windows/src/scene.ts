@@ -1,3 +1,4 @@
+import {followMask} from "./followGeometry";
 // Shared equations with dogsc-core/effects.rs and timeline.rs. Changes to either
 // evaluator must pass tests/scene-parity.mjs against the Rust fixture generator.
 import { defaults, totalDuration, type Project, type Segment } from "./model";
@@ -396,7 +397,7 @@ export function screenGeometry(project: Project, time: number, width: number, he
   const manual = clamp(sample.state.scale, 0.2, 4);
   const w = fw * manual, h = fh * manual;
   const card0 = [fitted[0] + fw / 2 - w / 2 + sample.offset[0], fitted[1] + fh / 2 - h / 2 + sample.offset[1], w, h];
-  const tolerance = Math.max(width, height) * 1e-9;
+  const tolerance = layout.padding <= 1e-6 ? 2.0 : Math.max(width, height) * 1e-9;
   const covers = frameKind(layout.frameStyle) === null && !screenActive(project, time)
     && card0[0] <= tolerance && card0[1] <= tolerance && card0[0] + card0[2] >= width - tolerance && card0[1] + card0[3] >= height - tolerance;
   const covering: [number, number, number, number] | null = covers ? [-card0[0] / card0[2], -card0[1] / card0[3], width / card0[2], height / card0[3]] : null;
@@ -504,8 +505,9 @@ export function effectsAt(
     s.scale *= stickerOpening.scale;
   }
   const redactions: RedactionScene[] = [];
-  for (const r of project.redactions || []) {
-    const amount = redactionProgress(r, time);
+  for (const original of project.redactions || []) {
+    const amount = redactionProgress(original,time);
+    const r=amount>0?followMask(project,original,time):original;
     if (amount > 0)
       redactions.push({
         id: r.id,
@@ -562,7 +564,7 @@ export function sceneAt(project: Project, time: number, zooms: ZoomTrack = new Z
   } catch {
     return null;
   }
-  const sourceTime = segment.sourceStart + offset * segment.playbackRate;
+  const sourceTime = segment.freeze ? segment.sourceStart : segment.sourceStart + offset * segment.playbackRate;
   const evaluated = zooms.cursorAt(project, time);
   const click = evaluated.cursor?.click ?? null;
   const pointer: PointerSample | null = evaluated.position

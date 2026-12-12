@@ -26,7 +26,9 @@ fn excerpt(p: &Project, from: f64) -> Project {
         if end > start + 1e-9 {
             let mut piece = s.clone();
             piece.extra.insert("start".into(), (start - from).into());
-            piece.source_start = s.source_start + (start - clock) * s.playback_rate;
+            if !s.is_freeze() {
+                piece.source_start = s.source_start + (start - clock) * s.playback_rate;
+            }
             piece.source_duration = (end - start) * s.playback_rate;
             segments.push(piece);
         }
@@ -56,7 +58,9 @@ pub fn sound_value(p: &Project) -> serde_json::Value {
              &c["subtitles"], &c["stickers"])
         }).collect()
     } else { Vec::new() };
-    serde_json::to_value((&p.segments, &p.audio, &p.source_path, sources, p.extra.get("music"), p.output_duration(), nested)).unwrap_or_default()
+    let overlays: Vec<_> = p.stickers.iter().filter(|s| s.media_volume() > 0.0 && s.media_source_id().is_some())
+        .map(|s| (s.media_source_id(),s.start,s.duration,s.media_time(s.start),s.media_rate(),s.media_volume())).collect();
+    serde_json::to_value((overlays,&p.segments, &p.audio, &p.source_path, sources, p.extra.get("music"), p.output_duration(), nested)).unwrap_or_default()
 }
 
 impl AudioMix {

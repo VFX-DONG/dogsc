@@ -1,16 +1,17 @@
 import { isContentTrack, type Project } from "./model";
 import type { EffectKind, TrackEffect } from "./TimelineEffectTracks";
 import { t } from "./i18n";
+import { isTrackLocked } from "./trackLayout";
 
 export interface EffectSelection { kind: EffectKind; id: string }
 export const EFFECT_KINDS: readonly EffectKind[] = [
-  "zooms", "screenMotions", "cameraMotions", "stickers", "redactions", "music", "subtitles",
+  "zooms", "screenMotions", "cameraMotions", "stickers", "redactions", "music", "subtitles", "overlays",
 ];
 const key = (effect: EffectSelection) => JSON.stringify([effect.kind, effect.id]);
 
 /** Track order first, chronological (stable) order inside each track. */
 export function effectSelectionOrder(project: Project | null): EffectSelection[] {
-  return EFFECT_KINDS.flatMap(kind => [...(project?.[kind] || [])]
+  return EFFECT_KINDS.filter(kind => !isTrackLocked(project, kind)).flatMap(kind => [...(project?.[kind] || [])]
     .sort((a, b) => a.start - b.start)
     .map(item => ({ kind, id: item.id })));
 }
@@ -76,6 +77,7 @@ export function deleteSelectedEffects(project: Project, selection: readonly Effe
   const keys = new Set(selection.map(key));
   let count = 0;
   for (const kind of EFFECT_KINDS) {
+    if (isTrackLocked(project, kind)) continue;
     const items: TrackEffect[] = project[kind] || [];
     // Splice preserves each track's specific item type and the array identity.
     for (let i = items.length - 1; i >= 0; i--) {

@@ -65,6 +65,7 @@ await check('phase display preserves timing precision and an explicitly disabled
   assert.equal(p.zooms[0].duration,.7+hold);
   const field=harness(exit.type,exit.props);
   input(field).props.onChange({currentTarget:{value:'0'}});
+  near(api.zoomPhaseValues(p,'z',20).exit,0); // visible before blur
   input(field).props.onBlur({currentTarget:{valueAsNumber:0}});
   near(api.zoomPhaseValues(p,'z',20).exit,0);
   api.changeZoomPhase(p,'z','hold',2.34567,20);

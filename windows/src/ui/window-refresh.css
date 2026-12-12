@@ -56,7 +56,6 @@ html.gpu-monitor, html.gpu-monitor body, html.gpu-monitor #root, html.gpu-monito
   .topbar-side > .button.subtle { font-size:0; width:30px; padding:0; gap:0; }
   .topbar-side > .button.subtle > svg:last-child { display:none; }
   .topbar .topbar-side { gap:5px; }
-  .app-shell > .shell-library > .material-sidebar { width:min(var(--library-width,280px),22vw); min-width:150px; }
   .app-shell > .shell-inspector { width:clamp(230px,28vw,300px); padding:0; }
   .app-shell > .shell-inspector > .inspector { width:calc(100% - 44px); min-width:0; }
   .app-shell > .shell-inspector > .tool-rail { width:44px; flex-basis:44px; }

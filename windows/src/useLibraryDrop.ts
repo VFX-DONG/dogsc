@@ -22,6 +22,7 @@ export default function useLibraryDrop(
   insert: (id: string, beforeSegmentId?: string, at?: number) => Promise<void>, onError: (error: unknown) => void,
   previewRef?: RefObject<HTMLElement | null>,
   onFolderDrop?: (id: string, folderId: string | null) => void,
+  overlay?: (id: string, at?: number, point?: {x:number;y:number}) => Promise<void>,
 ) {
   const folderTarget = useRef<HTMLElement | null>(null);
   /** Library folder tile (or the "back to root" crumb, folder "") under the pointer. */
@@ -37,8 +38,8 @@ export default function useLibraryDrop(
   const [indicator, setIndicator] = useState<ReturnType<typeof libraryInsertion> | null>(null);
   const [ghost, setGhost] = useState<{ id: string; x: number; y: number } | null>(null);
   const [previewActive, setPreviewActive] = useState(false);
-  const current = useRef({ segments, pps, busy, insert, onError, previewRef });
-  current.current = { segments, pps, busy, insert, onError, previewRef };
+  const current = useRef({ segments, pps, busy, insert, onError, previewRef, overlay });
+  current.current = { segments, pps, busy, insert, onError, previewRef, overlay };
   const gesture = useRef<{ x: number; frame: number } | null>(null);
   const pointer = useRef<{
     id: string; pointerId: number; element: HTMLElement; startX: number; startY: number;
@@ -68,6 +69,20 @@ export default function useLibraryDrop(
   function insidePreview(x: number, y: number) {
     const rect = current.current.previewRef?.current?.getBoundingClientRect();
     return !!rect && rect.width > 0 && rect.height > 0 && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+  function drop(id:string, target:ReturnType<typeof position>, x:number, y:number) {
+    const state = current.current;
+    if (!id || id.length >= 256 || state.busy) return;
+    const preview = insidePreview(x,y);
+    if (state.overlay && (preview || document.elementFromPoint(x,y)?.closest('[data-track-kind="stickers"]'))) {
+      const rect = preview && state.previewRef?.current?.querySelector(".video-canvas")?.getBoundingClientRect();
+      const point = rect && rect.width && rect.height ? {
+        x: Math.max(0,Math.min(1,(x-rect.left)/rect.width)), y: Math.max(0,Math.min(1,(y-rect.top)/rect.height)),
+      } : undefined;
+      const el = viewport.current;
+      const at = !preview && el ? Math.max(0,x-el.getBoundingClientRect().left+el.scrollLeft)/state.pps : undefined;
+      void state.overlay(id,at,point).catch(state.onError);
+    } else submit(id,target);
   }
   function appendTarget() { return libraryInsertion(current.current.segments, Number.MAX_VALUE); }
   function targetAt(x: number, y: number) {
@@ -134,7 +149,7 @@ export default function useLibraryDrop(
       folderTarget.current = null;
       reset();
       if (folder && onFolderDrop) onFolderDrop(active.id, folder.getAttribute("data-library-folder") || null);
-      else if (target) submit(active.id, target);
+      else if (target) drop(active.id,target,next.clientX,next.clientY);
     };
     const up = (next: PointerEvent) => finish(next, false);
     const cancel = (next: PointerEvent) => finish(next, true);
@@ -189,7 +204,7 @@ export default function useLibraryDrop(
         event.preventDefault(); event.stopPropagation();
         const id = event.dataTransfer.getData(LIBRARY_DRAG_TYPE), target = position(event.clientX);
         reset();
-        submit(id, target);
+        drop(id,target,event.clientX,event.clientY);
       },
     },
     previewHandlers: {
@@ -208,7 +223,7 @@ export default function useLibraryDrop(
         if (!accepts(event) || !insidePreview(event.clientX, event.clientY)) { reset(); return; }
         event.preventDefault(); event.stopPropagation();
         const id = event.dataTransfer.getData(LIBRARY_DRAG_TYPE), target = appendTarget();
-        reset(); submit(id, target);
+        reset(); drop(id,target,event.clientX,event.clientY);
       },
     },
   };

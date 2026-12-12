@@ -101,13 +101,16 @@ export function timelineMaterialId(
 ): string | undefined {
   if (clipId) {
     const clip = project.segments.find((s) => s.id === clipId);
-    return clip ? resolveSource(project, clip).id : undefined;
+    if (!clip) return undefined;
+    const source=resolveSource(project,clip);
+    return typeof source.imageAssetId==="string" ? source.imageAssetId : source.id;
   }
   if (effect?.kind !== "stickers" && effect?.kind !== "music") return undefined;
   const item = project[effect.kind]?.find((s) => s.id === effect.id) as
-    | { assetId?: string; sourcePath?: string }
+    | { assetId?: string; sourcePath?: string; mediaSourceId?:string }
     | undefined;
   const path = (s: string | undefined) => s?.replace(/\\/g, "/").toLocaleLowerCase();
+  if (item?.mediaSourceId) return item.mediaSourceId;
   return project.mediaAssets?.find(
     (asset) =>
       asset.id === item?.assetId || (!!item?.sourcePath && path(asset.sourcePath) === path(item.sourcePath)),

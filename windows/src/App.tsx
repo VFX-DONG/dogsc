@@ -1,4 +1,10 @@
-import { adoptTake, followers, linkGenerated, linkItems, pruneLinks, retainTracks, splitLinks } from "./clipLinks";
+import {sameEdit} from "./editor/sameEdit";
+import {keystrokeHudOf} from "./keystrokeHud";
+import {useBehindGraphics} from "./useBehindGraphics";
+import {useStylePackRevision} from "./packaging/useStylePackRevision";
+import {withSubtitleTrack} from "./exportOverlays";
+import {followReference} from "./followGeometry";
+import { adoptTake, followers, linkGenerated, linkItems, linkWarnings, pruneLinks, retainTracks, splitLinks } from "./clipLinks";
 import { transitionJoins, setVideoTransition } from "./videoTransitions";
 import { hasAutoZoomActivity, prepareAutoZoom } from "./autoZoom";
 import { AutoZoomConfirmation, type AutoZoomExisting } from "./ui/AutoZoomControls";
@@ -12,12 +18,10 @@ import {
   useState,
 } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { createPortal } from "react-dom";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { open, save, ask } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { dragTargets, effectEdges, snapEdges } from "./timelineSnap";
-import { DropdownMenu } from "radix-ui";
 import { motionOf } from "./motion";
 import AppShell from "./layout/AppShell";
 import { setUiScale, useUiScale } from "./ui/uiScale";
@@ -48,28 +52,30 @@ import { timelineCacheRanges } from "./previewCache";
 import { mediaPreviewArgs, screenTiles, screenZoom } from "./screenGroup";
 import { loadMediaPreview } from "./mediaPreviewQueue";
 import { moveImageLayer } from "./imageLayers";
-import { type ViewportTool } from "./ui/ViewportTools";
+import { ViewportContext, type ViewportTool } from "./ui/ViewportTools";
 import { formatSize } from "./exportHistory";
 import { PlaybackHead } from "./PlaybackPosition";
 import { handlePlaybackSpace } from "./playbackShortcut";
-import { createPlaybackClock } from "./playbackClock";
-import { useGpuPreview } from "./useGpuPreview";
+import { createPlaybackClock, type PlaybackSample } from "./playbackClock";
+import { previewTrackKey, useGpuPreview } from "./useGpuPreview";
 import { trimPreviewTime } from "./linkedContent";
 import RulerMarkers, { MARKER_COLORS } from "./RulerMarkers";
-import { applySubtitleStyle, makeSubtitle, parseSrt, toSrt, type Subtitle } from "./subtitles";
-import { hasSubtitles, renderSubtitleTrack } from "./subtitleTrack";
+import { applySubtitleStyle, insertSubtitleAt, parseSrt, toSrt, type Subtitle } from "./subtitles";
+import { useMonitorOverlays } from "./monitorOverlays";
+import { useNestedOverlayTracks } from "./useNestedOverlayTracks";
 import ProjectResources, { ResourceMenu, type ResourceOverview } from "./ProjectResources";
-import MaterialLibrary, { type LibraryItem, type MediaProperties } from "./MaterialLibrary";
+import MaterialLibrary, { useLibraryWidth, type LibraryItem, type MediaProperties } from "./MaterialLibrary";
 import { resolveLibraryDeletionIds } from "./libraryIdentity";
 import { unusedMaterialIds } from "./unusedMaterials";
 import { libraryFolders, RECORDINGS_FOLDER, TIMELINES_FOLDER } from "./mediaLibrary";
-import { timelineObjects, timelineFrames, timelineObjectName, timelineContent, sameTimelineContent, objectProject, normalizeTimelineProject, nestCurrentTimeline, commitActiveTimeline, openTimelineObject, assertTimelineInsertion, syncTimelineSources } from "./timelineObjects";
+import { timelineUpdateImpact, timelineObjects, timelineFrames, timelineObjectName, timelineContent, sameTimelineContent, normalizeTimelineProject, nestCurrentTimeline, commitActiveTimeline, openTimelineObject, timelineParent, timelineView, rememberTimelineView, type TimelineView, assertTimelineInsertion, syncTimelineSources } from "./timelineObjects";
 import { copyTimeline, pasteTimeline, type TimelineClipboard } from "./timelineClipboard";
 import useClipReorder from "./useClipReorder";
 import useTimelineZoom from "./useTimelineZoom";
 import useTimelineMarquee from "./useTimelineMarquee";
-import { MarkerListPanel, TimelineHoverGuide } from "./TimelineAssist";
-import { recordingMarkerRows } from "./timelineAssistModel";
+import { TimelineHoverGuide } from "./TimelineAssist";
+import { recordingMarkerRows, timelineMarker, migrateMarkers } from "./timelineAssistModel";
+import { placeMarker } from "./model";
 import { useTimelineHoverPreview } from "./useTimelineHoverPreview";
 import useLibraryDrop from "./useLibraryDrop";
 import { setObjectColors } from "./ObjectColor";
@@ -79,12 +85,18 @@ import { copyEffects, pasteEffects, pasteEffectAttributes, clipboardInsertionTim
 import { pixelsPerSecond, timelineExtent, rulerTicks } from "./timelineGeometry";
 import { useStableCallback } from "./useStableCallback";
 import { ClipContextMenuHost, type ClipMenuState } from "./editor/ClipContextMenuHost";
-import { EDITOR_TOOLS, PRESET_DEFINITIONS, generateBrowserThumbnails, type Modal, type Panel } from "./editor/constants";
+import { EDITOR_TOOLS, PRESET_DEFINITIONS, STAGE_THEME_PRESETS, generateBrowserThumbnails, type Modal, type Panel } from "./editor/constants";
 import { MaterialConfirmDialog, TimelineSaveDialog } from "./editor/EditorDialogs";
 import { EditorInspectorPane } from "./editor/EditorInspectorPane";
 import { ExportDialog } from "./editor/ExportDialog";
 import { GpuRequiredDialog } from "./editor/GpuRequiredDialog";
 import { MemoDialog } from "./editor/MemoDialog";
+
+import { emptyTextIds, selectRows, type TextTab, type TextMenu, type Modifiers } from "./editor/textObjects";
+import { convertText } from "./editor/convertText";
+import EffectsLibrary from "./EffectsLibrary";
+import {createGraphic,type GraphicPreset} from "./effectPresets";
+import { makeCallout, makeTitleCard } from "./visualOverlays";
 import { PreviewStage } from "./editor/PreviewStage";
 import { TimelineToolbar } from "./editor/TimelineToolbar";
 import { TimelineVideoTrack } from "./editor/TimelineVideoTrack";
@@ -97,11 +109,12 @@ import { useUpdateChecker } from "./editor/useUpdateChecker";
 // native playback clock. Keep them stable through unrelated editor updates.
 const MemoEffectTrackRows = memo(EffectTrackRows);
 import { transformLatest } from "./projectTransactions";
+import { mediaImpact, sourceHasSound, insertImage, transferMedia, independentMedia, replaceMedia, type MediaTarget } from "./mediaPlacement";
 import { cloneProject } from "./projectClone";
 import { nonFiniteNumberPath, requireFiniteProjectNumbers } from "./projectNumbers";
 import { clipEnd, clipRanges } from "./model";
 import { closeGap, deleteClips, gaps, insertBlock, moveVideoSelection } from "./timelineGaps";
-import { projectSources, resolveSource, appendSources, removeSource, trimTimelineSegment, setTimelinePlaybackRates, segmentLayout, reorderTimelineSegments } from "./projectSources";
+import { promote, projectSources, resolveSource, appendSources, removeSource, trimTimelineSegment, insertFreezeFrame, setTimelinePlaybackRates, segmentLayout, reorderTimelineSegments } from "./projectSources";
 import { createSceneEvaluator, cropOf, sceneAt } from "./scene";
 import { applyProjectFormat, projectFormat, setProjectFormat } from "./projectFormat";
 import { resolveCanvasRatio } from "./canvasRatio";
@@ -112,7 +125,12 @@ import { DEFAULT_TRACK_ORDER, disabledTracks, loadTrackOrder, moveTrack, saveTra
 import { libraryInsertion } from "./useLibraryDrop";
 import { fileDropKind } from "./mediaLibrary";
 import {
-  buildEffectTracks,
+  buildTimelineTracks,
+  isTrackLocked,
+  lockedTracks,
+  stabilizeTrackLanes,
+  visibleEffectOrder,
+  LENS_TRACK_KINDS,
   TIMELINE_LAYOUT,
   EffectTrackLabels,
   EffectTrackRows,
@@ -126,8 +144,8 @@ import {
   Film,
   FolderOpen,
   LoaderCircle,
-  MousePointer2,
-  Plus,
+  Lock,
+  LockOpen,
   Save,
   Video,
   Volume2,
@@ -226,13 +244,19 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const [clipMenu, setClipMenu] = useState<ClipMenuState | null>(null);
   const [libraryReveal, setLibraryReveal] = useState<{id: string; nonce: number} | null>(null);
   const closeClipMenu = useCallback(() => setClipMenu(null), []);
-  const selectedClipIds = (project?.segments || []).filter(segment => selectedClips.includes(segment.id)).map(segment => segment.id);
+  const selectedClipIds = isTrackLocked(project, "video") ? [] :
+    (project?.segments || []).filter(segment => selectedClips.includes(segment.id)).map(segment => segment.id);
   const [rippleInsert,setRippleInsert]=useState(false);
   const [gapId,setGapId] = useState("");
   const emptyRanges = useMemo(() => project ? gaps(project) : [], [project]);
   const selectedGap = !selectedClipIds.length && !selectedEffects.length && emptyRanges.find(g => g.id === gapId);
-  function setSelected(id: string) { setGapId(""); setSelectedTransition(""); setSelectionDomain("clips"); setSelectedEffects([]); setPrimarySelected(id); setSelectedClips(id ? [id] : []); selectionAnchor.current = id; }
+  function setSelected(id: string) { setMarkerSelection([]); setMarkerActive(false); setSelectedZoom(""); setSelectedEffectId(""); setGapId(""); setSelectedTransition(""); setSelectionDomain("clips"); setSelectedEffects([]); setPrimarySelected(id); setSelectedClips(id ? [id] : []); selectionAnchor.current = id; }
   function selectClip(id: string, toggle = false, range = false) {
+    if (isTrackLocked(project, "video")) {
+      setToast(t("主画面轨道已锁定，点击左侧锁图标解锁后可编辑"));
+      return;
+    }
+    setPanel("transform"); setMarkerSelection([]); setMarkerActive(false);
     setGapId("");
     setSelectedTransition("");
     const result = selectTimelineClips(project?.segments.map(segment => segment.id) || [], selectedClipIds, selectionAnchor.current, id, toggle, range);
@@ -252,10 +276,10 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const receivedRecordings = useRef(new Set<string>());
   const appendRef = useRef<(take: Project) => Promise<void>>(async () => {});
   const libraryOpen = true;
-  const [libraryWidth, setLibraryWidth] = useState(320);
+  const librarySize = useLibraryWidth();
   const [libraryBusy, setLibraryBusy] = useState(false);
   const [takePreviews, setTakePreviews] = useState<Record<string, { project: Project; thumbnail?: string }>>({});
-  const [materialConfirmation, setMaterialConfirmation] = useState<{ text: string; resolve: (confirmed: boolean) => void } | null>(null);
+  const [materialConfirmation, setMaterialConfirmation] = useState<{ text: string; media?:boolean; resolve: (confirmed: boolean) => void } | null>(null);
   const [autoZoomConfirmation, setAutoZoomConfirmation] = useState<{ project: Project; segmentIds: string[]; count: number } | null>(null);
   const [autoZoomBusy, setAutoZoomBusy] = useState(false);
   const autoZoomRunning = useRef(false);
@@ -289,7 +313,8 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   useEffect(() => {
     const opened: EffectKind[] = [];
     for (const kind of DEFAULT_TRACK_ORDER) {
-      const count = ((project?.[kind] as unknown[] | undefined) || []).length;
+      const count = (kind === "zooms" ? LENS_TRACK_KINDS : [kind])
+        .reduce((sum, source) => sum + (project?.[source]?.length ?? 0), 0);
       const before = trackCounts.current[kind];
       if (before !== undefined && count > before) opened.push(kind);
       trackCounts.current[kind] = count;
@@ -297,7 +322,47 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     if (opened.length) setCollapsedTracks(value => ({ ...value, ...Object.fromEntries(opened.map(kind => [kind, false])) }));
   }, [project]);
   const [snapGuide, setSnapGuide] = useState<number | null>(null);
-  const [timelinePanel, setTimelinePanel] = useState<"markers" | null>(null);
+  const [textTab, setTextTab] = useState<TextTab>("subtitles");
+  const [textQueries, setTextQueries] = useState({ subtitles: "", bookmarks: "" });
+  const [textMenu, setTextMenu] = useState<TextMenu | null>(null);
+  const [selectedMarkerIds, setMarkerSelection] = useState<string[]>([]);
+  const markerSelection = useMemo(() => {
+    const visible = new Set(recordingMarkerRows(project).map(row => row.markerId));
+    return selectedMarkerIds.filter(id => visible.has(id));
+  }, [project, selectedMarkerIds]);
+  // Keep the surviving targets on undo, deletion and drag copies. Never substitute an unrelated object.
+  useEffect(()=>{
+    if(!project)return;
+    const clipIds=new Set(project.segments.map(x=>x.id));
+    const clips=isTrackLocked(project, "video") ? [] : selectedClips.filter(id=>clipIds.has(id));
+    const byKind=new Map<EffectKind,Set<string>>();
+    const effects=selectedEffects.filter(e=>{
+      if (isTrackLocked(project, e.kind)) return false;
+      let ids=byKind.get(e.kind);
+      if(!ids){ids=new Set(project[e.kind]?.map(x=>x.id));byKind.set(e.kind,ids)}
+      return ids.has(e.id);
+    });
+    if(clips.length!==selectedClips.length)setSelectedClips(clips);
+    if(effects.length!==selectedEffects.length)setSelectedEffects(effects);
+    if(!clips.includes(selected) && selected!==(clips[0]??""))setPrimarySelected(clips[0]??"");
+    const nextZoom=effects.filter(e=>e.kind==="zooms");
+    const other=effects.filter(e=>e.kind!=="zooms");
+    if(!nextZoom.some(e=>e.id===selectedZoom) && selectedZoom!==(nextZoom[0]?.id??""))setSelectedZoom(nextZoom[0]?.id??"");
+    if(!other.some(e=>e.id===selectedEffectId) && selectedEffectId!==(other[0]?.id??""))setSelectedEffectId(other[0]?.id??"");
+    const domain=effects.length ? clips.length?"mixed":"effects":"clips";
+    if(domain!==selectionDomain)setSelectionDomain(domain);
+    if(selectedTransition && !clips.includes(selectedTransition))setSelectedTransition("");
+  },[project,selectedClips,selectedEffects,selected,selectedZoom,selectedEffectId,selectionDomain,selectedTransition]);
+  const [markerActive, setMarkerActive] = useState(false);
+  const [lastMarkerColor, setLastMarkerColor] = useState(() => localStorage.getItem("dogsc-marker-color") || MARKER_COLORS[0]);
+  const textAnchor = useRef<Partial<Record<TextTab, string>>>({});
+  const subtitleSelection = selectedEffects.filter(e => e.kind === "subtitles").map(e => e.id);
+  const [undoNotice, setUndoNotice] = useState<{ message: string; project: Project | null } | null>(null);
+  useEffect(() => { if (panel !== "text") { setTextMenu(null); setMarkerActive(false); } }, [panel]);
+  useEffect(() => {
+    setMarkerSelection([]); setMarkerActive(false); setTextMenu(null); textAnchor.current = {};
+    setTextQueries({ subtitles: "", bookmarks: "" });
+  }, [project?.id, project?.timelineLibrary?.activeId]);
   const [hoverPreviewEnabled, setHoverPreviewEnabled] = useState(() => localStorage.getItem("dogsc-hover-preview") === "true");
   useEffect(() => { localStorage.removeItem("dogsc-hidden-tracks"); }, []);
   useEffect(() => { localStorage.setItem("dogsc-hover-preview", String(hoverPreviewEnabled)); }, [hoverPreviewEnabled]);
@@ -348,6 +413,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const previewStageRef = useRef<HTMLDivElement>(null);
   // Independent monitor window (Ctrl+U).
   const [monitorOpen, setMonitorOpen] = useState(false);
+  const [monitorGeneration, refreshMonitor] = useState(0);
   function toggleMonitor() {
     // An independent window, drawn by the GPU preview, that can live on any screen.
     if (!gpuEnabled) return;
@@ -365,6 +431,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     const subscriptions = [
       listen("monitor-ready", () => {
         setMonitorOpen(true);
+        refreshMonitor(n => n + 1);
         void emitTo("monitor", "monitor-project", monitorSnapshot(projectRef.current));
       }),
       listen("monitor-toggle-play", () => togglePlayRef.current()),
@@ -391,6 +458,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const selectFormatSource = useCallback((ids: string[]) => setFormatSourceId(ids.length === 1 ? ids[0] : null), []);
   const [timelineName, setTimelineName] = useState(""), [timelineError, setTimelineError] = useState("");
   const [updatingTimeline, setUpdatingTimeline] = useState(false);
+  const parentTimeline = timelineParent(project);
   const activeColor = project?.objectColors?.[project.timelineLibrary?.activeId ?? ""];
   const assetColors = useMemo(() => new Map((project?.mediaAssets || []).map(asset =>
     [asset.sourcePath, project?.objectColors?.[asset.id]] as const)), [project?.mediaAssets,project?.objectColors]);
@@ -416,6 +484,71 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
         .sort((a, b) => a.tile.x - b.tile.x || a.tile.y - b.tile.y);
     } catch { return []; }
   }, [project, zoom]);
+  const [workRange, setWorkRange] = useState<{ start: number; end: number } | null>(null);
+  const workRangeRef = useRef<{ start: number; end: number } | null>(null);
+  workRangeRef.current = workRange;
+  const clampedWorkRange = useMemo(() => {
+    if (!workRange || duration <= 0.05) return null;
+    const start = Math.max(0, Math.min(workRange.start, duration));
+    const end = Math.max(start, Math.min(workRange.end, duration));
+    return end - start > 0.02 ? { start, end } : null;
+  }, [workRange, duration]);
+  workRangeRef.current = clampedWorkRange;
+
+  const setWorkIn = useCallback(() => {
+    if (duration <= 0.05) return;
+    const at = Math.max(0, Math.min(timeRef.current, Math.max(0, duration - 0.05)));
+    setWorkRange((prev) => {
+      const end = prev && prev.end > at + 0.05 ? Math.min(prev.end, duration) : duration;
+      return { start: at, end };
+    });
+  }, [duration]);
+
+  const setWorkOut = useCallback(() => {
+    if (duration <= 0.05) return;
+    const at = Math.max(0.05, Math.min(timeRef.current, duration));
+    setWorkRange((prev) => {
+      const start = prev && prev.start < at - 0.05 ? Math.max(0, prev.start) : 0;
+      return { start, end: at };
+    });
+  }, [duration]);
+
+  const clearWorkRange = useCallback(() => {
+    setWorkRange(null);
+  }, []);
+
+  const beginWorkRangeDrag = useCallback(
+    (edge: "start" | "end", e: React.PointerEvent) => {
+      const current = workRangeRef.current;
+      if (!current || duration <= 0.05) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const targetEl = e.currentTarget as HTMLElement;
+      targetEl.setPointerCapture(e.pointerId);
+      const originX = e.clientX;
+      const originVal = edge === "start" ? current.start : current.end;
+      const onMove = (ev: PointerEvent) => {
+        const nextVal = originVal + (ev.clientX - originX) / ppsRef.current;
+        setWorkRange((prev) => {
+          if (!prev) return prev;
+          if (edge === "start") {
+            return { start: Math.max(0, Math.min(nextVal, prev.end - 0.05)), end: prev.end };
+          }
+          return { start: prev.start, end: Math.min(duration, Math.max(nextVal, prev.start + 0.05)) };
+        });
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [duration],
+  );
+
   const report = (e: unknown) => {
     const message = translateMessage(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
     if (standalone === "recorder") setRecorderError(message);
@@ -437,10 +570,11 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     projectPath,
     projectDirectory,
     timeRef,
+    workRange: clampedWorkRange,
     pause: () => pause(),
     report,
     saveTimelineObject: (name) => saveTimelineObject(name),
-    withSubtitleTrack: (p, w, h) => withSubtitleTrack(p, w, h),
+    withSubtitleTrack,
   });
   const capture = useCaptureConfiguration(native, !standalone || standalone === "recorder", report, !standalone);
   // Recording follows the project frame rate; the recorder can still override it
@@ -463,12 +597,31 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   useEffect(() => { if (hubOpen) void refreshHub(); }, [hubOpen, workspace.state]);
   useEffect(() => { setProjectDirectory(workspace.state.current?.directory || ""); }, [workspace.state.current?.directory]);
   const pps = pixelsPerSecond(timelineScale);
+  const ppsRef = useRef(pps);
+  ppsRef.current = pps;
   const zoomTimeline = useTimelineZoom(timelineRef, timelineScale, setTimelineScale, timeRef, () => !!dragCommit.current);
+  const fitTimeline = useCallback(() => {
+    if (duration <= 0) return;
+    const width = timelineRef.current?.clientWidth || timelineViewport;
+    const targetScale = Math.max(0.125, Math.min(8, Math.max(120, width - 48) / (duration * pixelsPerSecond(1))));
+    zoomTimeline(targetScale);
+    requestAnimationFrame(() => {
+      if (timelineRef.current) {
+        timelineRef.current.scrollLeft = 0;
+        sampleTimelineScroll();
+      }
+    });
+  }, [duration, timelineViewport, zoomTimeline]);
   const marqueeBaseline = useRef({clips: [] as string[], effects: [] as EffectSelection[]});
   const marquee = useTimelineMarquee(timelineRef, (selection, add) => {
-    const clips = [...new Set([...(add ? marqueeBaseline.current.clips : []), ...selection.clips])];
-    const effects = [...(add ? marqueeBaseline.current.effects : []), ...selection.effects].filter((value,index,all)=>all.findIndex(other=>other.kind===value.kind&&other.id===value.id)===index);
-    setGapId(""); setSelectedClips(clips); setPrimarySelected(clips[0] || ""); setSelectedEffects(effects);
+    const locked = lockedTracks(projectRef.current);
+    const clips = locked.includes("video")
+      ? []
+      : [...new Set([...(add ? marqueeBaseline.current.clips : []), ...selection.clips])];
+    const effects = [...(add ? marqueeBaseline.current.effects : []), ...selection.effects]
+      .filter((e) => !isTrackLocked(projectRef.current, e.kind))
+      .filter((value,index,all)=>all.findIndex(other=>other.kind===value.kind&&other.id===value.id)===index);
+    setPanel("selection"); setSelectedTransition(""); setMarkerSelection([]); setMarkerActive(false); setGapId(""); setSelectedClips(clips); setPrimarySelected(clips[0] || ""); setSelectedEffects(effects);
     setSelectionDomain(clips.length && effects.length ? "mixed" : effects.length ? "effects" : "clips");
     setSelectedZoom(effects.find(effect=>effect.kind==="zooms")?.id || "");
     setSelectedEffectId(effects.find(effect=>effect.kind!=="zooms")?.id || "");
@@ -477,7 +630,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const showLive = previewMode === "live";
   const hoverPreview = useTimelineHoverPreview({
     enabled: hoverPreviewEnabled, playing, blocked: showLive || !!modal || !!busy || !!dragCommit.current,
-    generation: project, duration, pixelsPerSecond: pps, viewportRef: timelineRef,
+    generation: project, duration, playheadTime: time, pixelsPerSecond: pps, viewportRef: timelineRef,
     // No transport work: the GPU preview draws the hovered time (previewTime) itself.
   });
   const previewTime = hoverPreview.hoverTime ?? time;
@@ -485,7 +638,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const movingEffects = selectionDomain === "mixed" ? selectedEffects : [];
   const draggedEffects = (ids:string[]) => projectRef.current ? followers(projectRef.current,ids,selectedClipIds.includes(ids[0]) ? movingEffects : []) : [];
   const clipReorder = useClipReorder(project?.segments || [], pps, timelineRef, pause, reorderSegment, beginDragTransaction,
-    {selectedIds: selectedClipIds,
+    {selectedIds: selectedClipIds,toOverlay:(id,copy,at)=>void mediaAction({kind:"main",id},copy?"copy":"move",at),
       extraEdges: ids => projectRef.current ? effectEdges(projectRef.current,draggedEffects(ids)) : [],
       targets: (ids,copy) => snap && projectRef.current
         ? dragTargets(projectRef.current,playbackClock.getSnapshot(),pps,copy ? [] : draggedEffects(ids),copy ? [] : ids) : undefined,
@@ -509,15 +662,16 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     return () => document.removeEventListener("visibilitychange", update);
   }, []);
   const persistence = useEditorPersistence({
-    native, standalone, project, projectPath, directory: projectDirectory, time, paused: !!resourcesOpen || (libraryBusy && modal === "timeline-save"),
+    native, standalone, project, projectPath, directory: projectDirectory, time, playing, paused: !!resourcesOpen || (libraryBusy && modal === "timeline-save"),
     restorePrevious: !startup || startup.kind === "resume",
     currentTime: () => timeRef.current,
     restore: (session, mediaUrl) => {
       applyProject(session.project, session.projectPath || "", mediaUrl);
       setDirty(true);
       dirtyRef.current = true;
-      setTime(session.time);
-      timeRef.current = session.time;
+      const restoredTime = Math.min(totalDuration(session.project), Math.max(0,session.time));
+      setTime(restoredTime);
+      timeRef.current = restoredTime;
     },
     saved: (saved, path) => {
       if (saved !== projectRef.current) {
@@ -680,7 +834,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     }
   }, []);
   useEffect(() => {
-    if (!toast) return;
+    if (!toast) { setUndoNotice(null); return; }
     const timer = setTimeout(() => setToast(""), 7000);
     return () => clearTimeout(timer);
   }, [toast]);
@@ -737,12 +891,16 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     if (!old) return;
     const now = performance.now();
     const next = cloneProject(old);
+    const previousTheme = next.presentationTheme;
     fn(next);
     pruneLinks(next);
     const invalid = nonFiniteNumberPath(next, old);
     if (invalid) { report(t("参数 {field} 不是有效数字，已保留修改前的状态。", { field: invalid })); return; }
-    if (now - lastEditAt.current > 300) setHistory((h) => [...h.slice(-49), cloneProject(old)]);
-    lastEditAt.current = now;
+    // Applying a theme replaces its baseline. Keep this command separate from
+    // rapid slider edits on either side, even when reapplying the same theme.
+    const appliedTheme = next.presentationTheme !== previousTheme;
+    if (appliedTheme || now - lastEditAt.current > 300) setHistory((h) => [...h.slice(-49), cloneProject(old)]);
+    lastEditAt.current = appliedTheme ? -Infinity : now;
     setFuture([]);
     projectRef.current = next;
     setProject(next);
@@ -750,6 +908,14 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   }, []);
   /** Continuous edits (colour pickers): update without history, one undo step on commit. */
   const liveBaseline = useRef<Project | null>(null);
+  const dirtyBeforeLive=useRef(false);
+  const cancelLive=useCallback(()=>{
+    const original=liveBaseline.current;
+    liveBaseline.current=null;
+    if(!original || original.id!==projectRef.current?.id || original.timelineLibrary?.activeId!==projectRef.current.timelineLibrary?.activeId)return;
+    projectRef.current=original;setProject(original);
+    dirtyRef.current=dirtyBeforeLive.current;setDirty(dirtyBeforeLive.current);
+  },[]);
   const editLive = useCallback((fn: (p: Project) => void, commit: boolean) => {
     const current = projectRef.current;
     if (!current) return;
@@ -757,13 +923,18 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     fn(next);
     const invalid = nonFiniteNumberPath(next, current);
     if (invalid) { report(t("参数 {field} 不是有效数字，已保留修改前的状态。", { field: invalid })); return; }
-    if (!liveBaseline.current) liveBaseline.current = current;
+    if (!liveBaseline.current) {
+      if(commit && sameEdit(current,next))return;
+      dirtyBeforeLive.current=dirtyRef.current;
+      liveBaseline.current=current;
+    }
     projectRef.current = next;
     setProject(next);
     setDirty(true);
     if (commit) {
       const baseline = liveBaseline.current;
-      liveBaseline.current = null;
+      if(sameEdit(baseline,next)){cancelLive();return}
+      liveBaseline.current = null;lastEditAt.current=-Infinity;
       setHistory(h => [...h.slice(-49), baseline]);
       setFuture([]);
     }
@@ -792,10 +963,10 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
         edit(next => Object.assign(next, updated));
         if (action.type === "autoZoom") {
           const generated = updated.zooms.filter(z => z.origin === "automatic" && !previousZoomIds.has(z.id));
-          if (generated[0]) { setSelectedZoom(generated[0].id); setSelectedEffects([{kind:"zooms",id:generated[0].id}]); setSelectionDomain("effects"); setPanel("motion"); }
+          if (generated[0]) chooseEffect("zooms", generated[0].id);
           setToast(t("已为所选视频生成 {count} 个自动缩放，其他片段保持不变", {count: generated.length}));
         }
-        if (!updated.segments.some(s => s.id === selected)) setSelected(locate(updated, timeRef.current)?.segment.id || updated.segments[0]?.id || "");
+        if (action.type !== "autoZoom" && !updated.segments.some(s => s.id === selected)) setSelected(locate(updated, timeRef.current)?.segment.id || updated.segments[0]?.id || "");
         pause();
         seek(trimEdge ? trimPreviewTime(updated, String(action.segmentId), trimEdge) : Math.min(timeRef.current, totalDuration(updated)));
       });
@@ -977,30 +1148,65 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       setBusy("");
     }
   }
+  const trimLiveBaseline = useRef<Project | null>(null);
+  function trimLive(start: number, end: number, edge: "start" | "end") {
+    const p = projectRef.current;
+    if (!p || !selected) return;
+    const base = trimLiveBaseline.current ?? p;
+    const seg = base.segments.find((s) => s.id === selected);
+    if (!seg) return;
+    const maxDur = resolveSource(base, seg).duration;
+    const minSpan = Math.min(seg.sourceDuration, seg.playbackRate / base.fps);
+    const clampedStart = Math.max(0, Math.min(start, maxDur - minSpan));
+    const clampedEnd = Math.max(clampedStart + minSpan, Math.min(end, maxDur));
+    if (!trimLiveBaseline.current) trimLiveBaseline.current = cloneProject(base);
+    pause();
+    const next = retainTracks(
+      base,
+      trimTimelineSegment(base, selected, clampedStart, clampedEnd, edge === "start"),
+    );
+    projectRef.current = next;
+    setProject(next);
+    setDirty(true);
+    seek(trimPreviewTime(next, selected, edge));
+  }
   function trim(start: number, end: number, edge: "start" | "end") {
-    if (!currentSegment || !project) return;
+    const base = trimLiveBaseline.current ?? projectRef.current;
+    trimLiveBaseline.current = null;
+    const seg = base?.segments.find((s) => s.id === selected);
+    if (!seg || !base) return;
+    const maxDur = seg.freeze ? seg.sourceStart + 3600 : resolveSource(base, seg).duration;
+    const minSpan = Math.min(seg.sourceDuration, seg.playbackRate / base.fps);
+    const clampedStart = Math.max(0, Math.min(start, maxDur - minSpan));
+    const clampedEnd = Math.max(clampedStart + minSpan, Math.min(end, maxDur));
     if (
-      !Number.isFinite(start) ||
-      !Number.isFinite(end) ||
-      start < 0 ||
-      end > resolveSource(project, currentSegment).duration ||
-      end - start + 1e-9 < Math.min(currentSegment.sourceDuration,currentSegment.playbackRate/project.fps)
+      !Number.isFinite(clampedStart) ||
+      !Number.isFinite(clampedEnd) ||
+      clampedEnd - clampedStart + 1e-9 < minSpan
     ) {
       report(t("裁短范围必须位于素材时长内，且至少保留一帧"));
       return;
     }
+    const anchorEnd = edge === "start";
     if (native) {
+      projectRef.current = base;
       void nativeEdit({
         type: "trim",
         segmentId: selected,
-        sourceStart: start,
-        sourceEnd: end,
-      }, edge);
+        sourceStart: clampedStart,
+        sourceEnd: clampedEnd,
+        anchorEnd,
+      }, edge, base);
       return;
     }
-    edit((p) => Object.assign(p, retainTracks(p,trimTimelineSegment(p, selected, start, end))));
+    const next = retainTracks(base, trimTimelineSegment(base, selected, clampedStart, clampedEnd, anchorEnd));
+    projectRef.current = next;
+    setProject(next);
+    setHistory((h) => [...h.slice(-49), base]);
+    setFuture([]);
+    setDirty(true);
     pause();
-    seek(trimPreviewTime(projectRef.current!, selected, edge));
+    seek(trimPreviewTime(next, selected, edge));
   }
   function applyPreset(name: string) {
     if (!project) return;
@@ -1023,22 +1229,28 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       } catch (e) {
         report(e);
       }
-    } else
+    } else {
+      const found = STAGE_THEME_PRESETS.find((item) => item.id === name);
       edit((p) => {
-        p.canvas = {
-          aspectRatio: "16:9",
-          background:
-            name === "dark"
-              ? "#242a30"
-              : name === "warm"
-                ? "linear-gradient(135deg, #eed9bd, #d9b8af)"
-                : "#e8edea",
-          padding: name === "minimal" ? 24 : 70,
-          cornerRadius: name === "minimal" ? 0 : 18,
-          shadow: 24,
-          frameStyle: name === "minimal" ? "none" : "windowLight",
-        };
+        if (found) {
+          p.canvas = { ...p.canvas, ...found.canvas };
+        } else {
+          p.canvas = {
+            aspectRatio: "16:9",
+            background:
+              name === "dark"
+                ? "#242a30"
+                : name === "warm"
+                  ? "linear-gradient(135deg, #eed9bd, #d9b8af)"
+                  : "#e8edea",
+            padding: name === "minimal" ? 24 : 70,
+            cornerRadius: name === "minimal" ? 0 : 18,
+            shadow: 24,
+            frameStyle: name === "minimal" ? "none" : "windowLight",
+          };
+        }
       });
+    }
     setPresetOpen(false);
   }
   function undo() {
@@ -1050,7 +1262,6 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     setHistory((h) => h.slice(0, -1));
     setDirty(true);
     pause();
-    setSelected(restored.segments.some(s => s.id === selected) ? selected : restored.segments[0]?.id || "");
     setPreviewMode(totalDuration(restored) > 0 ? "timeline" : "live");
   }
   function redo() {
@@ -1061,7 +1272,6 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     setFuture((f) => f.slice(1));
     setDirty(true);
     pause();
-    setSelected(future[0].segments.some(s => s.id === selected) ? selected : future[0].segments[0]?.id || "");
     setPreviewMode(totalDuration(future[0]) > 0 ? "timeline" : "live");
   }
   useEffect(() => {
@@ -1071,13 +1281,16 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     }
   }, [project, effectGesture]);
   function pause() {
+    setWaitForLayers(false);
     playbackClock.stop();
     setTime(timeRef.current);
     if (gpuEnabled) void invoke("gpu_preview_pause").catch(() => {});
     setPlaying(false);
     playingRef.current = false;
   }
+  const [seekVersion, setSeekVersion] = useState(0);
   function seek(t: number) {
+    setSeekVersion(v => v + 1);
     hoverPreview.cancel({restore:false});
     setPreviewMode("timeline");
     const p = projectRef.current;
@@ -1093,26 +1306,58 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     }
   }
   togglePlayRef.current = () => void togglePlay();
-  useEffect(() => {
-    // Null tells the monitor there is nothing to show (it then goes black, not white).
-    // Drags change the project every frame; the monitor only needs the settled result.
-    if (!monitorOpen) return;
-    const timer = setTimeout(() => void emitTo("monitor", "monitor-project", monitorSnapshot(project)), 100);
-    return () => clearTimeout(timer);
-  }, [monitorOpen, project]);
   async function togglePlay() {
     setPreviewMode("timeline");
     if (!projectRef.current || !gpuEnabled) return;
     if (playingRef.current) { pause(); return; }
+    if(waitForLayers){setWaitForLayers(false);return}
+    if(!layersReady && (behind.required || nestedRequired || gpuPreview.acceptedTrack)){
+      if(behind.failed)behind.retry();
+      if(nestedFailed) retryNested();
+      setWaitForLayers(true);setToast(t("正在准备图文层，完成后播放"));
+      return;
+    }
+    startPlayback();
+  }
+  function startPlayback(){
+    if(!projectRef.current || playingRef.current)return;
     playingRef.current = true;
     setPlaying(true);
-    seek(timeRef.current >= totalDuration(projectRef.current) - 0.03 ? 0 : timeRef.current);
+    const wr = workRangeRef.current;
+    if (wr) {
+      const startAt =
+        timeRef.current < wr.start - 0.02 || timeRef.current >= wr.end - 0.03
+          ? wr.start
+          : timeRef.current;
+      seek(startAt);
+    } else {
+      seek(timeRef.current >= totalDuration(projectRef.current) - 0.03 ? 0 : timeRef.current);
+    }
   }
   // While the GPU preview plays, its clock moves the playhead.
   useEffect(() => {
     if (!gpuEnabled) return;
-    const unsubscribe=playbackClock.subscribe(()=>{timeRef.current=playbackClock.getSnapshot();});
-    const off = listen<{ session:number; time:number; playing:boolean }>("gpu-preview-time", event => {
+    const unsubscribe=playbackClock.subscribe(()=>{
+      const now = playbackClock.getSnapshot();
+      timeRef.current = now;
+      const wr = workRangeRef.current;
+      if (playingRef.current && wr && now >= wr.end - 0.008) {
+        pause();
+        seek(wr.end);
+        return;
+      }
+      if (!playingRef.current || dragCommit.current) return;
+      const scroller = timelineRef.current;
+      if (!scroller || scroller.clientWidth <= 0) return;
+      const x = now * ppsRef.current;
+      const viewLeft = scroller.scrollLeft;
+      const viewRight = viewLeft + scroller.clientWidth;
+      if (x > viewRight - 24 || x < viewLeft) {
+        scroller.scrollLeft = Math.max(0, x - scroller.clientWidth * 0.15);
+        sampleTimelineScroll();
+      }
+    });
+    const off = listen<PlaybackSample>("gpu-preview-time", event => {
       if (playingRef.current && playbackClock.update(event.payload)) {
         setTime(event.payload.time);
         playingRef.current=false;
@@ -1122,6 +1367,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     return () => { playbackClock.stop(); unsubscribe(); void off.then(f => f()); };
   }, [gpuEnabled,playbackClock]);
   function applyProject(p: Project, path = "", mediaUrl?: string) {
+    migrateMarkers(p);
     editorGeneration.current++;
     resetExportSelection();
     setPreviewMode("timeline");
@@ -1133,10 +1379,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     dirtyRef.current = false;
     setHistory([]);
     setFuture([]);
-    setTime(0);
-    timeRef.current = 0;
-    setSelected(p.segments[0]?.id || "");
-    setSelectedZoom("");
+    restoreTimelineView(p, p.timelineLibrary?.activeId ? timelineView(p) : undefined);
     if (mediaUrl) mediaUrls.current.set(p.sourcePath, mediaUrl);
     if (!native) void Promise.all(projectSources(p).map(async source => {
       if (mediaUrls.current.has(source.sourcePath)) return;
@@ -1145,6 +1388,9 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     })).then(() => setBrowserMedia(value => value + 1)).catch(report);
   }
   function appendRecording(take: Project, beforeSegmentId?: string, at?: number): Promise<void> {
+    // Resolve the recording on its own clock before merging a reused source.
+    take = cloneProject(take);
+    migrateMarkers(take);
     const generation = editorGeneration.current;
     const work = appendQueue.current.catch(() => {}).then(async () => {
       setAppendBusy(true);
@@ -1163,9 +1409,10 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
               const offset=videoDuration(baseline);
               const block=merged.segments.splice(baseline.segments.length);
               for(const s of block) if(s.start!=null)s.start=Math.max(0,s.start-offset);
-              insertBlock(merged,block,target,rippleInsert,additions,offset);
+              insertBlock(merged,block,target,rippleInsert,additions,offset,baseline.markers.length);
             }
           }
+          migrateMarkers(merged);
           return merged;
         }, (merged, baseline) => {
           if (generation !== editorGeneration.current) throw Error(t("工程已切换，录制仍保存在原项目素材列表"));
@@ -1255,7 +1502,50 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     take.segments[0].sourceId = asset.id;
     await appendRecording(take, beforeSegmentId, at);
   }
+  const replacementTarget:MediaTarget|undefined = selectedClipIds.length===1 && !selectedEffects.length ? {kind:"main",id:selectedClipIds[0]} :
+    !selectedClipIds.length && selectedEffects.length===1 && selectedEffects[0].kind==="stickers" ? {kind:"overlay",id:selectedEffects[0].id} : undefined;
+  async function mediaAction(target:MediaTarget,action:"move"|"copy"|"independent"|"replace",at?:number,replacement?:string){
+    const p=projectRef.current;
+    if(!p)return;
+    pause();
+    try{
+      const next=cloneProject(p);
+      let selected=target;
+      if(action==="independent")independentMedia(next,target);
+      else if(action==="replace")replaceMedia(next,target,replacement!);
+      else selected=transferMedia(next,target,action==="copy",rippleInsert,at);
+      const range=clipRanges(next.segments).find(r=>r.segment.id===selected.id);
+      const overlay=next.stickers?.find(s=>s.id===selected.id);
+      const start=range?.start??overlay?.start??0, length=range?range.end-range.start:overlay?.duration||0;
+      const impact=mediaImpact(p,next);
+      if(action!=="independent"){
+        const text=[selected.kind==="main"?t("主轨"):t("叠加"),start.toFixed(2)+" s · "+length.toFixed(2)+" s",t("移动 {moved} 个片段，影响 {transitions} 个转场、{links} 个关联对象，其中 {masks} 个遮罩。",impact),
+          action==="replace"?t("从新素材起点取样，长度不足时缩短片段。"):
+          action==="copy"?t("副本默认静音。"):
+          selected.kind==="main"?t("主轨使用舞台布局，叠加专属背景处理不生效。"):t("原位留空，关联效果保留在时间轴，请检查遮罩。")].join(" · ");
+        if(!await new Promise<boolean>(resolve=>setMaterialConfirmation({text,media:true,resolve})))return;
+      }
+      if(projectRef.current!==p)throw Error(t("时间轴已改变，请重试"));
+      lastEditAt.current=-Infinity;
+      edit(doc=>Object.assign(doc,next));
+      lastEditAt.current=-Infinity;
+      setSelected(selected.kind==="main"?selected.id:"");
+      if(selected.kind==="overlay"){
+        setSelectionDomain("effects");chooseEffect("stickers",selected.id);
+      }else setPanel("selection");
+      seek(start);
+    }catch(error){report(error);}
+  }
   async function insertLibraryItem(id: string, beforeSegmentId?: string, at?:number) {
+    const asset=projectRef.current?.mediaAssets?.find(a=>a.id===id);
+    if(asset){
+      const start=at??timeRef.current;
+      if(asset.kind==="audio")return placeAsset(id,start);
+      let clip="";
+      edit(p=>{clip=insertImage(p,asset.sourcePath,start,rippleInsert);});
+      if(clip){pause();setSelected(clip);setPanel("selection");seek(start);}
+      return;
+    }
     if (projectRef.current && projectSources(projectRef.current).some(source => source.id === id)) {
       await appendSourceAsset(id, beforeSegmentId, at); return;
     }
@@ -1267,7 +1557,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     await appendRecording(incoming, beforeSegmentId, at);
   }
   const libraryDrop = useLibraryDrop(project?.segments || [], pps, timelineRef, appendBusy || libraryBusy, insertLibraryItem, report, previewStageRef,
-    (id, folderId) => { if (projectRef.current) edit(p => { Object.assign(p, moveToFolder(p, [id], folderId)); }); });
+    (id, folderId) => { if (projectRef.current) edit(p => { Object.assign(p, moveToFolder(p, [id], folderId)); }); }, placeOverlay);
   // Keyed by source ids rather than the source list: every edit produces a new list,
   // and restarting this loop per edit re-read takes that were already in flight.
   const timelineSourceIds = useMemo(() => sources.map(source => source.id).join("|"), [sources]);
@@ -1306,7 +1596,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   // Rebuilt only when the library's inputs change; a fresh list every render made the
   // library re-sort and re-render its rows on each playback frame.
   const libraryItems: LibraryItem[] = useMemo(() => [
-    ...sources.map(source => ({ id: source.id, name: source.name, duration: source.duration,
+    ...sources.filter(source=>!source.imageAssetId).map(source => ({ id: source.id, name: source.name, duration: source.duration,
       kind: "video" as const, folderId: folderOf(project, source.id, source.libraryKind === "timeline" ? TIMELINES_FOLDER
         : source.libraryKind === "recording" || workspace.recordings.some(take => take.id === source.id) ? RECORDINGS_FOLDER : null),
       onOpen: source.libraryKind === "timeline" ? () => editTimelineObject(source.id) : undefined,
@@ -1317,7 +1607,9 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
         ? timelineCovers[source.id] ?? frameAt?.(source.id,0,true) ?? mediaPreviews[source.sourcePath]?.thumbnails[0]
         : mediaPreviews[source.sourcePath]?.thumbnails[0],
       onAppend: () => appendSourceAsset(source.id),
-      usedCount: project?.segments.filter(segment => (segment.sourceId || project.id) === source.id).length,
+      onOverlay: () => placeOverlay(source.id),
+      onReplace: replacementTarget ? ()=>mediaAction(replacementTarget,"replace",undefined,source.id) : undefined,
+      usedCount: (project?.segments.filter(segment => (segment.sourceId || project.id) === source.id).length || 0) + (project?.stickers?.filter(s => s.mediaSourceId === source.id).length || 0),
       onRename: (name: string) => renameMaterial(source.id, name), onDelete: () => deleteMaterial(source.id),
       onProperties: () => mediaProperties(source.sourcePath, { name: source.name, duration: source.duration, width: source.width, height: source.height, fps: native ? source.fps : undefined }),
     })),
@@ -1327,6 +1619,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       duration: takePreviews[take.projectPath]?.project.duration, thumbnail: takePreviews[take.projectPath]?.thumbnail,
       onRename: (name: string) => renameMaterial(take.id, name), onDelete: () => deleteMaterial(take.id),
       onAppend: () => insertLibraryItem(`take-${take.id}`),
+      onOverlay: () => placeOverlay(`take-${take.id}`),
       onProperties: async () => {
         const loaded = await invoke<Project>("open_project", { path: take.projectPath });
         return mediaProperties(loaded.sourcePath, { name: take.name });
@@ -1336,16 +1629,18 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       id: asset.id, name: asset.name, kind: asset.kind, folderId: folderOf(project, asset.id),
       duration: asset.kind === "audio" ? asset.duration : undefined,
       thumbnail: asset.kind === "image" && native ? convertFileSrc(asset.sourcePath) : undefined,
-      usedCount: asset.kind === "image" ? (project?.stickers || []).filter(sticker => sticker.sourcePath === asset.sourcePath).length
+      usedCount: asset.kind === "image" ? (project?.stickers || []).filter(sticker => sticker.sourcePath === asset.sourcePath).length + (project?.segments||[]).filter(s=>project?.sources?.some(a=>a.id===s.sourceId&&a.imageAssetId===asset.id)).length
         : ((project?.music as { assetId?: string }[] | undefined) || []).filter(clip => clip.assetId === asset.id).length,
-      onAppend: () => placeAsset(asset.id, timeRef.current),
+      onAppend: () => asset.kind==="image"?insertLibraryItem(asset.id):placeAsset(asset.id,timeRef.current),
+      onOverlay: asset.kind==="image"?()=>placeOverlay(asset.id):undefined,
+      onReplace: asset.kind==="image" && replacementTarget ? ()=>mediaAction(replacementTarget,"replace",undefined,asset.id) : undefined,
       onRename: async (name: string) => edit(p => { Object.assign(p, renameMediaAsset(p, asset.id, name)); }),
       onDelete: async () => edit(p => { Object.assign(p, removeMediaAsset(p, asset.id)); }),
       onReveal: native ? () => invoke<void>("reveal_path", { path: asset.sourcePath }) : undefined,
       onProperties: () => mediaProperties(asset.sourcePath, { name: asset.name, duration: asset.duration, width: asset.width, height: asset.height }),
     })),
   // Handlers read the latest project through refs, so the list only tracks its visible inputs.
-  ], [sources, workspace.recordings, project, mediaPreviews, timelineCovers, takePreviews, native]);
+  ], [sources, workspace.recordings, project, mediaPreviews, timelineCovers, takePreviews, native, replacementTarget?.kind,replacementTarget?.id,rippleInsert]);
   /** Library edits need a project; an empty editor gets an empty one (through the same path as a first recording). */
   async function ensureProject(): Promise<Project> {
     if (projectRef.current) return projectRef.current;
@@ -1367,7 +1662,38 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     void editLibrary(p => { setObjectColors(p,ids,color); return p; }).catch(report);
   }
   /** Image assets become stickers, audio assets become music clips, at `at` seconds. */
-  async function placeAsset(assetId: string, at: number) {
+  async function placeOverlay(id:string, at=timeRef.current, point?:{x:number;y:number}) {
+    if (projectRef.current?.mediaAssets?.some(a=>a.id===id)) return placeAsset(id,at,point);
+    const take = workspace.recordings.find(r=>`take-${r.id}`===id);
+    if (take) {
+      const generation = editorGeneration.current;
+      const recording = await invoke<Project>("open_project",{path:take.projectPath});
+      if (generation !== editorGeneration.current) throw Error(t("工程已切换，已取消插入素材"));
+      await ensureProject();
+      await editLibrary(p=>addLibraryVideo(p,recording));
+      id = projectRef.current?.sources?.find(s=>s.sourcePath===recording.sourcePath)?.id || recording.id;
+    }
+    const p = projectRef.current;
+    if (!p) return;
+    const source = projectSources(p).find(s=>s.id===id);
+    if (!source || !(source.duration>0)) throw Error(t("素材已移除或工程已切换，请重新拖入"));
+    assertTimelineInsertion(p,id);
+    const start = Math.max(0,at);
+    const sticker = {...makeSticker("",start,start+source.duration,p.stickers?.length||0),
+      ...point, duration:source.duration, mediaSourceId:id, mediaMuted:true, animation:"none",
+      backdropBlur:0, borderWidth:1, borderColor:"#8493A8"};
+    pause();
+    edit(next=>{
+      if (!next.sources?.length) Object.assign(next,promote(next));
+      next.stickers=[...(next.stickers||[]),sticker];
+    });
+    seek(start);
+    if(sourceHasSound(p,id))setToast(t("已添加叠加画面，实例原声默认静音"));
+    setCollapsedTracks(v=>({...v,stickers:false}));
+    setSelectionDomain("effects"); setSelectedClips([]); setPrimarySelected("");
+    chooseEffect("stickers",sticker.id);
+  }
+  async function placeAsset(assetId: string, at: number, point?:{x:number;y:number}) {
     const p = projectRef.current;
     const asset = p?.mediaAssets?.find(item => item.id === assetId);
     if (!p || !asset) return;
@@ -1375,9 +1701,10 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     if (asset.kind === "image") {
       const sticker = makeSticker(asset.sourcePath, start, Math.max(start + 5, totalDuration(p)), p.stickers?.length || 0);
       sticker.duration = 5;
+      if (point) Object.assign(sticker,point);
       edit(next => { next.stickers = [...(next.stickers || []), sticker]; });
       setSelectionDomain("effects"); setSelectedClips([]); setPrimarySelected("");
-      setSelectedEffects([{ kind: "stickers", id: sticker.id }]); setSelectedEffectId(sticker.id); setPanel("sticker");
+      chooseEffect("stickers",sticker.id);
       return;
     }
     addMusicClip(asset, start);
@@ -1389,12 +1716,17 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     edit(next => { next.music = [...(next.music || []), clip]; });
     setCollapsedTracks(value => ({ ...value, music: false }));
     setSelectionDomain("effects"); setSelectedClips([]); setPrimarySelected("");
-    setSelectedEffects([{ kind: "music", id: clip.id }]); setSelectedEffectId(clip.id); setPanel("sound");
+    chooseEffect("music",clip.id);
   }
   type ImportedMedia = { kind: "video" | "audio" | "image"; name: string; sourcePath: string; duration: number; width: number; height: number; project?: Project | null };
   /** Copy dropped files into the project and place them by drop zone. */
-  async function importFiles(paths: string[], zone: Exclude<DropZone, null>, folderId: string | null, clientX: number) {
+  async function importFiles(paths: string[], zone: Exclude<DropZone, null>, folderId: string | null, clientX: number, clientY?:number) {
     if (!paths.length) return;
+    const overlay=zone==="preview" || (clientY!==undefined && !!document.elementFromPoint(clientX,clientY)?.closest('[data-track-kind="stickers"]'));
+    const rect=zone==="preview" && previewStageRef.current?.querySelector(".video-canvas")?.getBoundingClientRect();
+    const point=rect && rect.width && rect.height && clientY!==undefined ? {
+      x:Math.max(0,Math.min(1,(clientX-rect.left)/rect.width)),y:Math.max(0,Math.min(1,(clientY-rect.top)/rect.height)),
+    }:undefined;
     setBusy(t("正在复制素材…"));
     try {
       const result = await invoke<{ imported: ImportedMedia[]; skipped: string[] }>("import_media_files", { paths });
@@ -1426,9 +1758,10 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
           const added = projectRef.current?.sources?.find(source => source.sourcePath === video.sourcePath);
           if (!added) continue;
           const target = zone === "timeline" ? libraryInsertion(projectRef.current!.segments, dropTime) : undefined;
-          await appendSourceAsset(added.id, target?.beforeSegmentId,target?.time);
+          if (overlay) await placeOverlay(added.id,dropTime,point);
+          else await appendSourceAsset(added.id, target?.beforeSegmentId,target?.time);
         }
-        for (const id of assetIds) await placeAsset(id, dropTime);
+        for (const id of assetIds) if(!overlay)await insertLibraryItem(id,undefined,dropTime);else await placeAsset(id, dropTime,point);
       }
       const reused = result.imported.filter(item => (item as { reused?: boolean }).reused).length;
       setToast(t("已导入 {count} 个素材", { count: result.imported.length })
@@ -1438,8 +1771,6 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     finally { setBusy(""); }
   }
   const [fileDropHint, setFileDropHint] = useState<{ time: number; label: string } | null>(null);
-  const ppsRef = useRef(pps);
-  ppsRef.current = pps;
   // Native file drops: show the target zone while dragging, import on drop.
   const importFilesRef = useRef(importFiles);
   importFilesRef.current = importFiles;
@@ -1462,13 +1793,14 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       if (payload.type !== "drop" && target.zone === "timeline" && el && projectRef.current) {
         const kind = fileDropKind(dragged);
         const time = Math.max(0, x - el.getBoundingClientRect().left + el.scrollLeft) / ppsRef.current;
-        const at = kind === "video" ? libraryInsertion(projectRef.current.segments, time).time : Math.min(time, totalDuration(projectRef.current));
-        setFileDropHint({ time: at, label: kind === "video" ? t("插入视频") : kind === "image" ? t("插入贴图") : kind === "audio" ? t("插入音乐") : t("插入素材") });
+        const overlay=!!document.elementFromPoint(x,payload.position.y/(window.devicePixelRatio||1))?.closest('[data-track-kind="stickers"]');
+        const at = kind === "video" && !overlay ? libraryInsertion(projectRef.current.segments, time).time : time;
+        setFileDropHint({ time: at, label: overlay && kind!=="audio" ? t("叠加到画面") : kind === "video" ? t("插入视频") : kind === "image" ? t("插入贴图") : kind === "audio" ? t("插入音乐") : t("插入素材") });
       } else setFileDropHint(null);
       if (payload.type === "drop") {
         delete document.documentElement.dataset.fileDrop;
         setFileDropHint(null);
-        if (target.zone) void importFilesRef.current(payload.paths, target.zone, target.folderId, payload.position.x / (window.devicePixelRatio || 1));
+        if (target.zone) void importFilesRef.current(payload.paths, target.zone, target.folderId,x,payload.position.y/(window.devicePixelRatio||1));
         return;
       }
       if (target.zone) document.documentElement.dataset.fileDrop = target.zone;
@@ -1529,6 +1861,8 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     const ids = resolveLibraryDeletionIds(requestedIds, [...knownSources.map(source => source.id), ...(projectRef.current?.mediaAssets || []).map(asset => asset.id)], workspace.recordings.map(take => take.id));
     if (!ids.length) return;
     const library = projectRef.current?.timelineLibrary;
+    if ([projectRef.current,library?.main,...(library?.objects.map(o=>o.content)||[])].some(doc=>doc?.stickers?.some(s=>ids.includes(s.mediaSourceId||""))))
+      throw Error(t("素材仍被叠加画面引用，请先移除引用"));
     if (library && (ids.includes(library.activeId || "") || [...library.objects.map(object => object.content), library.main]
       .some(content => content?.segments?.some(segment => ids.includes(segment.sourceId || ""))))) {
       throw Error(t("素材仍被已保存的时间轨道引用，请先移除引用"));
@@ -1594,7 +1928,14 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   function trimSegmentById(id: string, edge: "start" | "end", direction: number) {
     const p = projectRef.current, s = p?.segments.find(item => item.id === id); if (!p || !s) return;
     const minimum = Math.min(s.sourceDuration,s.playbackRate/(p.fps || 30));
-    const step = direction * s.playbackRate / (p.fps || 30), limit = resolveSource(p, s).duration;
+    const step = direction * s.playbackRate / (p.fps || 30), limit = s.freeze ? s.sourceStart + 3600 : resolveSource(p, s).duration;
+    if (s.freeze) {
+      const end = s.sourceStart + s.sourceDuration;
+      const left = edge === "start" ? Math.max(end - 3600, Math.min(end - minimum, s.sourceStart + step)) : s.sourceStart;
+      const right = edge === "end" ? Math.max(left + minimum, Math.min(limit, end + step)) : end;
+      edit(next => Object.assign(next, retainTracks(next, trimTimelineSegment(next, id, left, right, edge === "start"))));
+      return;
+    }
     const sourceStart = edge === "start" ? Math.max(0, Math.min(s.sourceStart + s.sourceDuration - minimum, s.sourceStart + step)) : s.sourceStart;
     const sourceEnd = edge === "end" ? Math.max(sourceStart + minimum, Math.min(limit, s.sourceStart + s.sourceDuration + step)) : s.sourceStart + s.sourceDuration;
     edit(next => Object.assign(next, retainTracks(next,trimTimelineSegment(next, id, sourceStart, sourceEnd))));
@@ -1620,7 +1961,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     const result = await invoke<{ project: Project; projectPath: string; deleted: number; bytes: number; failures: string[] }>("cleanup_project_resources", { project: projectRef.current, token: overview.token, ids });
     pause(); projectRef.current = result.project; setProject(result.project); setProjectPath(result.projectPath);
     setHistory([]); setFuture([]); effectClipboard.current = null; timelineClipboard.current = null; liveBaseline.current = null;
-    setGapId(""); setSelectedClips([]); setPrimarySelected(""); setSelectedEffects([]); setSelectedZoom(""); setSelectedEffectId("");
+    setSelected("");
     setDirty(false); dirtyRef.current = false;
     return result;
   }
@@ -1760,8 +2101,38 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
+  function insertFreezeFrameAtPlayhead(freezeDuration = 2.0) {
+    const p = projectRef.current;
+    if (!p || duration <= 0) return;
+    if (isTrackLocked(p, "video")) {
+      setToast(t("主画面轨道已锁定，点击左侧锁图标解锁后可编辑"));
+      return;
+    }
+    pause();
+    const at = Math.max(0, Math.min(totalDuration(p), timeRef.current));
+    if (native) {
+      void nativeEdit({ type: "freezeFrame", time: at, duration: freezeDuration });
+      setToast(t("已插入 {seconds} 秒定格帧", { seconds: freezeDuration }));
+      return;
+    }
+    try {
+      const next = insertFreezeFrame(p, at, freezeDuration);
+      projectRef.current = next;
+      setProject(next);
+      setHistory((h) => [...h.slice(-49), p]);
+      setFuture([]);
+      setDirty(true);
+      setToast(t("已插入 {seconds} 秒定格帧", { seconds: freezeDuration }));
+    } catch (error) {
+      report(error);
+    }
+  }
   function split() {
     if (!project) return;
+    if (isTrackLocked(project, "video")) {
+      setToast(t("主画面轨道已锁定，点击左侧锁图标解锁后可编辑"));
+      return;
+    }
     const loc = locate(project, timeRef.current);
     if (!loc) return;
     const delta = loc.source - loc.segment.sourceStart;
@@ -1780,7 +2151,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
         {
           ...s,
           id, start: undefined,
-          sourceStart: s.sourceStart + delta,
+          sourceStart: s.freeze ? s.sourceStart : s.sourceStart + delta,
           sourceDuration: s.sourceDuration - delta,
         },
       );
@@ -1789,15 +2160,91 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     setSelected(id);
     pause();
   }
-  function removeSegment(ripple = false) {
+  function atomicEdit(fn: (p: Project) => void) {
+    lastEditAt.current = -Infinity;
+    edit(fn);
+    lastEditAt.current = -Infinity;
+  }
+  function openKeys(){pause();setPanel("keys");setTextMenu(null);setEditingSubtitle(null)}
+  function openText(tab: TextTab) {
+    // An inactive list must never receive a destructive command.
+
+    setPanel("text"); setTextTab(tab); setTextMenu(null);
+    setMarkerActive(tab === "bookmarks");
+    setEditingSubtitle(null);
+  }
+  function selectText(tab: TextTab, ids: string[], anchor?: string) {
+    if (tab === "subtitles" && ids.length && isTrackLocked(projectRef.current, "subtitles")) return;
+    textAnchor.current[tab] = anchor ?? ids.at(-1);
+    setMarkerActive(tab === "bookmarks");
+    setGapId(""); setSelectedTransition("");
+    if (tab === "bookmarks") { setSelected(""); setMarkerActive(true); setMarkerSelection(ids); return; }
+    setMarkerSelection([]); setSelectedZoom("");
+    setSelectionDomain("effects"); setSelectedClips([]); setPrimarySelected("");
+    setSelectedEffects(ids.map(id => ({ kind: "subtitles", id })));
+    setSelectedEffectId(ids.at(-1) ?? "");
+    effectAnchor.current = ids.length ? { kind: "subtitles", id: textAnchor.current.subtitles! } : null;
+  }
+  function convertSelectedText(from: TextTab, ids: string[], keep: boolean) {
+    const before = projectRef.current;
+    if (!before || !ids.length) return;
+    pause();
+    let targets: string[] = [];
+    atomicEdit(p => { targets = convertText(p, from, ids, keep, lastMarkerColor); });
+    if (!targets.length || projectRef.current === before) return;
+    const tab = from === "bookmarks" ? "subtitles" : "bookmarks";
+    openText(tab);
+    selectText(tab, targets);
+    setTextQueries(q => ({ ...q, [tab]: "" }));
+    setTextFocus({ tab, id: targets[0], revealOnly: true });
+  }
+  async function confirmTextDelete(tab: TextTab, count: number) {
+    if (count <= 1) return true;
+    const message = tab === "bookmarks" ? t("删除选中的 {count} 个书签？", { count }) : t("删除选中的 {count} 条字幕？", { count });
+    return native ? ask(message, { title: t("确认删除"), kind: "warning", okLabel: t("删除"), cancelLabel: t("取消") }) : window.confirm(message);
+  }
+  async function deleteText(tab: TextTab, requested: string[], empty = false) {
+    const p = projectRef.current;
+    if (!p) return;
+    if (tab === "subtitles" && isTrackLocked(p, "subtitles")) return;
+    const available = new Set((tab === "bookmarks" ? p.markers : p.subtitles ?? []).map(item => item.id));
+    const ids = new Set((empty ? emptyTextIds(p, tab) : requested).filter(id => available.has(id)));
+    if (!ids.size || (!empty && !(await confirmTextDelete(tab, ids.size))) || projectRef.current !== p) return;
+    atomicEdit(next => {
+      if (tab === "bookmarks") next.markers = next.markers.filter(m => !ids.has(m.id));
+      else next.subtitles = (next.subtitles ?? []).filter(item => !ids.has(item.id));
+    });
+    selectText(tab, (tab === "bookmarks" ? markerSelection : subtitleSelection).filter(id => !ids.has(id)));
+    const message = tab === "bookmarks" ? t("已删除 {count} 个书签", { count: ids.size }) : t("已删除 {count} 条字幕", { count: ids.size });
+    setUndoNotice({ message, project: projectRef.current }); setToast(message);
+  }
+  async function removeSegment(ripple = false) {
     if (!project) return;
+    if(panel==="keys")return;
+    if (panel === "text" && textTab==="subtitles"){await deleteText("subtitles",subtitleSelection);return}
+    if (panel === "text" && textTab === "bookmarks") {
+      await deleteText("bookmarks", markerSelection);
+      return;
+    }
+    if ((selectedTransition || selectedGap) && isTrackLocked(project, "video")) return;
+    if (selectedTransition) { atomicEdit(p => setVideoTransition(p, selectedTransition, null)); setSelected(""); return; }
     if (selectedGap) {
-      edit(p => closeGap(p,selectedGap.id));
+      atomicEdit(p => closeGap(p,selectedGap.id));
       setGapId(""); pause(); seek(selectedGap.start); return;
     }
     const ids = selectionDomain === "effects" ? [] : selectedClipIds;
     if (!ids.length && !selectedEffects.length) return;
-    edit(p => {
+    if (!ids.length && subtitleSelection.length && subtitleSelection.length === selectedEffects.length) {
+      await deleteText("subtitles", subtitleSelection);
+      return;
+    }
+    const detached=(project.clipLinks??[]).filter(link=>ids.includes(link.clip) && !selectedEffects.some(x=>x.kind===link.kind&&x.id===link.id)).length;
+    if(detached || (subtitleSelection.length && ids.length+selectedEffects.length>1)){
+      const message=t("删除选中的 {count} 个对象？",{count:ids.length+selectedEffects.length})+(detached?"\n"+t("{count} 个关联对象将保留并解除关联，请检查遮罩位置。",{count:detached}):"");
+      const confirmed=native?await ask(message,{title:t("确认删除"),kind:"warning",okLabel:t("删除"),cancelLabel:t("取消")}):window.confirm(message);
+      if(!confirmed || projectRef.current!==project)return;
+    }
+    atomicEdit(p => {
       if (selectionDomain !== "clips") deleteSelectedEffects(p,selectedEffects);
       deleteClips(p,ids,ripple);
     });
@@ -1807,19 +2254,19 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const [allSubtitleStyles, setAllSubtitleStyles] = useState(false);
   useEffect(() => setAllSubtitleStyles(false), [selectedEffectId, project?.id, project?.timelineLibrary?.activeId]);
   const subtitleBaseline = useRef<Project | null>(null);
-  /** New subtitle at the playhead, selected and open for typing on the canvas. */
-  function addSubtitle() {
-    const p = projectRef.current;
-    if (!p) return;
-    const at = Math.max(0, timeRef.current);
-    const item = makeSubtitle(at, at + 3);
-    edit(next => { next.subtitles = [...((next.subtitles as Subtitle[] | undefined) || []), item]; });
-    pause(); seek(item.start + 0.01);
+  const [textFocus, setTextFocus] = useState<{ id: string; tab: "subtitles" | "bookmarks"; revealOnly?: boolean } | null>(null);
+  function addSubtitle() { insertAt(timeRef.current); }
+  function insertAt(at: number) {
+    if (!projectRef.current) return;
+    let id = projectRef.current.subtitles?.find(item => Math.abs(item.start - at) < 1e-6)?.id ?? "";
+    if (!id) atomicEdit(next => { id = insertSubtitleAt(next, at).id; });
+    if (!id) return;
+    pause();
+    seek(at);
     setCollapsedTracks(value => ({ ...value, subtitles: false }));
-    setSelectionDomain("effects"); setSelectedClips([]); setPrimarySelected("");
-    setSelectedEffects([{ kind: "subtitles", id: item.id }]); setSelectedEffectId(item.id);
-    setPanel("subtitle");
-    setEditingSubtitle(item.id);
+    openText("subtitles");
+    selectText("subtitles", [id]);
+    setTextFocus({ id, tab: "subtitles" });
   }
   /** Live canvas edits (typing, dragging) record one undo step when they finish. */
   function changeSubtitle(id: string, patch: { text?: string; x?: number; y?: number }, commit: boolean) {
@@ -1844,11 +2291,15 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   }
   async function importSrt() {
     try {
+      const original=projectRef.current,generation=editorGeneration.current;
+      if(!original)return;
       const path = await open({ multiple: false, filters: [{ name: t("SRT 字幕"), extensions: ["srt"] }] });
       if (!path || !projectRef.current) return;
       const items = parseSrt(await invoke<string>("read_srt_file", { path }));
+      if(generation!==editorGeneration.current || original.id!==projectRef.current?.id ||
+         original.timelineLibrary?.activeId!==projectRef.current?.timelineLibrary?.activeId)throw Error(t("时间轴已改变，请重试"));
       if (!items.length) { report(t("没有在文件中找到字幕")); return; }
-      edit(next => { next.subtitles = [...((next.subtitles as Subtitle[] | undefined) || []), ...items]; });
+      atomicEdit(next => { next.subtitles = [...((next.subtitles as Subtitle[] | undefined) || []), ...items]; });
       setToast(t("已导入 {count} 条字幕", { count: items.length }));
     } catch (error) { report(error); }
   }
@@ -1862,17 +2313,43 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       setToast(t("字幕已导出"));
     } catch (error) { report(error); }
   }
-  /** Make the subtitle track at export size and attach it to the project for this export. */
-  async function withSubtitleTrack(p: Project, width: number, height: number): Promise<Project> {
-    const next = cloneProject(p);
-    const list = await renderSubtitleTrack(next, width, height);
-    if (list) next.exportSubtitleTrack = list;
-    for (const object of timelineObjects(next)) {
-      const child = withoutDisabledTracks(objectProject(next, object.id));
-      const track = await renderSubtitleTrack(child, child.width, child.height);
-      if (track) Object.assign(object.content, { exportSubtitleTrack: track });
+
+  function addRedactionStyle(style: string) {
+    const p = projectRef.current;
+    if (!p) return;
+    const length = videoDuration(p);
+    if (length <= 0) return;
+    const at = Math.min(timeRef.current, Math.max(0, length - 0.2));
+    const base = makeRedaction(at, length);
+    const created =
+      style === "magnifier"
+        ? { ...base, style, shape: "circle" as const, target: "fixed" as const, x: 0.39, y: 0.32, width: 0.22, height: 0.36, intensity: 0.45 }
+        : { ...base, style };
+    edit((next) => {
+      next.redactions = [...(next.redactions || []), {...created,...followReference(next,at)}];
+    });
+    setCollapsedTracks((value) => ({ ...value, redactions: false }));
+    setSelectionDomain("effects");
+    setSelectedClips([]);
+    setPrimarySelected("");
+    chooseEffect("redactions",created.id);
+    setSelectedEffectId(created.id);
+    setPanel("redaction");
+  }
+  function trimSelectedClipAtPlayhead(edge: "start" | "end") {
+    const p = projectRef.current;
+    if (!p || !currentSegment) return;
+    const range = clipRanges(p.segments).find((r) => r.segment.id === currentSegment.id);
+    if (!range) return;
+    const localOffset = timeRef.current - range.start;
+    const clipDuration = currentSegment.sourceDuration / currentSegment.playbackRate;
+    if (localOffset <= 0.02 || localOffset >= clipDuration - 0.02) return;
+    const sourceAt = currentSegment.sourceStart + localOffset * currentSegment.playbackRate;
+    if (edge === "start") {
+      trim(sourceAt, currentSegment.sourceStart + currentSegment.sourceDuration, "start");
+    } else {
+      trim(currentSegment.sourceStart, sourceAt, "end");
     }
-    return next;
   }
   /** Track "+" buttons: a default item at the playhead, selected for editing. */
   async function addTrackItem(kind: EffectKind) {
@@ -1885,9 +2362,10 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     let item: { id: string } | null = null;
     try {
       if (kind === "screenMotions") item = makeScreenMotion(at, length);
-      else if (kind === "redactions") item = makeRedaction(at, length);
+      else if (kind === "redactions") item = Object.assign(makeRedaction(at,length),followReference(p,at));
       else if (kind === "cameraMotions") item = makeCameraMotion(at, length, { ...modelDefaults.camera, ...p.camera });
       else if (kind === "subtitles") { addSubtitle(); return; }
+      else if (kind === "overlays") { item = Object.assign(makeCallout(at,length,"arrow"),followReference(p,at)); }
       else if (kind === "music") {
         if (!native) { report(t("素材导入需要 Windows 桌面应用")); return; }
         const picked = await open({ multiple: true, filters: [{ name: t("音频"), extensions: ["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "m4s"] }] });
@@ -1911,9 +2389,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     });
     setCollapsedTracks(value => ({ ...value, [kind]: false }));
     setSelectionDomain("effects"); setSelectedClips([]); setPrimarySelected("");
-    setSelectedEffects([{ kind, id: created.id }]);
-    setSelectedEffectId(created.id);
-    setPanel(({ screenMotions: "screen3d", cameraMotions: "camera", stickers: "sticker", redactions: "redaction", music: "sound", subtitles: "subtitle" } as const)[kind]);
+    chooseEffect(kind,created.id);
   }
   function addZoom() {
     if (!project) return;
@@ -1934,24 +2410,40 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     };
     edit((p) => p.zooms.push(z));
     setSelectionDomain("effects"); setSelectedClips([]); setPrimarySelected("");
-    setSelectedEffects([{kind:"zooms",id:z.id}]); effectAnchor.current = {kind:"zooms",id:z.id};
-    setSelectedZoom(z.id);
-    setPanel("motion");
+    chooseEffect("zooms",z.id);
     pause();
     setTimeout(() => seek(z.start + Math.min(z.transition, z.duration)), 0);
   }
-  function addMarker(at = timeRef.current) {
-    if (!project) return;
-    const loc = locate(project, Math.max(0, Math.min(at, totalDuration(project) - 0.0001)));
-    if (loc)
-      edit((p) =>
-        p.markers.push({
-          id: uid(),
-          sourceTime: loc.source,
-          sourceId: loc.segment.sourceId,
-          number: p.markers.length + 1,
-        }),
-      );
+  function addMarker(at = timeRef.current, popup?: { x: number; y: number }, focusName = true) {
+    const p = projectRef.current;
+    if (!p) return;
+    // The ruler extends beyond existing content. A bookmark there establishes
+    // a new endpoint, including on an otherwise empty timeline.
+    at = Math.max(0, popup ? at : Math.min(at, totalDuration(p)));
+    const id = uid();
+    atomicEdit(next => {
+      next.markers.push(timelineMarker(next, at, { id, color: lastMarkerColor }));
+    });
+    openText("bookmarks");
+    selectText("bookmarks", [id]);
+    setTextQueries(q => ({ ...q, bookmarks: "" }));
+    if (popup) {
+      pause(); seek(at);
+      setTextMenu({ ...popup, id, time: at, ruler: true });
+    } else setTextFocus({ id, tab: "bookmarks", revealOnly: !focusName });
+  }
+  function selectRulerMarker(id: string, at: number, keys: Modifiers, focus = false, popup?: TextMenu) {
+    const multi = keys.ctrlKey || keys.metaKey || keys.shiftKey;
+    const ids = popup && markerSelection.includes(id) ? markerSelection :
+      selectRows(markerRows.map(row => row.markerId), markerSelection, textAnchor.current.bookmarks, id, keys);
+    openText("bookmarks");
+    selectText("bookmarks", ids, keys.shiftKey ? textAnchor.current.bookmarks : id);
+    setTextQueries(q => ({ ...q, bookmarks: "" }));
+    if (popup) { pause(); setTextMenu(popup); }
+    else if (!multi) {
+      pause(); seek(at);
+      setTextFocus({ id, tab: "bookmarks", revealOnly: !focus });
+    }
   }
   const markerBaseline = useRef<Project | null>(null);
   const [markerNames, setMarkerNames] = useState(() => localStorage.getItem("dogsc-marker-names") === "1");
@@ -1963,8 +2455,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     if (!markerBaseline.current) markerBaseline.current = cloneProject(current);
     const next = cloneProject(current);
     const marker = next.markers.find(item => item.id === id);
-    const loc = locate(next, Math.max(0, Math.min(outputTime, totalDuration(next) - 0.0001)));
-    if (marker && loc) { marker.sourceTime = loc.source; marker.sourceId = loc.segment.sourceId; }
+    if (marker) placeMarker(marker, outputTime);
     projectRef.current = next; setProject(next); setDirty(true); dirtyRef.current = true;
     if (commit) {
       const baseline = markerBaseline.current;
@@ -1994,6 +2485,13 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     if (z) seek(z.start + Math.min(z.transition, z.duration));
   }
   function copyTimelineSelection(ids = selectedClipIds, effects = selectedEffects) {
+    if (selectedTransition || selectedGap || panel === "keys") return;
+    if (panel === "text") {
+      if (textTab !== "subtitles") return;
+      ids = [];
+      effects = effects.filter(item => item.kind === "subtitles");
+      if (!effects.length) return;
+    }
     if (!projectRef.current) return;
     try {
       timelineClipboard.current = copyTimeline(projectRef.current, ids, effects);
@@ -2013,13 +2511,14 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       }
       if (projectRef.current !== baseline || dragCommit.current) throw Error(t("粘贴期间时间轴已改变，请重新粘贴。"));
       edit(next => Object.assign(next, result.project));
+      setSelected("");setPanel("selection");
       setSelectedClips(result.clips); setPrimarySelected(result.clips[0] || "");
       setSelectedEffects(result.selection); effectAnchor.current = result.selection[0] || null;
       setSelectionDomain(result.clips.length ? result.selection.length ? "mixed" : "clips" : "effects");
       const first = result.selection[0];
       if (first?.kind === "zooms") setSelectedZoom(first.id);
       else if (first) setSelectedEffectId(first.id);
-      if (!result.clips.length && first) setPanel(({zooms:"motion",screenMotions:"screen3d",cameraMotions:"camera",stickers:"sticker",redactions:"redaction",music:"sound",subtitles:"subtitle"} as const)[first.kind]);
+      if (!result.clips.length && first) setPanel(({zooms:"motion",screenMotions:"screen3d",cameraMotions:"cameraMotion",stickers:"sticker",redactions:"redaction",music:"music",subtitles:"subtitle",overlays:"overlay"} as const)[first.kind]);
       pause(); seek(result.time);
       setToast(t("已粘贴 {count} 个片段", { count: result.clips.length + result.selection.length }));
     } catch (error) { report(error); }
@@ -2037,17 +2536,17 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       // Validate/authorize cross-project sticker paths before recording one undo.
       // Package autosave copies referenced images into the destination project.
       if (native && !attributes) {
-        const paths = [...new Set(copied.items.filter(item => item.kind === "stickers").map(item => item.effect.sourcePath as string))];
+        const paths = [...new Set(copied.items.filter(item => item.kind === "stickers").map(item => item.effect.sourcePath as string).filter(Boolean))];
         await Promise.all(paths.map(path => invoke("import_asset", {path})));
       }
       if (projectRef.current !== baseline || dragCommit.current) throw Error(t("粘贴期间时间轴已改变，请重新粘贴。"));
-      edit(next => Object.assign(next, result.project));
+      atomicEdit(next => Object.assign(next, result.project));
       setSelectionDomain("effects"); setSelectedClips([]); setPrimarySelected("");
       setSelectedEffects(result.selection); effectAnchor.current = result.selection[0] || null;
       const first = result.selection[0];
       if (first?.kind === "zooms") setSelectedZoom(first.id);
       else if (first) setSelectedEffectId(first.id);
-      if (first) setPanel(({zooms:"motion",screenMotions:"screen3d",cameraMotions:"camera",stickers:"sticker",redactions:"redaction",music:"sound",subtitles:"subtitle"} as const)[first.kind]);
+      if (first) setPanel(({zooms:"motion",screenMotions:"screen3d",cameraMotions:"cameraMotion",stickers:"sticker",redactions:"redaction",music:"music",subtitles:"subtitle",overlays:"overlay"} as const)[first.kind]);
       pause();
       if ("time" in result && typeof result.time === "number") seek(result.time);
       setToast(attributes ? t("已粘贴 {count} 个效果的属性", { count: result.selection.length }) : t("已粘贴 {count} 个效果片段", { count: result.selection.length }));
@@ -2060,9 +2559,11 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       handlePlaybackSpace(e, togglePlayRef.current);
     }
     function key(e: KeyboardEvent) {
+      if (e.isComposing) return;
       // Component-library popups own their keyboard interaction, including Escape.
       if (e.defaultPrevented || (e.target as HTMLElement).closest?.('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="menubar"]')) return;
-      if ((e.target as HTMLElement).closest?.(".material-sidebar")) return;
+      const mark = e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey && !e.altKey;
+      if (!mark && (e.target as HTMLElement).closest?.(".material-sidebar")) return;
       // A drag owns a baseline until release; edits here would be overwritten by its next frame.
       if (dragCommit.current) { e.preventDefault(); return; }
       if (standalone === "region") return;
@@ -2079,20 +2580,46 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
         if (standalone) {
           // Keep the standalone view mounted; native close runs the recording/save guards.
           if (native) void getCurrentWindow().close().catch(report);
-        } else setModal(null);
+        } else if (modal) {
+          setModal(null);
+        } else if (viewportTool) {
+          setViewportTool(null);
+        }
         return;
       }
       if (resourcesOpen || modal || standalone || projectChooser || clipMenu || hubOpen) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "u") { e.preventDefault(); toggleMonitor(); return; }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "d") { e.preventDefault(); setShowStats(value => !value); return; }
       const target = e.target as HTMLElement;
-      if (target.closest("input,textarea,select,[contenteditable=true],[role=slider]")) return;
+      if (target.closest("input,textarea,select,[contenteditable=true]") || target.isContentEditable) return;
       const keyName = e.key.toLowerCase();
+      // Scrubbing can leave keyboard focus on the playhead (a slider).
+      // Keep that focus so consecutive taps mark the moving timeline.
+      if (mark) {
+        e.preventDefault();
+        if (!e.repeat) addMarker(timeRef.current, undefined, false);
+        return;
+      }
+      if (target.closest("[role=slider]:not(.playhead)")) return;
       if ((e.ctrlKey || e.metaKey) && keyName === "a" && project) {
-        if (selectionDomain === "mixed") { e.preventDefault(); setSelectedEffects(effectSelectionOrder(project)); setSelectedClips(project.segments.map(segment=>segment.id)); return; }
-        if (selectionDomain === "effects") { e.preventDefault(); setSelectedEffects(effectSelectionOrder(project)); return; }
-        e.preventDefault(); setSelectedClips(project.segments.map(segment => segment.id));
-        setPrimarySelected(selected || project.segments[0]?.id || ""); return;
+        if (panel === "keys") return;
+        if (panel === "text" && textTab === "subtitles") {
+          e.preventDefault();
+          selectText("subtitles", (project.subtitles ?? []).map(item => item.id));
+          return;
+        }
+        if (panel === "text" && textTab === "bookmarks") {
+          e.preventDefault();
+          selectText("bookmarks", [...new Set(recordingMarkerRows(project).map(row => row.markerId))]);
+          return;
+        }
+        e.preventDefault();
+        if (selectionDomain !== "clips") setSelectedEffects(effectSelectionOrder(project));
+        if (selectionDomain !== "effects" && !isTrackLocked(project, "video")) {
+          setSelectedClips(project.segments.map(segment => segment.id));
+          setPrimarySelected(selected || project.segments[0]?.id || "");
+        }
+        return;
       }
       if ((e.ctrlKey || e.metaKey) && keyName === "s") {
         e.preventDefault();
@@ -2102,15 +2629,22 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
         e.preventDefault();
         void importVideo();
       }
-      if ((e.ctrlKey || e.metaKey) && keyName === "z") {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && keyName === "z") {
         e.preventDefault();
         e.shiftKey ? redo() : undo();
       }
-      if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey) split();
-      if (e.key === "Delete") {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && keyName === "y") {
         e.preventDefault();
-        if (selectedTransition) { edit(p=>setVideoTransition(p,selectedTransition,null)); setSelectedTransition(""); }
-        else removeSegment(e.shiftKey);
+        redo();
+      }
+      if (keyName === "s" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) split();
+      if (keyName === "f" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+        e.preventDefault();
+        insertFreezeFrameAtPlayhead(2.0);
+      }
+      if ((e.key === "Delete" || e.key === "Backspace") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        void removeSegment(e.shiftKey);
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && keyName === "c" && (selectedEffects.length || selectedClipIds.length)) {
         e.preventDefault();
@@ -2125,18 +2659,46 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
         else void pasteTimelineEffects(false);
         return;
       }
-      // Holding M creates one bookmark, not one per key repeat.
-      if (keyName === "m" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) addMarker();
       if (keyName === "t" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) { e.preventDefault(); addSubtitle(); }
-      if (e.key === "ArrowLeft") {
+      if (keyName === "i" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && duration > 0) {
         e.preventDefault();
-        pause();
-        seek(timeRef.current - 1 / (project?.fps || 30));
+        setWorkIn();
       }
-      if (e.key === "ArrowRight") {
+      if (keyName === "o" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && duration > 0) {
+        e.preventDefault();
+        setWorkOut();
+      }
+      if (keyName === "x" && e.altKey && !e.ctrlKey && !e.metaKey && !e.repeat) {
+        e.preventDefault();
+        clearWorkRange();
+      }
+      if (e.key === "[" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+        e.preventDefault();
+        trimSelectedClipAtPlayhead("start");
+      }
+      if (e.key === "]" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+        e.preventDefault();
+        trimSelectedClipAtPlayhead("end");
+      }
+      if (e.key === "Home" && !e.ctrlKey && !e.metaKey && !e.altKey && duration > 0) {
         e.preventDefault();
         pause();
-        seek(timeRef.current + 1 / (project?.fps || 30));
+        seek(0);
+      }
+      if (e.key === "End" && !e.ctrlKey && !e.metaKey && !e.altKey && duration > 0) {
+        e.preventDefault();
+        pause();
+        seek(duration);
+      }
+      if (e.key === "ArrowLeft" && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        pause();
+        seek(timeRef.current - (e.shiftKey ? 1 : 1 / (project?.fps || 30)));
+      }
+      if (e.key === "ArrowRight" && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        pause();
+        seek(timeRef.current + (e.shiftKey ? 1 : 1 / (project?.fps || 30)));
       }
     }
     window.addEventListener("keydown", key);
@@ -2145,7 +2707,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       window.removeEventListener("keydown", transport, true);
       window.removeEventListener("keydown", key);
     };
-  }, [project, time, playing, history, future, selected, selectedClips, selectedEffects, selectionDomain, gapId, selectedTransition, rippleInsert, clipMenu, panel, zoom, modal, standalone, projectChooser, materialConfirmation, autoZoomConfirmation, pps, snap, hubOpen, resourcesOpen]);
+  }, [project, duration, time, playing, history, future, selected, selectedClips, selectedEffects, selectionDomain, gapId, selectedTransition, rippleInsert, clipMenu, panel, zoom, modal, standalone, projectChooser, materialConfirmation, autoZoomConfirmation, pps, snap, hubOpen, resourcesOpen, textTab, markerSelection, markerActive, lastMarkerColor, viewportTool]);
   async function openRecorder() {
     if (native && !standalone) {
       try {
@@ -2214,6 +2776,28 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const ratio = project ? resolveCanvasRatio(project.canvas, project.width, project.height) : 16 / 9;
   previewRatio.current = ratio;
   const format = project ? projectFormat(project) : null;
+  const [libraryTab,setLibraryTab]=useState<"media"|"effects">("media");
+  const [trial,setTrial]=useState<Project|null>(null);
+  useEffect(()=>{if(libraryReveal)setLibraryTab("media")},[libraryReveal]);
+  useEffect(()=>setTrial(null),[project,libraryTab]);
+  const trialOutput=useMemo(()=>trial ? withoutDisabledTracks(trial) : null,[trial]);
+  function showGraphic(id:string,at:number){
+    pause();setTrial(null);setCollapsedTracks(v=>({...v,overlays:false}));
+    chooseEffect("overlays",id);seek(at);
+  }
+  function addGraphic(preset?:GraphicPreset,at=timeRef.current,point?:{x:number;y:number}){
+    const p=projectRef.current;if(!p)return;
+    const item=createGraphic(p,at,preset,point);
+    atomicEdit(next=>{(next.overlays??=[]).push(item)});
+    showGraphic(item.id,item.start);
+  }
+  function dropGraphic(preset:GraphicPreset,x:number,y:number){
+    const target=document.elementFromPoint(x,y);
+    const rect=target?.closest(".video-canvas")?.getBoundingClientRect();
+    if(rect && rect.width && rect.height)return addGraphic(preset,timeRef.current,{x:(x-rect.left)/rect.width,y:(y-rect.top)/rect.height});
+    const el=timelineRef.current;
+    if(el && target && el.contains(target))addGraphic(preset,Math.max(0,x-el.getBoundingClientRect().left+el.scrollLeft)/pps);
+  }
   const outputProject = useMemo(() => withoutDisabledTracks(project), [project]);
   const evaluate = useMemo(
     () => (outputProject ? createSceneEvaluator(outputProject) : null),
@@ -2221,70 +2805,40 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   );
   const sceneTime = Math.min(previewTime, Math.max(0, duration - 0.00001));
   const scene = evaluate?.(sceneTime) || null;
-  // Draw directly on the editor canvas while adjusting subtitles. Playback
-  // and the separate monitor need the text baked into the GPU frame.
-  const subtitleInteractive = viewportTool === "transform" || (panel === "subtitle" && !viewportTool);
-  const canvasSubtitles = !playing && !monitorOpen && (panel === "subtitle" || viewportTool === "transform");
-  const subtitleWidth = Math.round(1080 * ratio / 2) * 2;
-  const subtitleKey = useMemo(() => gpuEnabled && outputProject
-    ? JSON.stringify([outputProject.id, outputProject.subtitles || [], outputProject.subtitleStyle ?? null, totalDuration(outputProject), subtitleWidth])
-    : "", [gpuEnabled, outputProject, subtitleWidth]);
-  const nestedSubtitleKey = useMemo(() => gpuEnabled && outputProject
-    ? JSON.stringify(timelineObjects(outputProject).map(o => [o.id, o.content.subtitles || [], o.content.subtitleStyle, o.content.width, o.content.height, o.content.disabledTracks, totalDuration(objectProject(outputProject,o.id))]))
-    : "", [gpuEnabled, outputProject]);
-  const subtitleOwner = JSON.stringify([outputProject?.id, outputProject?.timelineLibrary?.activeId]);
-  const [previewSubtitles, setPreviewSubtitles] = useState<{ owner:string; track:string|null } | null>(null);
-  const [nestedSubtitles, setNestedSubtitles] = useState<Record<string,string>>({});
-  const subtitleProject = useRef(outputProject);
-  subtitleProject.current = outputProject;
-  // Changing transport mode reuses the prepared subtitle track. Only edits
-  // to subtitle inputs should schedule another rasterization.
-  const subtitleDelay = useRef(0);
-  subtitleDelay.current = canvasSubtitles ? 150 : 0;
+
+  // Both windows keep one live root overlay across transport changes.
+  // Nested timelines still composite inside their parent video transform.
+  const behind=useBehindGraphics(outputProject,gpuEnabled,ratio,previewTime,playing,report);
+  const behindTrack=behind.path;
+  const monitorProject=useMemo(()=>{
+    const visible=trialOutput ?? outputProject;
+    return visible ? {...visible,exportSubtitleTrack:behindTrack??undefined} : null;
+  },[trialOutput,outputProject,behindTrack]);
+  useMonitorOverlays(monitorOpen,monitorGeneration,monitorProject,previewTime,playing);
   useEffect(() => {
-    const p = subtitleProject.current;
-    if (!subtitleKey || !p) return;
-    let active = true;
-    const timer = setTimeout(() => {
-      void renderSubtitleTrack(p, subtitleWidth, 1080, () => active).then(track => {
-        if (active) setPreviewSubtitles({owner:subtitleOwner,track});
-      }).catch(error => { if (active) console.error("Subtitle track:", error); });
-    }, subtitleDelay.current);
-    return () => { active = false; clearTimeout(timer); };
-  }, [subtitleKey, subtitleOwner, subtitleWidth]);
-  useEffect(() => {
-    const p = subtitleProject.current;
-    if (!nestedSubtitleKey || !p) return;
-    let active = true;
-    const timer = setTimeout(() => {
-      void (async () => {
-        const tracks: Record<string,string> = {};
-        for (const object of timelineObjects(p)) {
-          if (!active) return;
-          const child = withoutDisabledTracks(objectProject(p, object.id));
-          const track = await renderSubtitleTrack(child, child.width, child.height, () => active);
-          if (track) tracks[object.id] = track;
-        }
-        if (active) setNestedSubtitles(tracks);
-      })().catch(error => { if (active) console.error("Subtitle track:", error); });
-    }, 0);
-    return () => { active = false; clearTimeout(timer); };
-  }, [nestedSubtitleKey]);
+    if (monitorOpen) void emitTo("monitor", "monitor-project", projectRef.current ? { ratio, duration } : null);
+  }, [monitorOpen, monitorGeneration, ratio, duration]);
+  const packRevision = useStylePackRevision();
+  const { tracks:nestedSubtitles, required:nestedRequired, ready:nestedReady,
+    failed:nestedFailed, retry:retryNested } = useNestedOverlayTracks(
+      gpuEnabled ? outputProject : null, projectPath, packRevision, report);
   const gpuProject = useMemo(() => {
     if (!outputProject) return null;
-    const track = !canvasSubtitles && previewSubtitles?.owner === subtitleOwner && hasSubtitles(outputProject) ? previewSubtitles.track : null;
-    if (!track && !Object.keys(nestedSubtitles).length && !outputProject.exportSubtitleTrack) return outputProject;
+    if (!behindTrack && !outputProject.timelineLibrary && !outputProject.exportSubtitleTrack) return outputProject;
     const next = { ...outputProject };
-    if (track) next.exportSubtitleTrack = track;
+    if(behindTrack)next.exportSubtitleTrack=behindTrack;
     else delete next.exportSubtitleTrack;
     if (next.timelineLibrary) {
-      next.timelineLibrary = { ...next.timelineLibrary, objects: next.timelineLibrary.objects.map(object => {
-        const path = nestedSubtitles[object.id];
-        return path ? { ...object, content:{ ...object.content, exportSubtitleTrack:path } } : object;
+      // The editor's return stack and view positions are not render inputs.
+      // Keeping them out of the native child document avoids invalidating
+      // every nested compositor when only the saved scroll position changes.
+      next.timelineLibrary = { objects: next.timelineLibrary.objects.map(object => {
+        const path = nestedSubtitles?.[object.id];
+        return { ...object, content: { ...object.content, exportSubtitleTrack: path } };
       }) };
     }
     return next;
-  }, [outputProject, previewSubtitles, subtitleOwner, nestedSubtitles, canvasSubtitles]);
+  }, [outputProject, nestedSubtitles, behindTrack]);
   const [gpuCanvas, setGpuCanvas] = useState<HTMLDivElement | null>(null);
   // Preview quality, remembered on this computer: the export's size, ½ or ¼.
   const [previewQuality, setPreviewQuality] = useState(() => {
@@ -2302,41 +2856,106 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     enabled: gpuEnabled,
     canvas: showLive ? null : gpuCanvas,
     project: gpuProject,
+    isPlaying:()=>playingRef.current,
     time: previewTime,
     playing,
     currentTime: () => hoverPreview.hoverTime ?? timeRef.current,
     gain: muted ? 0 : volume,
   });
+  const [waitForLayers,setWaitForLayers]=useState(false);
+  const layersReady=behind.ready && nestedReady && gpuPreview.acceptedTrack===previewTrackKey(gpuProject);
+  useEffect(()=>{
+    if(!waitForLayers)return;
+    if(behind.failed || nestedFailed || gpuPreview.error || !project){setWaitForLayers(false);return}
+    if(layersReady){setWaitForLayers(false);setToast("");startPlayback()}
+  },[waitForLayers,layersReady,behind.failed,nestedFailed,gpuPreview.error,project]);
   const cachedTimelineRanges = useMemo(() => showTimelineCache ? timelineCacheRanges(project, gpuPreview.cachedSources) : [], [showTimelineCache, project, gpuPreview.cachedSources]);
   const canvasWidth = Math.min(previewSize.width, previewSize.height * ratio),
     canvasHeight = canvasWidth / ratio;
   const canvasBackground = project?.canvas.background.startsWith("image:")
     ? `url("${convertFileSrc(project.canvas.background.slice(6))}") center / cover`
     : backgroundPreview(project?.canvas.background);
+  function currentTimelineView(): TimelineView {
+    return {
+      time: timeRef.current, scale: timelineScale, clip: selected, range: clampedWorkRange,
+      overlay: selectedEffects.find(e => e.kind === "stickers")?.id,
+      left: timelineRef.current?.scrollLeft ?? 0, top: timelineRef.current?.scrollTop ?? 0,
+    };
+  }
+  function restoreTimelineView(next: Project, view?: TimelineView) {
+    const length = totalDuration(next);
+    const range = view?.range;
+    restoreScroll.current = view ?? {left:0,top:0};
+    setTimelineScale(Math.min(8, Math.max(.125, view?.scale ?? timelineScale)));
+    setWorkRange(range && range.start < length ? {...range,end:Math.min(range.end,length)} : null);
+    setSelected(view ? next.segments.find(s => s.id === view.clip)?.id ?? "" : next.segments[0]?.id ?? "");
+    effectAnchor.current = null;
+    if (view?.overlay && next.stickers?.some(s => s.id === view.overlay) && !isTrackLocked(next,"stickers")) {
+      const target = {kind:"stickers" as const,id:view.overlay};
+      setSelected(""); setSelectionDomain("effects"); setSelectedEffects([target]);
+      setSelectedEffectId(target.id); effectAnchor.current = target;
+    }
+    seek(view?.time ?? 0);
+  }
   async function saveTimelineObject(name?: string): Promise<boolean> {
-    if (!native || !projectRef.current || exportRun.current || libraryBusy) return false;
+    if ((!native && name !== undefined) || !projectRef.current || exportRun.current || libraryBusy) return false;
     const original = projectRef.current, activeId = original.timelineLibrary?.activeId;
     if (name === undefined && !activeId) return true;
     if (name === undefined && sameTimelineContent(timelineObjects(original).find(item => item.id === activeId)?.content, timelineContent(original))) {
-      try { await persistence.saveNow(); return true; } catch { return false; }
+      // Navigating records the outgoing view in openTimelineObject. An explicit
+      // save must also remember the view when no authored content changed.
+      if (switchingTimeline.current) {
+        try { if(native)await persistence.saveNow(); return true; } catch { return false; }
+      }
+      pause();
+      const view = currentTimelineView(), generation = editorGeneration.current;
+      try {
+        await persistence.idle();
+        const current = projectRef.current;
+        if (!current || generation !== editorGeneration.current || current.timelineLibrary?.activeId !== activeId) return false;
+        const snapshot = rememberTimelineView(current,view);
+        const saved = native ? await saveForEdit(snapshot) : snapshot;
+        if (generation !== editorGeneration.current || current !== projectRef.current) return false;
+        projectRef.current = saved; setProject(saved);
+        if (typeof saved.workspaceProjectPath === "string") setProjectPath(saved.workspaceProjectPath);
+        setDirty(!native); dirtyRef.current = !native;
+        return true;
+      } catch (error) { report(error); return false; }
     }
     const generation = editorGeneration.current;
     try {
       if (name !== undefined) name = timelineObjectName(original, name);
       if (totalDuration(original) <= 0) throw Error(t("时间轨道没有可保存的内容"));
+      if(activeId && !sameTimelineContent(timelineObjects(original).find(o=>o.id===activeId)?.content,timelineContent(original))){
+        const impact=timelineUpdateImpact(original,activeId);
+        if(impact.timelines){
+          pause();
+          const shortened=totalDuration(original)<(original.sources?.find(s=>s.id===activeId)?.duration??0);
+          const text=t("更新将影响 {timelines} 条时间轴中的 {direct} 处直接引用和 {indirect} 处间接引用。若只想修改其中一处，可先在该实例的右键菜单选择“转为独立副本”。",impact)
+            +(shortened ? " "+t("片段缩短后，越界采样会移回有效范围。若整段按原速不足一帧，将降低该引用的速度以保留一帧。") : "");
+          if(!await new Promise<boolean>(resolve=>setMaterialConfirmation({text,media:true,resolve})))return false;
+          if(generation!==editorGeneration.current || !projectRef.current || !sameTimelineContent(timelineContent(projectRef.current),timelineContent(original)))
+            throw Error(t("时间轴已改变，请重试"));
+        }
+      }
       setUpdatingTimeline(name === undefined); setTimelineError(""); pause(); setModal("timeline-save");
       setLibraryBusy(true);
       await appendQueue.current; await dragCommit.current; await persistence.idle();
       if (generation !== editorGeneration.current) throw Error(t("工程已切换，此次编辑已取消"));
-      let next = normalizeTimelineProject(await saveForEdit(projectRef.current!));
+      let next = normalizeTimelineProject(native ? await saveForEdit(projectRef.current!) : projectRef.current!);
       const baseline = cloneProject(next);
       next = commitActiveTimeline(next);
       if (name !== undefined) {
         next = nestCurrentTimeline(next, name);
       }
       next = syncTimelineSources(next);
+      if (activeId) next = rememberTimelineView(next, {
+        ...currentTimelineView(),
+        ...(name !== undefined ? {clip:next.segments[0]?.id ?? "",overlay:undefined} : {}),
+      });
       if (generation !== editorGeneration.current) throw Error(t("工程已切换，此次编辑已取消"));
-      next = await saveForEdit(next);
+      if (native) next = await saveForEdit(next);
+      if (generation !== editorGeneration.current) return false;
       projectRef.current = next; setProject(next);
       if (name !== undefined) {
         setSelected(next.segments[0]?.id || ""); setSelectedEffects([]); setSelectedZoom(""); setSelectedEffectId("");
@@ -2344,8 +2963,8 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       }
       if (typeof next.workspaceProjectPath === "string") setProjectPath(next.workspaceProjectPath);
       setHistory(items => [...items.slice(-49), baseline]); setFuture([]);
-      setDirty(false); dirtyRef.current = false;
-      setModal(null); setToast(t(name === undefined ? "时间轨道已保存，所有父级引用已更新" : "已保存到素材库“时间轨道”"));
+      setDirty(!native); dirtyRef.current = !native;
+      setModal(null); if(native)setToast(t(name === undefined ? "时间轨道已保存，所有父级引用已更新" : "已保存到素材库“时间轨道”"));
       return true;
     } catch (error) {
       const message = translateMessage(String(error));
@@ -2354,17 +2973,39 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       setLibraryBusy(false);
     }
   }
-  async function editTimelineObject(id: string | null) {
-    if (exportRun.current || !projectRef.current || projectRef.current.timelineLibrary?.activeId === id) return;
-    if (projectRef.current.timelineLibrary?.activeId && !await saveTimelineObject()) return;
-    await appendQueue.current; await dragCommit.current; await persistence.idle();
-    const current = projectRef.current;
-    if (!current) return;
-    const next = openTimelineObject(current, id);
-    pause(); editorGeneration.current++;
-    projectRef.current = next; setProject(next); setDirty(true); dirtyRef.current = true;
-    setHistory([]); setFuture([]); setSelected(next.segments[0]?.id || "");
-    setSelectedEffects([]); setSelectedZoom(""); seek(0); setPreviewMode("timeline");
+  const switchingTimeline = useRef(false);
+  const restoreScroll = useRef<{left:number;top:number}|null>(null);
+  useLayoutEffect(() => {
+    const position = restoreScroll.current, scroller = timelineRef.current;
+    if (!position || !scroller) return;
+    restoreScroll.current = null;
+    scroller.scrollLeft = position.left;
+    scroller.scrollTop = position.top;
+    synchronizeTrackScroll(scroller);
+    setTimelineScrollLeft(scroller.scrollLeft);
+  }, [project]);
+
+  async function editTimelineObject(id: string | null, returning = false) {
+    const active = projectRef.current?.timelineLibrary?.activeId ?? null;
+    if (switchingTimeline.current || exportRun.current || libraryBusy || !projectRef.current || active === id) return;
+    switchingTimeline.current = true;
+    try {
+      pause();
+      const generation = editorGeneration.current;
+      const leaving = currentTimelineView();
+      if (active && !await saveTimelineObject()) return;
+      await appendQueue.current; await dragCommit.current; await persistence.idle();
+      const current = projectRef.current;
+      if (!current || generation !== editorGeneration.current || (current.timelineLibrary?.activeId ?? null) !== active) return;
+      const next = openTimelineObject(current, id, leaving, returning);
+      editorGeneration.current++;
+      projectRef.current = next; setProject(next); setDirty(true); dirtyRef.current = true;
+      setHistory([]); setFuture([]);
+      setPanel("selection");
+      restoreTimelineView(next, timelineView(next));
+    } finally {
+      switchingTimeline.current = false;
+    }
   }
   function rulerSeek(e: React.MouseEvent<HTMLElement>) {
     if (!project || duration <= 0) return;
@@ -2428,6 +3069,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     dirtyRef,
     timelineRef,
     effectDragClick,
+    toMain:(id,copy,at)=>void mediaAction({kind:"overlay",id},copy?"copy":"move",at),
     playbackClock,
     selectionDomain,
     selectedClipIds,
@@ -2443,7 +3085,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     setSelected,
     setPrimarySelected,
     setSelectedClips,
-    setSelectedEffects,
+    setSelectedEffects: next=>{setGapId("");setSelectedTransition("");setMarkerSelection([]);setMarkerActive(false);setPanel("selection");setSelectedEffects(next)},
     setSelectionDomain,
     setPreviewMode,
     setSnapGuide,
@@ -2451,15 +3093,103 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
     setTrimFeedback,
     setToast,
   });
+  const effectPanels: Record<EffectKind, Panel> = { zooms:"motion", screenMotions:"screen3d", cameraMotions:"cameraMotion", stickers:"sticker", redactions:"redaction", music:"music", subtitles:"subtitle", overlays:"overlay" };
+  const firstKind = selectedEffects[0]?.kind;
+  const focusPanel: Panel = selectedTransition ? "transition" : selectedGap ? "gap"
+    : selectionDomain === "mixed" || selectedClipIds.length>1 ? "batch"
+    : selectionDomain === "effects" && firstKind
+      ? selectedEffects.length > 1 && (firstKind !== "subtitles" || selectedEffects.some(e=>e.kind!==firstKind)) ? "batch" : effectPanels[firstKind]
+      : selectedClipIds.length ? "transform" : "selection";
+  const activePanel = (["canvas","intro","cursor","camera","sound","text","keys"] as Panel[]).includes(panel) ? panel : focusPanel;
+  function chooseEffect(kind: EffectKind,id: string) {
+    if (isTrackLocked(project, kind)) {
+      setToast(t("该轨道已锁定，点击左侧锁图标解锁后可编辑"));
+      return;
+    }
+    setSelected(""); if (!id) return;
+    const item = {kind,id};
+    setSelectionDomain("effects"); setSelectedEffects([item]); effectAnchor.current=item;
+    if(kind==="zooms") setSelectedZoom(id); else setSelectedEffectId(id);
+    setPanel("selection");
+  }
+  function toggleTrackLock(kind: "video" | EffectKind) {
+    if (!project) return;
+    const willLock = !isTrackLocked(project, kind);
+    edit((p) => {
+      const current = lockedTracks(p);
+      const targets: string[] = kind === "zooms" ? [...LENS_TRACK_KINDS] : [kind];
+      p.lockedTracks = willLock
+        ? [...new Set([...current, ...targets])]
+        : current.filter((item) => !targets.includes(item));
+    });
+    // Immediately drop any active selection belonging to the newly locked track so Delete/transform cannot touch it.
+    if (willLock) {
+      if (kind === "video") {
+        setGapId("");
+        setSelectedClips([]);
+        setPrimarySelected("");
+        setSelectedTransition("");
+        if (selectionDomain === "clips") setPanel("selection");
+        else if (selectionDomain === "mixed") setSelectionDomain("effects");
+      } else {
+        const targets: string[] = kind === "zooms" ? [...LENS_TRACK_KINDS] : [kind];
+        const remaining = selectedEffects.filter((e) => !targets.includes(e.kind));
+        setSelectedEffects(remaining);
+        if (targets.includes("zooms")) setSelectedZoom("");
+        if (!remaining.some((e) => e.id === selectedEffectId)) {
+          setSelectedEffectId(remaining.find((e) => e.kind !== "zooms")?.id || "");
+        }
+        if (!remaining.length) setSelectionDomain("clips");
+      }
+    }
+  }
+  function selectAllOnTrack(kind: "video" | EffectKind) {
+    if (!project) return;
+    if (isTrackLocked(project, kind)) {
+      setToast(t("该轨道已锁定，点击左侧锁图标解锁后可编辑"));
+      return;
+    }
+    pause();
+    if (kind === "video") {
+      const ids = project.segments.map((s) => s.id);
+      if (!ids.length) return;
+      setMarkerSelection([]); setMarkerActive(false); setGapId(""); setSelectedTransition("");
+      setSelectionDomain("clips"); setSelectedEffects([]); setSelectedClips(ids);
+      setPrimarySelected(ids[0]); selectionAnchor.current = ids[0];
+      setPanel("transform");
+      return;
+    }
+    const track = effectTracks.find((row) => row.kind === kind);
+    if (!track || !track.items.length) return;
+    const items = track.items.map((entry) => ({ kind: entry.itemKind ?? track.kind, id: entry.item.id }));
+    setSelected(""); setMarkerSelection([]); setMarkerActive(false); setGapId(""); setSelectedTransition("");
+    setSelectionDomain("effects"); setSelectedEffects(items); effectAnchor.current = items[0];
+    setSelectedZoom(items.find((i) => i.kind === "zooms")?.id || "");
+    setSelectedEffectId(items.find((i) => i.kind !== "zooms")?.id || "");
+    setPanel("selection");
+  }
   const title =
-    EDITOR_TOOLS.find((item) => item.id === panel)?.name ||
+    EDITOR_TOOLS.find((item) => item.id === activePanel)?.name ||
     (
       {
-        screen3d: t("运镜 · 屏幕 3D"),
+        music:t("背景音乐"), cameraMotion:t("摄像头运镜"), keys:t("按键"), batch:t("多选属性"), gap:t("空隙"),
+        intro: t("开场"),
+        transform: t("变换"),
+        motion: t("镜头聚焦"),
+        screen3d: t("3D 运镜"),
         sticker: t("贴图"),
-        redaction: t("聚焦柔化"),
+        redaction: t("遮罩与强调"),
+        subtitle: t("字幕"),
+        overlay: t("标题与标注"),
+        transition: t("转场"),
       } as Record<string, string>
-    )[panel];
+    )[activePanel] ||
+    t("当前选中");
+  const hasTimelineSelection = Boolean(selectedGap ||
+    selectedTransition ||
+      (selectionDomain === "effects" && selectedEffects.length > 0) ||
+      (selectionDomain !== "effects" && selected),
+  );
   const [trackOrder, setTrackOrder] = useState(() => loadTrackOrder());
   const trackPositionsBefore = useRef<Map<string, number> | null>(null);
   useLayoutEffect(() => {
@@ -2475,18 +3205,28 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const stableEffectContextMenu = useStableCallback((kind: EffectKind, item: TrackEffect, event: React.MouseEvent<HTMLElement>) => {
     event.preventDefault(); event.stopPropagation();
     const target = { kind, id: item.id }, keep = selectedEffects.some(s => s.kind === kind && s.id === item.id);
-    if (!keep) selectTimelineEffect(kind, item);
+    if (!keep) chooseEffect(kind,item.id);
+    pause();setPanel("selection");
     setClipMenu({ x: event.clientX, y: event.clientY, ids: keep && selectionDomain === "mixed" ? selectedClipIds : [],
       effects: keep ? selectedEffects : [target], targetEffect: target });
   });
   const stableBeginEffectDrag = useStableCallback(beginEffectDrag);
   const stableRulerSeek = useStableCallback(rulerSeek);
   const currentTime = useCallback(() => timeRef.current, []);
+  const restingTracks = useRef<ReturnType<typeof buildTimelineTracks>>([]);
+  const draggingEffects = !!effectGesture;
   const effectTracks = useMemo(() => {
     const disabled = disabledTracks(project);
-    return buildEffectTracks(project, collapsedTracks, trackOrder)
-      .map(track => ({ ...track, disabled: disabled.includes(track.kind) }));
-  }, [project, collapsedTracks, trackOrder]);
+    const tracks = buildTimelineTracks(project, collapsedTracks, trackOrder, {
+      hideEmpty: true,
+      mergeLensTrack: true,
+      disabled,
+    });
+    return draggingEffects ? stabilizeTrackLanes(tracks, restingTracks.current) : tracks;
+  }, [project, collapsedTracks, trackOrder, draggingEffects]);
+  useLayoutEffect(() => {
+    if (!draggingEffects) restingTracks.current = effectTracks;
+  }, [draggingEffects, effectTracks]);
   const markerRows = useMemo(() => recordingMarkerRows(project), [project]);
   useEffect(() => {
     const timeline = timelineRef.current,
@@ -2508,28 +3248,15 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   function selectTimelineEffect(kind: EffectKind, item: TrackEffect, event?: React.MouseEvent) {
     setSelectedTransition("");
     if (effectDragClick.current) { effectDragClick.current = false; return; }
-    const result = selectTimelineEffects(effectSelectionOrder(project!), selectedEffects, effectAnchor.current, {kind,id:item.id}, !!(event?.ctrlKey || event?.metaKey), !!event?.shiftKey);
+    const result = selectTimelineEffects(visibleEffectOrder(effectTracks), selectedEffects, effectAnchor.current, {kind,id:item.id}, !!(event?.ctrlKey || event?.metaKey), !!event?.shiftKey);
     if ((event?.ctrlKey || event?.metaKey) && selectedClipIds.length) setSelectionDomain(result.effects.length?"mixed":"clips");
     else { setSelectionDomain("effects"); setSelectedClips([]); setPrimarySelected(""); }
     setSelectedEffects(result.effects); effectAnchor.current = result.anchor;
-    if (kind === "zooms") {
-      setSelectedZoom(item.id);
-      setPanel("motion");
-    } else {
-      setSelectedEffectId(item.id);
-      setPanel(
-        (
-          {
-            screenMotions: "screen3d",
-            cameraMotions: "camera",
-            stickers: "sticker",
-            redactions: "redaction",
-            music: "sound",
-            subtitles: "subtitle",
-          } as const
-        )[kind],
-      );
-    }
+    const primary = result.effects.find(e=>e.kind===kind && e.id===item.id) ?? result.effects.at(-1);
+    setGapId(""); setMarkerSelection([]); setMarkerActive(false);
+    setSelectedZoom(primary?.kind==="zooms" ? primary.id : "");
+    setSelectedEffectId(primary && primary.kind!=="zooms" ? primary.id : "");
+    setPanel("selection");
     pause();
 
   }
@@ -2557,7 +3284,18 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
   const startGuide = () => { setModal(null); setPresetOpen(false); setGuide("replay"); };
   const presetItems = PRESET_DEFINITIONS.map((item) => ({ id: item.id, name: t(item.name) }));
   const selectedClipIndex = project?.segments.findIndex((s) => s.id === selected) ?? -1;
+  const warnings=useMemo(()=>linkWarnings(project),[project]);
+  const warning=warnings[0];
   const statusStart: StatusItem[] = [
+    ...(warning?[{id:"link-warning",tone:"warning" as const,content:<button className="status-link"
+      title={t("点击依次定位。可右键重新关联、解除关联或切换素材跟随。请检查隐私遮挡。")}
+      onClick={()=>{
+        const current=warnings.findIndex(w=>selectedEffects.some(e=>e.kind===w.kind && e.id===w.id));
+        const next=warnings[(current+1)%warnings.length];
+        const item=project?.[next.kind]?.find(x=>x.id===next.id);
+        if(item){selectTimelineEffect(next.kind,item as TrackEffect);seek(next.start);}
+      }}>{warning.kind==="redactions"?t("请检查遮罩覆盖（{count}）",{count:warnings.length}):
+        warning.missing?t("关联目标缺失（{count}）",{count:warnings.length}):t("关联超出片段（{count}）",{count:warnings.length})}</button>}]:[]),
     ...(recording ? [{ id: "recording", tone: "recording" as const, content: <><span className="status-dot" />{recordPaused ? t("录制已暂停") : t("正在录制")} {timecode(recordTime)}</> }] : []),
     ...(persistence.status ? [{ id: "save", content: translateMessage(persistence.status), title: projectPath }] : []),
     { id: "selection", content: currentSegment && selectedClipIndex >= 0
@@ -2636,7 +3374,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
             onOpenHub={() => setHubOpen(true)}
             onUndo={undo}
             onRedo={redo}
-            onTogglePreset={() => setPresetOpen(!presetOpen)}
+            onPresetOpenChange={setPresetOpen}
             onApplyPreset={applyPreset}
             onRenameProject={(name) => edit((p) => { p.name = name; })}
             onAppendPendingRecording={async () => {
@@ -2661,6 +3399,17 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
           />
         }
         library={
+          <>
+          <div className="library-tabs" role="tablist" aria-label={t("素材与特效")}>
+            {(["media","effects"] as const).map(id=><button key={id} id={"tab-"+id} role="tab" aria-controls={"library-"+id} aria-selected={libraryTab===id} tabIndex={libraryTab===id?0:-1}
+              onClick={()=>setLibraryTab(id)} onKeyDown={e=>{
+                if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return;
+                e.preventDefault();e.stopPropagation();
+                const next=e.key==="Home"?"media":e.key==="End"?"effects":id==="media"?"effects":"media";
+                setLibraryTab(next);document.getElementById("tab-"+next)?.focus();
+              }}>{t(id==="media"?"素材":"特效")}</button>)}
+          </div>
+          <div id="library-media" role="tabpanel" aria-labelledby="tab-media" style={{visibility:libraryTab==="media"?"visible":"hidden"}} inert={libraryTab!=="media"}>
           <MaterialLibrary colors={project?.objectColors} onColor={markObjects} revealRequest={libraryReveal} onSelectionChange={selectFormatSource} menuActions={<ResourceMenu disabled={!native || !project || recording || exporting || libraryBusy} onOverview={() => { pause(); setResourcesOpen("overview"); }} onClean={() => { void cleanUnusedMaterials().catch(report); }} onOpen={openResourceDirectory}/>} actions={<>
             <button className="button" onClick={importVideo} title={t("导入视频…")}>
               <FolderOpen size={13} />
@@ -2675,17 +3424,27 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
           onCreateFolder={async name => { await editLibrary(p => createFolder(p, name).project); }}
           onRenameFolder={async (id, name) => edit(p => { Object.assign(p, renameFolder(p, id, name)); })}
           onDeleteFolder={async id => edit(p => { Object.assign(p, deleteFolder(p, id)); })}
-          onMoveItems={async (ids, folderId) => edit(p => { Object.assign(p, moveToFolder(p, ids, folderId)); })} onWidthChange={setLibraryWidth} onDeleteItems={deleteMaterials} onError={report} items={libraryItems} onPointerDragStart={libraryDrop.startPointerDrag} />
+          onMoveItems={async (ids, folderId) => edit(p => { Object.assign(p, moveToFolder(p, ids, folderId)); })} {...librarySize} onDeleteItems={deleteMaterials} onError={report} items={libraryItems} onPointerDragStart={libraryDrop.startPointerDrag} />
+          </div>
+          <div id="library-effects" role="tabpanel" aria-labelledby="tab-effects" hidden={libraryTab!=="effects"}>
+            {libraryTab==="effects" && <EffectsLibrary project={project} {...librarySize} getTime={currentTime} edit={atomicEdit} onSelect={showGraphic} onPreview={setTrial} onDropAt={dropGraphic} onToast={setToast}
+              selectedId={selectionDomain==="effects" && selectedEffects.length===1 && firstKind==="overlays"?selectedEffects[0].id:undefined}/>}
+          </div>
+          </>
         }
         viewer={
           <PreviewStage
+            playbackClock={playbackClock}
             native={native}
             standalone={standalone}
             project={project}
-            outputProject={outputProject}
+            outputProject={monitorProject}
             showLive={showLive}
             pageVisible={pageVisible}
             showCanvasFrame={showCanvasFrame}
+            previewQuality={previewQuality}
+            monitorOpen={monitorOpen}
+            hoverPreviewEnabled={hoverPreviewEnabled}
             playing={playing}
             recording={recording}
             gpuEnabled={gpuEnabled}
@@ -2709,10 +3468,9 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
             selected={selected}
             selectedEffectId={selectedEffectId}
             selectedZoom={selectedZoom}
-            panel={panel}
+            panel={activePanel}
             zoom={zoom}
-            canvasSubtitles={canvasSubtitles}
-            subtitleInteractive={subtitleInteractive}
+            subtitleInteractive={viewportTool !== "crop"}
             editingSubtitle={editingSubtitle}
             onViewportToolChange={setViewportTool}
             onCloseStats={() => setShowStats(false)}
@@ -2726,33 +3484,59 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
             onSetGpuCanvas={setGpuCanvas}
             onEdit={edit}
             onEditLive={editLive}
+            mediaGroup={selectedEffects.every(e=>e.kind==="stickers")?[...selectedClipIds,...selectedEffects.map(e=>e.id)]:[]}
+            snapMedia={snap}
+            cancelLive={cancelLive}
             onSelectMedia={(kind, id) => {
               setFormatSourceId(null);
               if (kind === "image") {
-                setSelectionDomain("effects");
-                setSelectedEffects([{ kind: "stickers", id }]);
-                setSelectedEffectId(id);
-                setPanel("sticker");
+                chooseEffect("stickers",id);
               } else {
                 setSelectionDomain("clips");
                 setSelected(id);
-                setPanel("canvas");
+                setPanel("transform");
               }
             }}
+            onSelectOverlay={id=>chooseEffect("overlays",id)}
+            onSelectChapterBar={() => { setPanel("text"); setTextTab("bookmarks"); }}
+            onSelectKeystrokes={() => { setPanel("keys"); }}
             onSelectSubtitle={(id) => {
-              setSelectionDomain("effects");
-              setSelectedEffects([{ kind: "subtitles", id }]);
-              setSelectedEffectId(id);
-              setPanel("subtitle");
+              selectText("subtitles",[id]);
+              if (panel !== "text" || textTab!=="subtitles") setPanel("subtitle");
             }}
             onEditSubtitle={setEditingSubtitle}
             onChangeSubtitle={changeSubtitle}
+            onChangeCallout={(id, patch, commit) => {
+              editLive((p) => {
+                const target = (p.overlays || []).find((o) => o.id === id && o.kind === "callout");
+                if (target && target.kind === "callout") Object.assign(target, patch);
+              }, commit);
+            }}
+            onPreviewQualityChange={setPreviewQuality}
+            onToggleCanvasFrame={() => setShowCanvasFrame((value) => !value)}
+            onToggleMonitor={toggleMonitor}
+            onToggleHoverPreview={() => setHoverPreviewEnabled((value) => !value)}
           />
         }
         inspector={
+          <ViewportContext.Provider value={{ value: viewportTool, onChange: setViewportTool, disabled: playing }}>
           <EditorInspectorPane
+            textTools={{
+              tab: textTab, openTab: openText, query: textQueries[textTab],
+              setQuery: value => setTextQueries(q => ({ ...q, [textTab]: value })),
+              subtitleIds: subtitleSelection, markerIds: markerSelection, select: selectText, anchors: textAnchor.current,
+              menu: textMenu, setMenu: setTextMenu, remove: deleteText, convert: convertSelectedText, atomic: atomicEdit,
+              showNames: markerNames, setShowNames: setMarkerNames, pause, markerColor: lastMarkerColor,
+              setColor: color => { setLastMarkerColor(color); localStorage.setItem("dogsc-marker-color", color); },
+              details: (id, at, batch) => {
+                if (!batch) selectText("subtitles", [id]);
+                setAllSubtitleStyles(false); pause(); seek(at); setPanel("subtitle");
+              },
+              clock: playbackClock, playing, seekVersion, snap, focus: textFocus, consumeFocus: () => setTextFocus(null),
+              insertAt,cancelLive,
+            }}
             native={native}
-            panel={panel}
+            panel={activePanel}
             title={title}
             project={project}
             zoom={zoom}
@@ -2765,14 +3549,15 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
             selectionDomain={selectionDomain}
             selectedEffectId={selectedEffectId}
             formatSourceId={formatSourceId}
-            sceneSourceId={scene?.sourceId ?? null}
+            sceneSourceId={project?.segments.find(s=>s.id===selected)?.sourceId ?? (project ? locate(project,time)?.segment.sourceId : null) ?? null}
             allSubtitleStyles={allSubtitleStyles}
             getTime={currentTime}
-            onPanelChange={setPanel}
+            onPanelChange={next => next === "text" ? openText(activePanel === "subtitle" ? "subtitles" : textTab) : setPanel(next)}
             onFocusTimelineMode={() => setPreviewMode("timeline")}
             onEdit={edit}
             onEditLive={editLive}
-            onBatchEdit={(change) => { lastEditAt.current = 0; edit(change); lastEditAt.current = 0; }}
+            onCancelLive={cancelLive}
+            onBatchEdit={atomicEdit}
             onPreviewTransition={(id) => {
               const current = projectRef.current;
               const join = current && transitionJoins(current).find(item => item.leftId === id);
@@ -2804,10 +3589,28 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
               if (item) { pause(); seek(item.start + Math.min(0.05, item.duration / 2)); }
               setEditingSubtitle(id);
             }}
+            onOpenTextSubtitles={() => openText("subtitles")}
+            onOpenKeyDisplay={openKeys}
+            effects={selectedEffects} onPick={chooseEffect} onRemove={()=>void removeSegment()} onCopy={()=>copyTimelineSelection()} gapLength={selectedGap ? selectedGap.end-selectedGap.start : 0}
+            onSelectOverlay={(id, seekTime) => {
+              chooseEffect("overlays",id);
+              if (typeof seekTime === "number") { pause(); seek(seekTime); }
+            }}
+            onAddMarker={() => addMarker()}
+            onSeek={(targetTime) => { pause(); seek(targetTime); }}
+            onToast={setToast}
+            markerColors={MARKER_COLORS}
+            onApplyPreset={applyPreset}
+            focusPanel={focusPanel}
+            hasSelection={hasTimelineSelection}
           />
+          </ViewportContext.Provider>
         }
         timeline={
-        <section className="timeline" onPointerDownCapture={() => { setPreviewMode("timeline"); setFormatSourceId(null); }}>
+        <section className="timeline" onPointerDownCapture={event => {
+          setPreviewMode("timeline"); setFormatSourceId(null);
+          if ((event.target as HTMLElement).closest(".timeline-body")) setMarkerActive(false);
+        }}>
           <div className="timeline-resizer" role="separator" aria-label={t("调整时间轴高度")} aria-orientation="horizontal" tabIndex={0}
             onPointerDown={event => {
               event.preventDefault();
@@ -2826,40 +3629,73 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
               }
             }} />
           {project?.timelineLibrary?.activeId && <div className="timeline-object-bar" style={activeColor ? {"--timeline-color":activeColor} as React.CSSProperties : undefined}>
-                <button className="timeline-back" disabled={exporting} onClick={() => void editTimelineObject(null).catch(report)}><ArrowLeft size={16}/>{t("返回主时间轴")}</button>
-                <button className="timeline-update" disabled={exporting} onClick={() => void saveTimelineObject().catch(report)}><Save size={16}/>{t("保存并更新引用")}</button>
-                <span className="timeline-object-name">{savedTimelines.find(object => object.id === project.timelineLibrary?.activeId)?.name}</span>
+            {parentTimeline && <button className="timeline-back" disabled={exporting || libraryBusy}
+              title={parentTimeline.name} onClick={() => void editTimelineObject(parentTimeline.id,true).catch(report)}>
+              <ArrowLeft size={15}/>{t("返回上一级")}
+            </button>}
+            <button className="timeline-main" disabled={exporting || libraryBusy} onClick={() => void editTimelineObject(null).catch(report)}>
+              {!parentTimeline && <ArrowLeft size={15}/>}{t("返回主时间轴")}
+            </button>
+            <span className="timeline-object-name">{savedTimelines.find(object => object.id === project.timelineLibrary?.activeId)?.name}</span>
+            <button className="timeline-update" disabled={exporting || libraryBusy} onClick={() => void saveTimelineObject().catch(report)}>
+              <Save size={15}/>{t("保存并更新引用")}
+            </button>
           </div>}
-          <TimelineToolbar
+          <TimelineToolbar onOpenEffects={()=>{setLibraryTab("effects");if(!editorLayout.visible.library)updateLayout({...editorLayout,visible:{...editorLayout.visible,library:true}})}} onAddFreeText={()=>addGraphic()}
             native={native}
             project={project}
             duration={duration}
             exporting={exporting}
             recording={recording}
             libraryBusy={libraryBusy}
-            selectedGap={!!selectedGap}
-            selectionDomain={selectionDomain}
-            selectedEffectsCount={selectedEffects.length}
+            autoZoomBusy={autoZoomBusy}
+            transitionSelected={panel!=="text" && panel!=="keys" && !!selectedTransition}
+            selectedGap={panel!=="text" && panel!=="keys" && !!selectedGap}
+            selectionDomain={panel==="text"||panel==="keys"?"effects":selectionDomain}
+            selectedEffectsCount={panel==="keys"?0:panel==="text"?textTab==="bookmarks"?markerSelection.length:subtitleSelection.length:selectedEffects.length}
             selected={selected}
             selectedClipIds={selectedClipIds}
             currentSegment={currentSegment}
-            markersPanelOpen={timelinePanel === "markers"}
             showLive={showLive}
             playing={playing}
             gpuEnabled={gpuEnabled}
             playbackClock={playbackClock}
-            previewQuality={previewQuality}
-            showCanvasFrame={showCanvasFrame}
-            monitorOpen={monitorOpen}
-            hoverPreviewEnabled={hoverPreviewEnabled}
             rippleInsert={rippleInsert}
             snap={snap}
             timelineScale={timelineScale}
+            workRange={clampedWorkRange}
             onOpenSaveTimeline={() => { pause(); setUpdatingTimeline(false); setTimelineName(""); setTimelineError(""); setModal("timeline-save"); }}
+            onOpenTextSubtitles={() => openText("subtitles")}
+            onOpenKeyDisplay={()=>{
+              openKeys();
+              if(project && !keystrokeHudOf(project).enabled)atomicEdit(p=>{p.keystrokeHud={...keystrokeHudOf(p),enabled:true}});
+            }}
+            onAddOverlay={(kind) => {
+              const p = projectRef.current;
+              if (!p) return;
+              pause();
+              const at = Math.max(0, timeRef.current);
+              const total = totalDuration(p);
+              const badgeCount = (p.overlays || []).filter((o) => o.kind === "callout" && o.variant === "badge").length;
+              const created =
+                kind === "titleCard"
+                  ? makeTitleCard(at, total, "center")
+                  : kind === "callout-badge"
+                    ? makeCallout(at, total, "badge", badgeCount + 1)
+                    : makeCallout(at, total, "arrow");
+              edit((next) => {
+                if(created.kind==="callout" && created.attachToScreen)Object.assign(created,followReference(next,at));
+                next.overlays = [...(next.overlays || []), created];
+              });
+              showGraphic(created.id,created.start+Math.min(.4,created.duration/2));
+            }}
+            onInsertFreezeFrame={() => insertFreezeFrameAtPlayhead(2.0)}
+            onRequestAutoZoom={requestAutoZoom}
+            onAddEffect={(kind) => void addTrackItem(kind)}
+            onAddRedactionStyle={addRedactionStyle}
             onSplit={split}
             onDelete={() => removeSegment()}
             onAddMarker={() => addMarker()}
-            onToggleMarkersPanel={() => setTimelinePanel(value => value === "markers" ? null : "markers")}
             onChangePlaybackRate={(rate) => {
               if (!currentSegment) return;
               const ids = selectedClipIds.length ? selectedClipIds : [currentSegment.id];
@@ -2876,10 +3712,18 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
               pause();
               setTimeout(() => seek(0), 0);
             }}
+            maxClipSourceDuration={
+              project && currentSegment ? resolveSource(project, currentSegment).duration : undefined
+            }
+            onTrimInLive={(value) => { if (currentSegment) trimLive(value, currentSegment.sourceStart + currentSegment.sourceDuration, "start"); }}
+            onTrimOutLive={(value) => { if (currentSegment) trimLive(currentSegment.sourceStart, value, "end"); }}
             onTrimIn={(value) => { if (currentSegment) trim(value, currentSegment.sourceStart + currentSegment.sourceDuration, "start"); }}
             onTrimOut={(value) => { if (currentSegment) trim(currentSegment.sourceStart, value, "end"); }}
+            onSetWorkIn={setWorkIn}
+            onSetWorkOut={setWorkOut}
+            onClearWorkRange={clearWorkRange}
             onToggleLive={() => { pause(); setPreviewMode(showLive ? "timeline" : "live"); }}
-            onSeekStart={() => { pause(); seek(0); }}
+            onSeekStart={() => { pause(); seek(clampedWorkRange ? clampedWorkRange.start : 0); }}
             onTogglePlay={() => void togglePlay()}
             onNextClip={() => {
               if (project) {
@@ -2889,80 +3733,81 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
                 else seek(loc.offset + loc.segment.sourceDuration / loc.segment.playbackRate);
               }
             }}
-            onPreviewQualityChange={setPreviewQuality}
-            onToggleCanvasFrame={() => setShowCanvasFrame(value => !value)}
-            onToggleMonitor={toggleMonitor}
-            onToggleHoverPreview={() => setHoverPreviewEnabled(value => !value)}
             onToggleRippleInsert={() => setRippleInsert(v => !v)}
             onToggleSnap={() => setSnap(!snap)}
             onZoomTimeline={zoomTimeline}
+            onFitTimeline={fitTimeline}
           />
-          {timelinePanel && createPortal(<div className="timeline-assist-popover" style={{
-            left: Math.max(8, (timelineRef.current?.closest(".timeline")?.getBoundingClientRect().left || 60) + 14),
-            top: Math.max(8, (timelineRef.current?.closest(".timeline")?.getBoundingClientRect().top || 400) - 360),
-          }}>
-            <MarkerListPanel project={project} onClose={() => setTimelinePanel(null)}
-              onSeek={row => { pause(); seek(row.outputTime); }}
-              onRemove={id => edit(p => { p.markers = p.markers.filter(marker => marker.id !== id); })}
-              colors={MARKER_COLORS}
-              onRename={(id, name) => edit(p => { const marker = p.markers.find(item => item.id === id); if (marker) marker.name = name || undefined; })}
-              onColor={(id, color) => edit(p => { const marker = p.markers.find(item => item.id === id); if (marker) marker.color = color; })} />
-          </div>, document.body)}
-          <div className="timeline-body">
+          <div className="timeline-body is-main-pinned">
             <div
               className="track-labels"
               ref={trackLabelsRef}
               onScroll={(e) => synchronizeTrackScroll(e.currentTarget)}
               onWheel={(e) => {
-                if (e.altKey) return;
+                if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
                 if (timelineRef.current)
                   timelineRef.current.scrollTop += e.deltaY;
               }}
             >
-              <div className="ruler-label">
-              </div>
-              <div className="video-track-label">
-                <span className="track-fold-space" aria-hidden />
-                <Video size={15} />
-                <span>{t("视频")}</span>
-                <button
-                  onPointerDown={event => event.preventDefault()}
-                  className={`track-mode-toggle ${trackMode === "wave" ? "active" : ""}`}
-                  title={trackMode === "frames" ? t("显示音频波形") : t("显示画面帧")}
-                  aria-label={trackMode === "frames" ? t("显示音频波形") : t("显示画面帧")}
-                  aria-pressed={trackMode === "wave"}
-                  onClick={() => setTrackMode(mode => mode === "frames" ? "wave" : "frames")}
-                >
-                  {trackMode === "frames" ? <AudioLines size={13} /> : <Film size={13} />}
-                </button>
-                <button className={`track-power ${project?.audio?.systemMuted ? "off" : ""}`} onPointerDown={event => event.preventDefault()}
-                  disabled={!project} aria-pressed={!project?.audio?.systemMuted}
-                  title={project?.audio?.systemMuted ? t("取消视频静音") : t("视频静音")} aria-label={project?.audio?.systemMuted ? t("取消视频静音") : t("视频静音")}
-                  onClick={() => edit(p => { p.audio = { ...modelDefaults.audio, ...p.audio, systemMuted: !p.audio?.systemMuted }; })}>
-                  {project?.audio?.systemMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
-                </button>
-                <button className="track-add" onPointerDown={event => event.preventDefault()} title={t("导入视频…")} aria-label={t("导入视频…")} onClick={importVideo}>
-                  <Plus size={12} />
-                </button>
-              </div>
-              <EffectTrackLabels onImageOrder={(id, target) => edit(p => moveImageLayer(p, id, target))}
+              <div className="ruler-label" aria-hidden />
+              {(() => {
+                const videoLocked = isTrackLocked(project, "video");
+                return (
+                  <div
+                    className={`video-track-label ${videoLocked ? "is-locked" : ""}`}
+                    title={videoLocked ? t("主画面轨道已锁定 · 点击右侧锁图标解锁") : t("点击头部选中主画面全部片段")}
+                    onClick={(e) => {
+                      if ((e.target as Element).closest("button")) return;
+                      selectAllOnTrack("video");
+                    }}
+                  >
+                    <Video size={15} />
+                    <span>{t("主画面")}</span>
+                    <button
+                      onPointerDown={event => { event.preventDefault(); event.stopPropagation(); }}
+                      className={`track-mode-toggle ${trackMode === "wave" ? "active" : ""}`}
+                      title={trackMode === "frames" ? t("显示音频波形") : t("显示画面帧")}
+                      aria-label={trackMode === "frames" ? t("显示音频波形") : t("显示画面帧")}
+                      aria-pressed={trackMode === "wave"}
+                      onClick={(e) => { e.stopPropagation(); setTrackMode(mode => mode === "frames" ? "wave" : "frames"); }}
+                    >
+                      {trackMode === "frames" ? <AudioLines size={13} /> : <Film size={13} />}
+                    </button>
+                    <button className={`track-power ${project?.audio?.systemMuted ? "off" : ""}`} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); }}
+                      disabled={!project} aria-pressed={!project?.audio?.systemMuted}
+                      title={project?.audio?.systemMuted ? t("取消视频静音") : t("视频静音")} aria-label={project?.audio?.systemMuted ? t("取消视频静音") : t("视频静音")}
+                      onClick={(e) => { e.stopPropagation(); edit(p => { p.audio = { ...modelDefaults.audio, ...p.audio, systemMuted: !p.audio?.systemMuted }; }); }}>
+                      {project?.audio?.systemMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                    </button>
+                    <button
+                      className={`track-lock ${videoLocked ? "is-locked" : ""}`}
+                      onPointerDown={event => { event.preventDefault(); event.stopPropagation(); }}
+                      disabled={!project}
+                      aria-pressed={videoLocked}
+                      title={videoLocked ? t("解锁主画面轨道") : t("锁定主画面轨道（禁止剪辑、变换与选择）")}
+                      aria-label={videoLocked ? t("解锁主画面轨道") : t("锁定主画面轨道（禁止剪辑、变换与选择）")}
+                      onClick={(e) => { e.stopPropagation(); toggleTrackLock("video"); }}
+                    >
+                      {videoLocked ? <Lock size={12} /> : <LockOpen size={12} />}
+                    </button>
+                  </div>
+                );
+              })()}
+              <EffectTrackLabels mediaItems={libraryItems} selectedImage={selectedEffectId} onImageOrder={(id, target) => edit(p => moveImageLayer(p, id, target))}
                 tracks={effectTracks}
+                lockedKinds={lockedTracks(project)}
                 onToggle={(kind) =>
                   setCollapsedTracks((v) => ({ ...v, [kind]: !v[kind] }))
                 }
-                onAdd={(kind) => { if (project && duration > 0) void addTrackItem(kind); }}
-                zoomMenu={<DropdownMenu.Root><DropdownMenu.Trigger className="track-add" disabled={!project || duration <= 0} aria-label={t("添加缩放")}><Plus size={12} /></DropdownMenu.Trigger>
-                  <DropdownMenu.Portal><DropdownMenu.Content className="graphite-menu" side="right" sideOffset={8}>
-                    <DropdownMenu.Item className="graphite-menu-item" onSelect={addZoom}><Plus size={14}/>{t("在播放头添加缩放")}</DropdownMenu.Item>
-                    <DropdownMenu.Separator className="graphite-menu-separator" />
-                    <DropdownMenu.Item className="graphite-menu-item" disabled={autoZoomBusy}
-                      onSelect={requestAutoZoom}><MousePointer2 size={14}/>{t("生成自动运镜")}</DropdownMenu.Item>
-                    <p className="fine-print">{!native ? t("自动运镜需要桌面应用") : !autoZoomClipIds.length ? t("请先选择时间轴中的视频片段") : !canAutoZoom ? t("所选视频没有可用的鼠标记录") : t("仅处理选中的 {count} 个视频片段", {count: autoZoomClipIds.length})}</p>
-                  </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>}
-                addDisabled={!project || duration <= 0}
+                onSelectTrack={(kind) => selectAllOnTrack(kind)}
+                onToggleLocked={project ? (kind) => toggleTrackLock(kind) : undefined}
                 onToggleDisabled={project ? (kind) => edit(p => {
                   const current = disabledTracks(p);
-                  p.disabledTracks = current.includes(kind) ? current.filter(item => item !== kind) : [...current, kind];
+                  const targets: readonly EffectKind[] = kind === "zooms" ? LENS_TRACK_KINDS : [kind];
+                  const allDisabled = targets.every((item) => current.includes(item));
+                  p.disabledTracks = allDisabled
+                    ? current.filter((item) => !targets.includes(item))
+                    : [...new Set([...current, ...targets])];
                 }) : undefined}
                 onReorder={(kind, target) => {
                   trackPositionsBefore.current = trackPositions(document.querySelector(".timeline-body") || document);
@@ -2972,13 +3817,18 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
             </div>
             <div
               className="timeline-scroll"
-              ref={timelineRef}
+              ref={timelineRef} data-graphic-drop="timeline"
               {...libraryDrop.handlers}
               {...marquee.handlers}
               onPointerMove={event => { marquee.handlers.onPointerMove(event); hoverPreview.handlers.onPointerMove(event); }}
               onPointerLeave={hoverPreview.handlers.onPointerLeave}
               onContextMenu={event => {
                 event.preventDefault();
+                const ruler = event.currentTarget.querySelector(".ruler")?.getBoundingClientRect();
+                if (ruler && event.clientY >= ruler.top && event.clientY <= ruler.bottom && (event.target as Element).closest(".playhead")) {
+                  addMarker(timeRef.current, { x: event.clientX, y: event.clientY });
+                  return;
+                }
                 const left = event.currentTarget.querySelector(".timeline-content")?.getBoundingClientRect().left ?? event.clientX;
                 setClipMenu({ x: event.clientX, y: event.clientY, ids: [], time: Math.max(0, (event.clientX - left) / pps) });
               }}
@@ -2993,35 +3843,88 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
                 className="timeline-content"
                 style={{
                   width: extent * pps,
-                  height:
-                    TIMELINE_LAYOUT.rulerHeight + TIMELINE_LAYOUT.videoTrackHeight + effectTracks.reduce((h, t) => h + t.height, 0),
+                  minHeight: "100%",
+                  height: `max(100%, ${
+                    TIMELINE_LAYOUT.rulerHeight +
+                    TIMELINE_LAYOUT.videoTrackHeight +
+                    (effectTracks.length
+                      ? effectTracks.reduce((h, t) => h + t.height, 0)
+                      : 36)
+                  }px)`,
                 }}
               >
                 <div className="ruler" {...scrub.handlers} style={{ backgroundSize: `${(ticks[1]?.x || 128) / 4}px 6px` }}
-                  onContextMenu={event => event.preventDefault()}>
+                  onContextMenu={event => {
+                    event.preventDefault(); event.stopPropagation();
+                    const at = (event.clientX - event.currentTarget.getBoundingClientRect().left) / pps;
+                    addMarker(at, { x: event.clientX, y: event.clientY });
+                  }}>
                   <RulerMarkers pps={pps}
                     markers={markerRows.map(row => { const marker = project?.markers.find(item => item.id === row.markerId); return { ...row, name: marker?.name, color: marker?.color }; })}
-                    onSeek={value => { pause(); seek(value); }}
-                    onMove={moveMarker}
-                    onRename={(id, name) => edit(p => { const marker = p.markers.find(item => item.id === id); if (marker) marker.name = name || undefined; })}
-                    onColor={(id, color) => edit(p => { const marker = p.markers.find(item => item.id === id); if (marker) marker.color = color; })}
-                    onDelete={id => edit(p => { p.markers = p.markers.filter(item => item.id !== id); })}
-                    onDeleteAll={() => edit(p => { p.markers = []; })}
-                    showNames={markerNames} onShowNamesChange={setMarkerNames} />
+                    selected={markerSelection} onSelect={selectRulerMarker}
+                    onMove={moveMarker} showNames={markerNames} />
                   {ticks.map((t, i) => (
                     <span key={i} style={{ left: t.x }}>
                       {t.label}
                     </span>
                   ))}
+                  {clampedWorkRange && (
+                    <div
+                      className="timeline-work-area"
+                      style={{
+                        left: clampedWorkRange.start * pps,
+                        width: Math.max(8, (clampedWorkRange.end - clampedWorkRange.start) * pps),
+                      }}
+                      title={t("工作区范围 {start}–{end} · 拖动边界微调，双击或 Alt+X 清除", {
+                        start: timecode(clampedWorkRange.start),
+                        end: timecode(clampedWorkRange.end),
+                      })}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        clearWorkRange();
+                      }}
+                    >
+                      <span
+                        className="timeline-work-handle is-start"
+                        onPointerDown={(e) => beginWorkRangeDrag("start", e)}
+                      />
+                      <span
+                        className="timeline-work-handle is-end"
+                        onPointerDown={(e) => beginWorkRangeDrag("end", e)}
+                      />
+                    </div>
+                  )}
                   {showTimelineCache && <div className="timeline-cache-strip" aria-label={t("已解码视频缓存")}>
                     {cachedTimelineRanges.map(([start, end], index) => <i key={index}
                       title={t("视频已解码缓存；效果仍实时计算")}
                       style={{ left: start * pps, width: (end - start) * pps }} />)}
                   </div>}
                 </div>
+                {clampedWorkRange && (
+                  <>
+                    {clampedWorkRange.start > 0.01 && (
+                      <div
+                        className="timeline-work-shade"
+                        aria-hidden
+                        style={{ left: 0, width: clampedWorkRange.start * pps }}
+                      />
+                    )}
+                    {clampedWorkRange.end < duration - 0.01 && (
+                      <div
+                        className="timeline-work-shade"
+                        aria-hidden
+                        style={{
+                          left: clampedWorkRange.end * pps,
+                          width: Math.max(0, (extent - clampedWorkRange.end) * pps),
+                        }}
+                      />
+                    )}
+                  </>
+                )}
                 {marquee.box && <div className="timeline-marquee" aria-hidden="true" style={marquee.box} />}
                 <TimelineVideoTrack
                   project={project}
+                  locked={isTrackLocked(project, "video")}
                   duration={duration}
                   pps={pps}
                   trackMode={trackMode}
@@ -3040,14 +3943,20 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
                   frameAt={frameAt}
                   clipHandlers={clipReorder.handlers}
                   consumeReorderClick={clipReorder.consumeClick}
-                  onSelectGap={(id, start) => { setSelected(""); setGapId(id); pause(); seek(start); }}
-                  onCloseGap={(id, start) => { edit(p => closeGap(p, id)); setGapId(""); pause(); seek(start); }}
+                  onSpecialMenu={(event,kind,id)=>{
+                    pause();setSelected(kind==="transition"?id:"");setPanel(kind);
+                    if(kind==="transition")setSelectedTransition(id);else setGapId(id);
+                    setClipMenu({x:event.clientX,y:event.clientY,ids:[],special:kind});
+                  }}
+                  onSelectGap={(id, start) => { setSelected(""); setPanel("gap"); setGapId(id); pause(); seek(start); }}
+                  onCloseGap={(id, start) => { atomicEdit(p => closeGap(p, id)); setGapId(""); pause(); seek(start); }}
                   onSelectClip={(id, toggle, range) => { setPreviewMode("timeline"); selectClip(id, toggle, range); pause(); }}
                   onDoubleClickTimelineObject={(sourceId) => { void editTimelineObject(sourceId).catch(report); }}
                   onClipContextMenu={(event, clipId) => {
                     event.preventDefault();
                     event.stopPropagation();
                     const ids = selectedClipIds.includes(clipId) ? selectedClipIds : [clipId];
+                    pause();setPanel("selection");setSelectedTransition("");setGapId("");setMarkerActive(false);
                     if (!selectedClipIds.includes(clipId)) setSelected(clipId);
                     else setPrimarySelected(clipId);
                     setClipMenu({
@@ -3063,8 +3972,9 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
                   onEditLive={editLive}
                   onSelectTransition={(id, at) => { setSelected(id); setSelectedTransition(id); setPanel("transition"); pause(); seek(at); }}
                 />
-                <MemoEffectTrackRows
+                <MemoEffectTrackRows mediaItems={libraryItems} viewportLeft={marquee.box?undefined:timelineScrollLeft} viewportWidth={timelineViewport}
                   tracks={effectTracks}
+                  lockedKinds={lockedTracks(project)}
                   pps={pps}
                   assetColors={assetColors}
                   links={project?.clipLinks}
@@ -3079,6 +3989,11 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
                   onDrag={stableBeginEffectDrag}
                   onSeek={stableRulerSeek}
                 />
+                {effectTracks.length === 0 && project && duration > 0 && (
+                  <div className="timeline-empty-effects-hint">
+                    <span>{t("点击上方「自动聚焦」或「+ 添加效果」往时间轴添加镜头、遮罩与贴图，轨道会自动按需展开。")}</span>
+                  </div>
+                )}
                 {activeSnapGuide !== null && (
                   <div
                     className="snap-guide"
@@ -3099,7 +4014,6 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
                   />
                 )}
                 <TimelineHoverGuide time={hoverPreview.hoverTargetTime} x={hoverPreview.hoverX}
-                  height={TIMELINE_LAYOUT.rulerHeight + TIMELINE_LAYOUT.videoTrackHeight + effectTracks.reduce((height, track) => height + track.height, 0)}
                   viewportLeft={timelineRef.current?.scrollLeft || 0} viewportWidth={timelineViewport} />
               </div>
             </div>
@@ -3129,6 +4043,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       {clipMenu && (project || !clipMenu.ids.length) && (
         <ClipContextMenuHost
           clipMenu={clipMenu}
+          onMediaAction={(target,action)=>void mediaAction(target,action)}
           project={project}
           hasClipboard={!!timelineClipboard.current}
           libraryItems={libraryItems}
@@ -3150,7 +4065,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
             pause();
             seek(at);
           }}
-          onEditTimelineObject={(id) => { void editTimelineObject(id); }}
+          onEditTimelineObject={(id) => { void editTimelineObject(id).catch(report); }}
           onRemoveSegment={(ripple) => removeSegment(ripple)}
           onCopySelection={(ids, effects) => copyTimelineSelection(ids, effects)}
           onPasteSelection={(at) => { void pasteTimelineSelection(at); }}
@@ -3159,6 +4074,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
             setLibraryReveal({ id: materialId, nonce: Date.now() });
           }}
           onPauseAndPanel={(nextPanel) => { pause(); setPanel(nextPanel); }}
+          onInsertFreezeFrame={() => insertFreezeFrameAtPlayhead(2.0)}
         />
       )}
       {hubOpen && !standalone && <ProjectHub native={native} projects={hubProjects} loading={hubLoading}
@@ -3208,7 +4124,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
         onChoose={existing => void generateAutoZoom(autoZoomConfirmation.project, autoZoomConfirmation.segmentIds, existing)} />}
       {materialConfirmation && (
         <MaterialConfirmDialog
-          text={materialConfirmation.text}
+          text={materialConfirmation.text} media={materialConfirmation.media}
           onResolve={(confirmed) => {
             materialConfirmation.resolve(confirmed);
             setMaterialConfirmation(null);
@@ -3294,6 +4210,7 @@ function EditorApp({ startup }: { startup?: StartupRequest }) {
       {toast && standalone !== "recorder" && (
         <div className="toast" role="status">
           <span>{translateMessage(toast)}</span>
+          {toast === undoNotice?.message && project === undoNotice.project && <button type="button" className="text-button" onClick={() => { undo(); setToast(""); }}>{t("撤销")}</button>}
           <IconButton icon={X} label={t("关闭提示")} onClick={() => setToast("")} />
         </div>
       )}

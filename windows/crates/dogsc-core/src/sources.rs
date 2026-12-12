@@ -190,7 +190,7 @@ impl Project {
             return;
         }
         if self.segments.iter().any(|s| s.source_id.is_none())
-            || self.markers.iter().any(|m| m.source_id.is_none())
+            || self.markers.iter().any(|m| !m.extra.contains_key("outputTime") && m.source_id.is_none())
             || self.sources.is_empty()
         {
             let mut primary = SourceAsset::from_project(self);
@@ -205,7 +205,7 @@ impl Project {
                 }
             }
             for marker in &mut self.markers {
-                if marker.source_id.is_none() {
+                if !marker.extra.contains_key("outputTime") && marker.source_id.is_none() {
                     marker.source_id = Some(id.clone());
                 }
             }
@@ -283,6 +283,11 @@ impl Project {
         for mut marker in take.markers {
             marker.id = new_id();
             marker.source_id = marker.source_id.and_then(|id| source_map.get(&id).cloned());
+            if let Some(time) = marker.extra.get("outputTime").and_then(|v| v.as_f64()) {
+                marker.source_id = None;
+                marker.source_time = offset + time;
+                marker.extra.insert("outputTime".into(), marker.source_time.into());
+            }
             next.markers.push(marker);
         }
         macro_rules! append_effects {
@@ -297,6 +302,11 @@ impl Project {
         append_effects!(zooms);
         append_effects!(screen_motions);
         append_effects!(camera_motions);
+        for sticker in &mut take.stickers {
+            if let Some(id) = sticker.media_source_id().and_then(|id|source_map.get(id)) {
+                sticker.extra.insert("mediaSourceId".into(),id.clone().into());
+            }
+        }
         append_effects!(stickers);
         append_effects!(redactions);
         next.validate()?;

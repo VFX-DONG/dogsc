@@ -19,6 +19,15 @@ pub(crate) fn plan(engine: &MediaEngine, p: &Project) -> Result<Plan> {
             let mut inputs = Inputs::default();
             let mut labels = Vec::<String>::new();
             for s in &p.segments {
+                // audio_graph synthesizes silence for a hold. Building its child
+                // would leave a named FFmpeg output with no consumer.
+                if s.is_freeze() {
+                    inputs.clips.push(ClipInput {
+                        screen: labels.len(), has_audio: false, microphone: None,
+                        microphone_duration: 0.0, microphone_offset: 0.0,
+                    });
+                    continue;
+                }
                 let source = p.resolve_source(s.source_id.as_deref())?;
                 let screen = labels.len();
                 let has_audio = if let Some(id) = s.source_id.as_deref().filter(|id| p.is_timeline_object(id)) {
@@ -38,7 +47,21 @@ pub(crate) fn plan(engine: &MediaEngine, p: &Project) -> Result<Plan> {
                 let (index, info) = self.file(&music.source_path)?;
                 if info.has_audio { let local = labels.len(); labels.push(format!("{index}:a")); inputs.music.push((local, music)); }
             }
-            if !inputs.clips.iter().any(|c| c.has_audio || c.microphone.is_some()) && inputs.music.is_empty() { return Ok(None); }
+            let mut mix = Vec::new();
+            for (i, sticker) in p.stickers.iter().enumerate() {
+                let Some(id) = sticker.media_source_id() else { continue };
+                let volume = sticker.media_volume();
+                if volume == 0.0 { continue; }
+                let Some(track) = self.node(&p.overlay_project(id)?)? else { continue };
+                let start = sticker.media_time(sticker.start);
+                let duration = sticker.duration;
+                let rate = crate::export::atempo(sticker.media_rate());
+                let delay = (sticker.start * 48000.0).round() as u64;
+                let label = format!("n{node}_overlay{i}");
+                self.graphs.push(format!("[{track}]atrim=start={start},asetpts=PTS-STARTPTS,{rate},atrim=duration={duration},volume={volume},aresample=48000,adelay={delay}S:all=1[{label}]"));
+                mix.push(format!("[{label}]"));
+            }
+            if inputs.clips.iter().any(|c| c.has_audio || c.microphone.is_some()) || !inputs.music.is_empty() {
             let graph = crate::export::audio_graph(p, &inputs);
             let mut rewritten = String::new(); let mut rest = graph.as_str();
             while let Some(start) = rest.find('[') {
@@ -49,7 +72,13 @@ pub(crate) fn plan(engine: &MediaEngine, p: &Project) -> Result<Plan> {
                 rewritten.push_str(&format!("[{mapped}]")); rest = &rest[end+1..];
             }
             rewritten.push_str(rest); self.graphs.push(rewritten);
-            Ok(Some(format!("n{node}_aout")))
+            if mix.is_empty() { return Ok(Some(format!("n{node}_aout"))); }
+            mix.push(format!("[n{node}_aout]"));
+            }
+            if mix.is_empty() { return Ok(None); }
+            let label = format!("n{node}_mix");
+            self.graphs.push(format!("{}amix=inputs={}:normalize=0,apad,atrim=duration={}[{label}]", mix.join(""),mix.len(),p.output_duration()));
+            Ok(Some(label))
         }
     }
     let mut b = Builder { engine, files: vec![], graphs: vec![], next: 0 };

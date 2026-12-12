@@ -11,7 +11,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{sync_channel, Receiver, TryRecvError},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -26,6 +26,31 @@ const CHUNK: usize = 2048 * CHANNELS as usize;
 /// too, so its sound comes out where the pictures are.
 static START_LATENCY: AtomicU32 = AtomicU32::new(50_000);
 
+#[derive(Clone, Copy)]
+enum Start {
+    Waiting,
+    Play(Option<Instant>),
+    Cancelled,
+}
+
+// The device may already be full when the first picture starts. Wake it
+// directly, without a 1 ms polling sleep that can cost a whole Windows tick.
+struct StartGate(Mutex<Start>, Condvar);
+impl StartGate {
+    fn new(value: Start) -> Self {
+        Self(Mutex::new(value), Condvar::new())
+    }
+
+    fn signal(&self, value: Start) {
+        *self.0.lock().unwrap() = value;
+        self.1.notify_one();
+    }
+
+    fn wait(&self) -> Start {
+        *self.1.wait_while(self.0.lock().unwrap(), |s| matches!(s, Start::Waiting)).unwrap()
+    }
+}
+
 struct Shared {
     /// Seconds of the stream heard at the last reading of the device clock,
     /// and when that was; None before sound comes out.
@@ -33,11 +58,7 @@ struct Shared {
     gain: AtomicU32,
     ended: AtomicBool,
     stop: AtomicBool,
-    /// Sound may come out (a prepared player waits for `begin`).
-    go: AtomicBool,
-    /// When playing began (see `start_late`, `begin`): sound comes out from
-    /// where the stream is by the time it can.
-    late: Mutex<Option<Instant>>,
+    start: StartGate,
     error: Mutex<Option<String>>,
 }
 
@@ -73,8 +94,14 @@ impl Player {
 
     /// Join a running preview at its original wall-clock anchor.
     pub fn begin_at(&self, began: Instant) {
-        *self.shared.late.lock().unwrap() = Some(began);
-        self.shared.go.store(true, Ordering::Relaxed);
+        self.shared.start.signal(Start::Play(Some(began)));
+    }
+
+    /// Silence and wake the device now. The caller can hand the player to a
+    /// cleanup worker to reap FFmpeg and join the audio threads there.
+    pub fn request_stop(&self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        self.shared.start.signal(Start::Cancelled);
     }
 
     fn open(mut child: Child, gain: f32, begin: bool, late: Option<Instant>) -> Result<Self> {
@@ -84,8 +111,7 @@ impl Player {
             gain: AtomicU32::new(gain.to_bits()),
             ended: AtomicBool::new(false),
             stop: AtomicBool::new(false),
-            go: AtomicBool::new(begin),
-            late: Mutex::new(late),
+            start: StartGate::new(if begin { Start::Play(late) } else { Start::Waiting }),
             error: Mutex::new(None),
         });
         // About three seconds ahead at most: FFmpeg waits while the queue is full.
@@ -167,8 +193,7 @@ pub fn warm_up() {
             gain: AtomicU32::new(0f32.to_bits()),
             ended: AtomicBool::new(false),
             stop: AtomicBool::new(false),
-            go: AtomicBool::new(true),
-            late: Mutex::new(None),
+            start: StartGate::new(Start::Play(None)),
             error: Mutex::new(None),
         };
         let _ = unsafe { play(rx, &shared) };
@@ -177,7 +202,7 @@ pub fn warm_up() {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Relaxed);
+        self.request_stop();
         let _ = self.child.kill();
         let _ = self.child.wait();
         for t in self.threads.drain(..) {
@@ -241,13 +266,10 @@ unsafe fn play(rx: Receiver<Vec<f32>>, shared: &Shared) -> Result<()> {
         finished = matches!(take(&mut queue, true), Next::Done);
     }
     // A prepared player waits here, full, for the word.
-    while !shared.go.load(Ordering::Relaxed) && !shared.stop.load(Ordering::Relaxed) {
-        thread::sleep(Duration::from_millis(1));
-    }
+    let Start::Play(late) = shared.start.wait() else { return Ok(()) };
     // Started late: drop what would have been heard by now, so the sound
     // starts where the pictures are.
     let mut skipped = 0usize; // frames
-    let late = *shared.late.lock().unwrap();
     if let Some(began) = late {
         let latency = START_LATENCY.load(Ordering::Relaxed) as f64 / 1e6;
         loop {
@@ -328,4 +350,29 @@ enum Next {
     Got,
     Empty,
     Done,
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+
+    #[test]
+    fn play_before_device_priming_preserves_the_original_anchor() {
+        let gate = StartGate::new(Start::Waiting);
+        let began = Instant::now();
+        gate.signal(Start::Play(Some(began)));
+        assert!(matches!(gate.wait(), Start::Play(Some(t)) if t == began));
+    }
+
+    #[test]
+    fn cancelled_preparation_wakes_the_device_without_playing() {
+        let gate = Arc::new(StartGate::new(Start::Waiting));
+        let waiter = gate.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || tx.send(matches!(waiter.wait(), Start::Cancelled)).unwrap());
+        assert!(rx.try_recv().is_err());
+        gate.signal(Start::Cancelled);
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        worker.join().unwrap();
+    }
 }

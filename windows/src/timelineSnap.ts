@@ -1,7 +1,7 @@
 import { rulerTicks } from "./timelineGeometry";
 import { clipRanges, totalDuration, type Project } from "./model";
 import { recordingMarkerRows } from "./timelineAssistModel";
-import { DEFAULT_TRACK_ORDER } from "./trackLayout";
+import { ALL_TRACK_KINDS } from "./trackLayout";
 import type { EffectSelection } from "./effectSelection";
 
 /** One output-clock set shared by dragging and pasting, including disabled tracks. */
@@ -14,7 +14,7 @@ export function timelineSnapPoints(
   for (const { segment, start, end } of clipRanges(project.segments)) {
     if (!moving.includes(segment.id)) points.push(start, end);
   }
-  for (const kind of DEFAULT_TRACK_ORDER)
+  for (const kind of ALL_TRACK_KINDS)
     for (const item of project[kind] || []) {
       if (!excluded.some((value) => value.kind === kind && value.id === item.id))
         points.push(item.start, item.start + item.duration);

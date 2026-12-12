@@ -17,6 +17,29 @@ check("all five kinds copy a deep immutable snapshot and duplicate with new iden
   assert.equal(pasted.project.stickers[1].layer,4);assert.deepEqual(p,before);assert.deepEqual(clipboard,snapshot);
   p.zooms[0].focusEffect.blur=99;assert.equal(clipboard.items.find(e=>e.kind==="zooms").effect.focusEffect.blur,20);
 });
+check("graphic copies follow copied media and attribute paste keeps text, binding and depth",()=>{
+  const p=make();
+  p.overlays=[{...effect("a"),kind:"callout",text:"A",beforeStickerId:"stickers",graphic:{purpose:"guide",binding:"chapter",family:"ink"}},
+    {...effect("b"),kind:"callout",text:"B",graphic:{purpose:"step",binding:"manual",family:"note"}}];
+  const a={kind:"overlays",id:"a"};
+  const result=pasteEffects(p,copyEffects(p,[a,{kind:"stickers",id:"stickers"}]),10).project;
+  assert.equal(result.overlays.at(-1).beforeStickerId,result.stickers.at(-1).id);
+  const b=pasteEffectAttributes(p,copyEffects(p,[a]),[{kind:"overlays",id:"b"}]).project.overlays[1];
+  assert.equal(b.text,"B");assert.equal(b.beforeStickerId,undefined);
+  assert.deepEqual(b.graphic,{purpose:"step",binding:"manual",family:"ink"});
+});
+check("title style broadcasts keep each bookmark, chapter identity and authored timing",()=>{
+  const p=make();
+  p.overlays=[
+    {...effect("a"),kind:"titleCard",title:"Source",markerId:"one",isChapter:true,layout:"peekSticker",sticker:"shiba"},
+    {...effect("b"),kind:"titleCard",title:"Bound",markerId:"two",isChapter:true,layout:"card",start:4},
+    {...effect("c"),kind:"titleCard",title:"Independent",layout:"center",start:8}
+  ];
+  const ref=id=>({kind:"overlays",id});
+  const out=pasteEffectAttributes(p,copyEffects(p,[ref("a")]),[ref("b"),ref("c")]).project;
+  assert.deepEqual(out.overlays.slice(1).map(o=>[o.title,o.markerId,o.isChapter,o.start,o.layout,o.sticker]),
+    [["Bound","two",true,4,"peekSticker","shiba"],["Independent",undefined,undefined,8,"peekSticker","shiba"]]);
+});
 check("group paste preserves relative timing and exact fractional lengths",()=>{
   const p=make();p.zooms=[effect("z",.123,1.123)];p.screenMotions=[effect("s",2.246,1.456)];
   const c=copyEffects(p,[{kind:"screenMotions",id:"s"},{kind:"zooms",id:"z"}]);const out=pasteEffects(p,c,10);

@@ -1,4 +1,6 @@
 import {
+  clipRanges,
+  placeMarker,
   defaults,
   videoDuration,
   uid,
@@ -65,7 +67,7 @@ export function projectSources(project: Project): SourceAsset[] {
   if (
     sources.length &&
     !project.segments.some((segment) => segment.sourceId == null) &&
-    !project.markers.some((marker) => marker.sourceId == null)
+    !project.markers.some((marker) => marker.outputTime == null && marker.sourceId == null)
   )
     return sources;
   return [legacySource(project), ...sources];
@@ -191,7 +193,7 @@ export function promote(project: Project): Project {
   if (
     !next.sources.length ||
     next.segments.some((segment) => segment.sourceId == null) ||
-    next.markers.some((marker) => marker.sourceId == null)
+    next.markers.some((marker) => marker.outputTime == null && marker.sourceId == null)
   ) {
     const source = legacySource(next);
     if (next.sources.some((item) => item.id === source.id)) source.id = uid();
@@ -200,7 +202,7 @@ export function promote(project: Project): Project {
       if (segment.sourceId == null) segment.sourceId = source.id;
     });
     next.markers.forEach((marker) => {
-      if (marker.sourceId == null) marker.sourceId = source.id;
+      if (marker.outputTime == null && marker.sourceId == null) marker.sourceId = source.id;
     });
   }
   // The screen group now lives on its source; the project plane becomes the output format.
@@ -216,7 +218,7 @@ export function appendSources(
 ): Project {
   for (const value of project ? [project, recording] : [recording]) {
     for (const segment of value.segments) resolveSource(value, segment);
-    for (const marker of value.markers) resolveSource(value, marker);
+    for (const marker of value.markers) if (marker.outputTime == null) resolveSource(value, marker);
   }
   if (!project) return promote(recording);
   if (recording.workspaceMain === true && recording.id === project.id)
@@ -252,13 +254,15 @@ export function appendSources(
       id: uid(),
       sourceId: mapping.get(segment.sourceId!)!,
     }));
+  for (const s of take.stickers||[]) if (s.mediaSourceId) s.mediaSourceId=mapping.get(s.mediaSourceId)??s.mediaSourceId;
   remapCopiedTransitions(take.segments, appendedClips);
   next.segments.push(...appendedClips);
   next.markers.push(
     ...take.markers.map((marker) => ({
       ...marker,
       id: uid(),
-      sourceId: mapping.get(marker.sourceId!)!,
+      ...(marker.outputTime == null ? { sourceId: mapping.get(marker.sourceId!)! }
+        : { outputTime: offset + marker.outputTime, sourceTime: offset + marker.outputTime }),
     })),
   );
   for (const kind of [
@@ -270,7 +274,6 @@ export function appendSources(
     "music",
     "subtitles",
   ] as const) {
-    // All effect tracks use the output clock, while markers keep the source clock.
     const additions = (take[kind] || []).map((effect) => ({
       ...effect,
       id: uid(),
@@ -291,6 +294,7 @@ export function moveAppendedSegments(
   appended: Project,
   existingSegmentIds: readonly string[],
   beforeSegmentId?: string,
+  existingMarkerCount?: number,
 ): Project {
   if (new Set(existingSegmentIds).size !== existingSegmentIds.length ||
       existingSegmentIds.some((id, index) => appended.segments[index]?.id !== id))
@@ -307,6 +311,14 @@ export function moveAppendedSegments(
   const incoming = next.segments.slice(existingCount);
   const length = (segments: Segment[]) => segments.reduce((sum, segment) => sum + segment.sourceDuration / segment.playbackRate, 0);
   const insertion = length(prefix), oldDuration = insertion + length(suffix), addedDuration = length(incoming);
+  // The old end can hold both an existing end bookmark and a new opening
+  // bookmark. Use append order, never timestamp, to distinguish the two.
+  if (existingMarkerCount != null) next.markers.forEach((marker, index) => {
+    const time = marker.outputTime;
+    if (time == null) return;
+    if (index >= existingMarkerCount) placeMarker(marker, time - oldDuration + insertion);
+    else if (time >= insertion - 1e-9) placeMarker(marker, time + addedDuration);
+  });
   // Keep contiguous runs intact: an animation spanning several clips should
   // not acquire a new transition at every unchanged clip boundary.
   remapEffectTracks(next, [
@@ -326,7 +338,7 @@ export function insertSources(
   incoming: Project,
   beforeSegmentId?: string,
 ): Project {
-  return moveAppendedSegments(appendSources(base, incoming), base?.segments.map(segment => segment.id) || [], beforeSegmentId);
+  return moveAppendedSegments(appendSources(base, incoming), base?.segments.map(segment => segment.id) || [], beforeSegmentId, base?.markers.length ?? 0);
 }
 
 /** Browser counterpart of RemoveSource. Only references are removed; source files stay intact. */
@@ -334,8 +346,9 @@ export function removeSource(project: Project, sourceId: string): Project {
   const next = promote(project);
   if (!next.sources!.some((source) => source.id === sourceId))
     throw new Error(`Unknown recording source ${sourceId}`);
+  if (next.stickers?.some(s=>s.mediaSourceId===sourceId)) throw Error("Source is still used by an overlay");
   retainTimelineSegments(next, (segment) => segment.sourceId !== sourceId);
-  next.markers = next.markers.filter((marker) => marker.sourceId !== sourceId);
+  next.markers = next.markers.filter((marker) => marker.outputTime != null || marker.sourceId !== sourceId);
   next.sources = next.sources!.filter((source) => source.id !== sourceId);
   if (!next.sources.length) next.libraryEmpty = true;
   return next;
@@ -356,28 +369,219 @@ export function removeTimelineSegment(
 /** Non-destructive trim in source time, including restoring previously cut media.
  * Only effects belonging to the retained part of each old edit travel with it.
  */
-export function trimTimelineSegment(project: Project, segmentId: string, start: number, end: number): Project {
+export function trimTimelineSegment(
+  project: Project,
+  segmentId: string,
+  start: number,
+  end: number,
+  anchorEnd = false,
+): Project {
   const segment = project.segments.find(item => item.id === segmentId);
   if (!segment) throw new Error(`Unknown timeline segment ${segmentId}`);
-  const limit = resolveSource(project, segment).duration;
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > limit + 1e-9 || end <= start || end-start+1e-9 < Math.min(segment.sourceDuration,segment.playbackRate/project.fps))
+  const limit = segment.freeze ? segment.sourceStart + 3600 : resolveSource(project, segment).duration;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < (segment.freeze && anchorEnd ? end - 3600 : 0) || end > limit + 1e-9 || end <= start || end-start+1e-9 < Math.min(segment.sourceDuration,segment.playbackRate/project.fps))
     throw new Error(t("裁剪范围必须在原始素材内，且至少保留一段有效内容"));
   const next = cloneProject(project), intervals: TimelineInterval[] = [];
   let oldStart = 0, newStart = 0;
-  for (const item of next.segments) {
+  for (let idx = 0; idx < next.segments.length; idx++) {
+    const item = next.segments[idx];
+    const minStart = newStart;
     oldStart = Math.max(oldStart, item.start ?? 0);
-    newStart = Math.max(newStart, item.start ?? 0);
     const oldDuration = item.sourceDuration / item.playbackRate;
-    const begin = item.id === segmentId ? oldStart + (start - item.sourceStart) / item.playbackRate : oldStart;
+    let effectiveStart = start;
+    if (item.id === segmentId && anchorEnd) {
+      const delta = (start - item.sourceStart) / item.playbackRate;
+      const anchored = Math.max(minStart, oldStart + delta);
+      effectiveStart = Math.max(item.freeze ? end - 3600 : 0, Math.min(end - 1e-6, item.sourceStart + (anchored - oldStart) * item.playbackRate));
+      item.start = anchored <= minStart + 1e-9 && idx === 0 ? undefined : anchored;
+    }
+    newStart = Math.max(newStart, item.start ?? 0);
+    const begin = item.id === segmentId ? oldStart + (effectiveStart - item.sourceStart) / item.playbackRate : oldStart;
     const finish = item.id === segmentId ? oldStart + (end - item.sourceStart) / item.playbackRate : oldStart + oldDuration;
     const retainedStart = Math.max(oldStart, begin), retainedEnd = Math.min(oldStart + oldDuration, finish);
     intervals.push({ oldStart: retainedStart, oldEnd: retainedEnd, newStart: newStart + retainedStart - begin });
-    if (item.id === segmentId) { item.sourceStart = start; item.sourceDuration = end - start; }
+    if (item.id === segmentId) { if (!item.freeze) item.sourceStart = effectiveStart; item.sourceDuration = end - effectiveStart; }
     newStart += item.sourceDuration / item.playbackRate;
     oldStart += oldDuration;
   }
   remapEffectTracks(next, intervals);
   followAlignedContent(project, next);
+  return next;
+}
+
+/**
+ * Insert a freeze-frame segment at `outputTime`, holding that single frame for
+ * `freezeDuration` seconds and rippling subsequent clips and timeline effects.
+ */
+export function insertFreezeFrame(project: Project, outputTime: number, freezeDuration = 2.0): Project {
+  if (!Number.isFinite(outputTime) || !Number.isFinite(freezeDuration) || freezeDuration < 0.1 || freezeDuration > 120) {
+    throw new Error(t("定格时长需在 0.1 至 120 秒之间"));
+  }
+  const ranges = clipRanges(project.segments);
+  const idx = ranges.findIndex((r, i) => outputTime >= r.start &&
+    (outputTime < r.end || (i === ranges.length - 1 && Math.abs(outputTime - r.end) < 1e-9)));
+  if (idx < 0) throw new Error(t("请将播放头置于视频片段上再插入定格帧"));
+
+  const next = cloneProject(project);
+  const orig = next.segments[idx];
+  const segStart = ranges[idx].start;
+  const segEnd = ranges[idx].end;
+  const local = Math.max(0, Math.min(segEnd - segStart, outputTime - segStart));
+  const sourceLimit = resolveSource(next, orig).duration;
+  const freezeAt = orig.freeze
+    ? orig.sourceStart
+    : Math.max(0, Math.min(Math.max(0, sourceLimit - 1e-4), orig.sourceStart + local * orig.playbackRate));
+
+  const freezeSeg: Segment = {
+    ...structuredClone(orig),
+    id: uid(),
+    sourceStart: freezeAt,
+    sourceDuration: freezeDuration,
+    playbackRate: 1,
+    freeze: true,
+  };
+  delete freezeSeg.start;
+
+  const minPiece = 1 / Math.max(1, next.fps || 30);
+  const replacement: Segment[] = [];
+  if (local + 1e-9 >= minPiece) {
+    replacement.push({
+      ...orig,
+      sourceDuration: orig.freeze ? local : local * orig.playbackRate,
+    });
+  } else if (orig.start !== undefined) {
+    freezeSeg.start = orig.start;
+  }
+  replacement.push(freezeSeg);
+  let rightSegId: string | undefined;
+  if (segEnd - (segStart + local) + 1e-9 >= minPiece) {
+    const right: Segment = { ...structuredClone(orig), id: uid() };
+    delete right.start;
+    if (orig.freeze) {
+      right.sourceDuration = segEnd - (segStart + local);
+    } else {
+      const consumed = local * orig.playbackRate;
+      right.sourceStart = orig.sourceStart + consumed;
+      right.sourceDuration = Math.max(minPiece * orig.playbackRate, orig.sourceDuration - consumed);
+    }
+    rightSegId = right.id;
+    replacement.push(right);
+  }
+
+  for (let i = idx + 1; i < next.segments.length; i++) {
+    if (typeof next.segments[i].start === "number") {
+      next.segments[i].start = next.segments[i].start! + freezeDuration;
+    }
+  }
+  next.segments.splice(idx, 1, ...replacement);
+
+  const splitAtTime = segStart + local;
+  const links = next.clipLinks || [];
+  const isLinkedToOrig = (kind: string, id: string) =>
+    links.some((l) => l.kind === kind && l.id === id && l.clip === orig.id);
+  const newLinks: NonNullable<Project["clipLinks"]> = [];
+
+  const processTrack = <T extends { id: string; start: number; duration: number }>(
+    kind: NonNullable<Project["clipLinks"]>[number]["kind"],
+    arr?: T[],
+    resume?: (clone: T, elapsed: number) => void,
+  ) => {
+    if (!arr) return;
+    const additions: T[] = [];
+    for (const item of arr) {
+      const linked = isLinkedToOrig(kind, item.id);
+      if (kind === "redactions" && item.start <= splitAtTime && item.start + item.duration > splitAtTime) {
+        item.duration += freezeDuration;
+        if (linked && local <= minPiece && rightSegId) {
+          for (const l of links) {
+            if (l.kind === kind && l.id === item.id) l.clip = rightSegId;
+          }
+        }
+      } else if (item.start >= splitAtTime - 1e-6) {
+        item.start += freezeDuration;
+        if (linked && rightSegId) {
+          for (const l of links) {
+            if (l.kind === kind && l.id === item.id) l.clip = rightSegId;
+          }
+        }
+      } else if (linked && item.start + item.duration > splitAtTime + 1e-4) {
+        const origEnd = item.start + item.duration;
+        item.duration = Math.max(0.05, splitAtTime - item.start);
+        const clone = structuredClone(item);
+        clone.id = uid();
+        clone.start = splitAtTime + freezeDuration;
+        clone.duration = Math.max(0.05, origEnd - splitAtTime);
+        resume?.(clone, splitAtTime - item.start);
+        if (rightSegId) newLinks.push({ kind, id: clone.id, clip: rightSegId });
+        additions.push(clone);
+      }
+    }
+    arr.push(...additions);
+  };
+
+  processTrack("zooms", next.zooms);
+  processTrack("screenMotions", next.screenMotions);
+  processTrack("cameraMotions", next.cameraMotions);
+  processTrack("redactions", next.redactions);
+  processTrack("stickers", next.stickers, (s, elapsed) => {
+    if (s.mediaSourceId && !s.mediaFrozen)
+      s.mediaSourceStart = (s.mediaSourceStart ?? 0) + elapsed * (s.mediaRate ?? 1);
+  });
+  processTrack("subtitles", next.subtitles);
+  processTrack("music", next.music, (clip, elapsed) => {
+    clip.sourceStart = (clip.sourceStart ?? 0) + elapsed;
+  });
+  processTrack("overlays", next.overlays);
+
+  if (newLinks.length) {
+    next.clipLinks = [...links, ...newLinks];
+  }
+  return next;
+}
+
+/** Update an existing freeze-frame segment's duration, rippling later clips and effects. */
+export function setFreezeFrameDuration(
+  project: Project,
+  segmentId: string,
+  newDuration: number,
+): Project {
+  if (!Number.isFinite(newDuration) || newDuration < 0.1 || newDuration > 120) {
+    throw new Error(t("定格时长需在 0.1 至 120 秒之间"));
+  }
+  const ranges = clipRanges(project.segments);
+  const idx = ranges.findIndex((r) => r.segment.id === segmentId);
+  if (idx < 0 || !project.segments[idx].freeze) return project;
+  const oldEnd = ranges[idx].end;
+  const oldDur = ranges[idx].end - ranges[idx].start;
+  const delta = newDuration - oldDur;
+  if (Math.abs(delta) < 1e-6) return project;
+
+  const next = cloneProject(project);
+  next.segments[idx].sourceDuration = newDuration * next.segments[idx].playbackRate;
+  for (let i = idx + 1; i < next.segments.length; i++) {
+    if (typeof next.segments[i].start === "number") {
+      next.segments[i].start = Math.max(0, next.segments[i].start! + delta);
+    }
+  }
+  const shiftItems = (arr?: { start: number }[]) => {
+    for (const item of arr || []) {
+      if (item.start >= oldEnd - 1e-6) item.start = Math.max(0, item.start + delta);
+    }
+  };
+  shiftItems(next.zooms);
+  shiftItems(next.screenMotions);
+  shiftItems(next.cameraMotions);
+  for (const mask of next.redactions || []) {
+    if (mask.start <= ranges[idx].start && mask.start + mask.duration >= oldEnd - 1e-6) {
+      mask.duration += delta;
+    } else if (mask.start >= oldEnd - 1e-6) {
+      mask.start = Math.max(0, mask.start + delta);
+    }
+  }
+  shiftItems(next.stickers);
+  shiftItems(next.subtitles as { start: number }[] | undefined);
+  shiftItems(next.music as { start: number }[] | undefined);
+  shiftItems(next.overlays as { start: number }[] | undefined);
   return next;
 }
 

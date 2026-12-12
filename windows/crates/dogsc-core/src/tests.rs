@@ -29,6 +29,93 @@ fn swift() -> Value {
 }
 
 #[test]
+fn freeze_matches_the_visible_clip_at_a_cut_and_rejects_gaps() {
+    let mut p = project();
+    p.segments = vec![Segment::new(0.0, 5.0), Segment::new(12.0, 4.0)];
+    let mut gap = p.clone();
+    gap.segments[1].extra.insert("start".into(), json!(6.0));
+    assert!(gap.insert_freeze_frame(5.0, 2.0).is_err());
+    p.insert_freeze_frame(5.0, 2.0).unwrap();
+    near(p.source_time(5.5).unwrap(), 12.0);
+    near(p.source_time(7.5).unwrap(), 12.5);
+    near(p.output_duration(), 11.0);
+}
+
+#[test]
+fn freeze_holds_pointer_without_replaying_clicks_or_generating_activity() {
+    let mut p = project();
+    p.pointer_events = vec![
+        pointer(0.0, 0.1, 0.2, "move"),
+        pointer(5.0, 0.3, 0.2, "leftClick"),
+        pointer(6.0, 0.8, 0.2, "leftClick"),
+    ];
+    p.insert_freeze_frame(5.0, 2.0).unwrap();
+    for t in [5.0, 5.05, 6.05, 6.99] {
+        let sample = p.scene_at(t).unwrap().pointer.unwrap();
+        near(sample.x, 0.3);
+        assert!(!sample.clicking);
+    }
+    let clicks: Vec<_> = p.output_pointer_segments().iter()
+        .flat_map(|s| &s.events).filter(|e| e.click).map(|e| e.time).collect();
+    assert_eq!(clicks, vec![7.0, 8.0]);
+}
+
+#[test]
+fn freeze_resumes_linked_music_and_video_at_the_cut() {
+    let mut p = project();
+    p.promote_sources();
+    p.extra.insert("music".into(), json!([{"id":"m","start":2.0,"duration":7.0,"sourceStart":1.5}]));
+    let mut s = Sticker { id:"s".into(), start:3.0, duration:5.0, ..Default::default() };
+    s.extra.insert("mediaSourceId".into(), json!(p.sources[0].id));
+    s.extra.insert("mediaRate".into(), json!(2.0));
+    s.extra.insert("mediaSourceStart".into(), json!(1.0));
+    p.stickers.push(s);
+    p.extra.insert("clipLinks".into(), json!([
+        {"kind":"music","id":"m","clip":p.segments[0].id},
+        {"kind":"stickers","id":"s","clip":p.segments[0].id}
+    ]));
+    p.insert_freeze_frame(5.0, 2.0).unwrap();
+    let music = &p.extra["music"][1];
+    near(music["start"].as_f64().unwrap(), 7.0);
+    near(music["sourceStart"].as_f64().unwrap(), 4.5);
+    near(p.stickers[1].media_time(7.0), 5.0);
+}
+
+#[test]
+fn split_freeze_near_source_end_keeps_the_same_frame() {
+    let mut p = project();
+    p.insert_freeze_frame(19.5, 4.0).unwrap();
+    p.split_at(21.5).unwrap();
+    p.validate().unwrap();
+    near(p.source_time(20.0).unwrap(), 19.5);
+    near(p.source_time(23.0).unwrap(), 19.5);
+    near(p.output_duration(), 24.0);
+}
+
+#[test]
+fn freeze_keeps_redactions_continuous_across_insert_and_resize() {
+    for (start, linked) in [(3.0, true), (5.0, true), (3.0, false)] {
+        let mut p = project();
+        p.redactions.push(Redaction {
+            id: "mask".into(), start, duration: 8.0 - start, ..Default::default()
+        });
+        if linked {
+            p.extra.insert("clipLinks".into(), json!([{"kind":"redactions","id":"mask","clip":p.segments[0].id}]));
+        }
+        p.insert_freeze_frame(5.0, 2.0).unwrap();
+        assert_eq!(p.redactions.len(), 1);
+        near(p.redactions[0].start, start);
+        near(p.redactions[0].duration, 10.0 - start);
+        let id = p.segments[1].id.clone();
+        for duration in [4.0, 1.0] {
+            p.set_freeze_duration(&id, duration).unwrap();
+            near(p.redactions[0].duration, 8.0 + duration - start);
+            assert_eq!(p.scene_at(5.0 + duration / 2.0).unwrap().effects.redactions.len(), 1);
+        }
+    }
+}
+
+#[test]
 fn split_preserves_source_and_output_duration() {
     let mut p = project();
     p.split_at(7.0).unwrap();
@@ -657,6 +744,8 @@ fn editable_timeline_media_survives_save_as_and_reopen() {
     p.promote_sources();
     p.extra.insert("timelineLibrary".into(), serde_json::json!({
         "activeId":"object-a", "main":{"segments":p.segments},
+        "parents":[{"id":"outer","view":{"time":7.5,"scale":2,"left":120,"top":12,"clip":"instance"}}],
+        "views":[{"id":"object-a","view":{"time":2.25,"scale":1,"left":80,"top":0,"clip":"child"}}],
         "objects":[{"id":"object-a","name":"Chapter","revision":2,"content":{
             "segments":p.segments, "music":[{"sourcePath":sound,"start":0,"duration":10}],
             "canvas":{"background":format!("image:{}",background.display())}
@@ -675,6 +764,8 @@ fn editable_timeline_media_survives_save_as_and_reopen() {
     near(loaded.output_duration(), 10.0);
     let library = &loaded.extra["timelineLibrary"];
     assert_eq!(library["activeId"], "object-a");
+    assert_eq!(library["parents"], p.extra["timelineLibrary"]["parents"]);
+    assert_eq!(library["views"], p.extra["timelineLibrary"]["views"]);
     let content = &library["objects"][0]["content"];
     let music = std::path::Path::new(content["music"][0]["sourcePath"].as_str().unwrap());
     let image = std::path::Path::new(content["canvas"]["background"].as_str().unwrap().strip_prefix("image:").unwrap());
@@ -748,6 +839,21 @@ fn portable_package_save_load_and_resave() {
     std::fs::write(&source, b"test media").unwrap();
     let mut p = project();
     p.source_path = source.to_string_lossy().into_owned();
+    let graphics = serde_json::json!([{
+        "kind":"callout", "id":"guide", "beforeStickerId":"media", "text":"保持内容", "x":0.61, "targetX":0.42,
+        "graphic":{"family":"note","purpose":"guide","motion":"lively","surface":"contrast",
+                   "scale":1.2,"rotation":-12,"opacity":0.9,"binding":"chapter"}
+    },{
+        "kind":"callout","id":"versioned","text":"Save",
+        "graphic":{"family":"signal","purpose":"guide","motion":"gentle","surface":"dark",
+                   "scale":1,"rotation":0,"opacity":1,"binding":"shortcut",
+                   "component":{"format":2,"id":"night","revision":7,"layout":"row",
+                        "padding":16,"gap":8,"radius":12,"align":"center",
+                        "resources":[{"id":"arrow","points":[[0,0],[1,0.5],[0,1]]}],
+                        "elements":[{"kind":"icon","size":36,"resource":"arrow"},
+                                    {"kind":"content","size":40,"label":"","emphasis":false}]}}
+    }]);
+    p.extra.insert("overlays".into(), graphics.clone());
     let destination = temp.0.join("Portable.dogscproject");
     let saved = save_project_package(&p, &destination).unwrap();
     assert!(std::path::Path::new(&saved.source_path).is_file());
@@ -763,10 +869,12 @@ fn portable_package_save_load_and_resave() {
     })
     .unwrap()
     .project;
+    assert_eq!(loaded.extra.get("overlays"), Some(&graphics));
     loaded.name = "Second save".into();
     save_project_package(&loaded, &destination).unwrap();
     let again = load_project_package(&destination, |_| panic!()).unwrap();
     assert_eq!(again.project.name, "Second save");
+    assert_eq!(again.project.extra.get("overlays"), Some(&graphics));
 }
 #[test]
 fn swift_package_save_as_preserves_all_assets_and_original_manifest() {
@@ -888,4 +996,25 @@ fn explicit_starts_leave_empty_time_and_split_on_the_output_clock() {
     p.split_at(5.0).unwrap();
     near(p.video_duration(), 8.0);
     near(p.segment_at(5.5).unwrap().1, 0.5);
+}
+
+#[test]
+fn timeline_markers_need_no_video_and_pin_only_their_timestamp() {
+    let mut p = project();
+    p.segments.clear();
+    p.source_path.clear();
+    p.extra.insert("libraryEmpty".into(), json!(true));
+    p.markers.push(serde_json::from_value(json!({
+        "id":"m","number":1,"outputTime":0,"sourceTime":0
+    })).unwrap());
+    near(p.output_duration(), 0.0);
+    p.markers[0].extra.insert("outputTime".into(), json!(28.0));
+    p.markers[0].source_time = 28.0;
+    near(p.output_duration(), 28.0);
+    let restored = Project::from_json(&p.to_json().unwrap()).unwrap();
+    assert_eq!(restored.markers, p.markers);
+    p.extra.insert("overlays".into(), json!([{"start":26,"duration":4}]));
+    near(p.output_duration(), 30.0);
+    p.markers[0].extra.insert("outputTime".into(), json!(-1));
+    assert!(p.validate().is_err());
 }

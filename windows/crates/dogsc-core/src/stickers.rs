@@ -14,14 +14,20 @@ pub enum ElementCurve {
     Swift,
     /// A softer ease-out: 1 − (1 − x)³.
     Gentle,
+    /// User-authored cubic-bezier curve carried in `custom_curve`.
+    Custom,
 }
 impl ElementCurve {
     pub fn progress(self, value: f64) -> f64 {
+        self.progress_with_custom(None, value)
+    }
+    pub fn progress_with_custom(self, custom_curve: Option<BezierCurve>, value: f64) -> f64 {
         let x = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
         match self {
             ElementCurve::Smooth => x * x * x * (x * (x * 6.0 - 15.0) + 10.0),
             ElementCurve::Swift => 1.0 - (1.0 - x).powi(4),
             ElementCurve::Gentle => 1.0 - (1.0 - x).powi(3),
+            ElementCurve::Custom => custom_curve.unwrap_or(BezierCurve::CUBIC).value(x),
         }
     }
 }
@@ -48,6 +54,8 @@ pub struct Sticker {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_animation: Option<String>,
     pub animation_curve: ElementCurve,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_curve: Option<BezierCurve>,
     pub enter_duration: f64,
     pub exit_duration: f64,
     /// Card styling in pixels of a 1920-wide canvas.
@@ -85,6 +93,7 @@ impl Default for Sticker {
             animation: "pop".into(),
             exit_animation: None,
             animation_curve: ElementCurve::Swift,
+            custom_curve: None,
             enter_duration: 0.7,
             exit_duration: 0.22,
             corner_radius: 18.0,
@@ -133,6 +142,8 @@ struct StickerRecord {
     exit_animation: Option<String>,
     #[serde(default)]
     animation_curve: ElementCurve,
+    #[serde(default)]
+    custom_curve: Option<BezierCurve>,
     #[serde(default)]
     transition: Option<f64>,
     #[serde(default)]
@@ -199,6 +210,7 @@ impl From<StickerRecord> for Sticker {
             animation: r.animation,
             exit_animation: r.exit_animation,
             animation_curve: r.animation_curve,
+            custom_curve: r.custom_curve,
             enter_duration: r.enter_duration.unwrap_or(legacy),
             exit_duration: r.exit_duration.unwrap_or(legacy),
             corner_radius: r.corner_radius,
@@ -340,6 +352,7 @@ struct Join {
     outgoing: StickerBackdrop,
     incoming: StickerBackdrop,
     curve: ElementCurve,
+    custom_curve: Option<BezierCurve>,
 }
 impl Join {
     fn contains(&self, t: f64) -> bool {
@@ -354,7 +367,7 @@ impl Join {
 }
 
 /// The travel and scale of an animation at eased progress `p` (macOS).
-fn animation_transform(preset: &str, p: f64, x: f64, y: f64, width: f64) -> (f64, (f64, f64)) {
+pub(crate) fn animation_transform(preset: &str, p: f64, x: f64, y: f64, width: f64) -> (f64, (f64, f64)) {
     let p = p.clamp(0.0, 1.0);
     let travel = 1.0 - p;
     // Off the canvas, further for a wide card so no edge stays visible.
@@ -424,12 +437,14 @@ impl Project {
                 in_backdrop.merge(StickerBackdrop::of(entries[i].sticker, 1.0));
             }
             let join = joins.len();
+            let lead = entries[*incoming.iter().max().unwrap()].sticker;
             joins.push(Join {
                 start: outgoing.iter().map(|&i| entries[i].end()).fold(f64::INFINITY, f64::min) - before,
                 end: incoming.iter().map(|&i| entries[i].sticker.start).fold(f64::NEG_INFINITY, f64::max) + after,
                 outgoing: out_backdrop,
                 incoming: in_backdrop,
-                curve: entries[*incoming.iter().max().unwrap()].sticker.animation_curve,
+                curve: lead.animation_curve,
+                custom_curve: lead.custom_curve,
             });
             for &i in &outgoing {
                 entries[i].exit_join = Some(join);
@@ -468,7 +483,7 @@ impl Project {
             }
         }
         for join in joins.iter().filter(|j| j.contains(time)) {
-            backdrop.merge(join.outgoing.interpolated(&join.incoming, join.curve.progress(join.progress(time))));
+            backdrop.merge(join.outgoing.interpolated(&join.incoming, join.curve.progress_with_custom(join.custom_curve, join.progress(time))));
         }
         // The opening moves, scales and fades all stickers together.
         let opening = self.opening_sample("stickers", time);
@@ -496,8 +511,8 @@ impl Project {
                 None if entry.exit > 0.0 => (remaining / entry.exit).min(1.0),
                 None => 1.0,
             };
-            let enter_progress = s.animation_curve.progress(linear_enter);
-            let exit_progress = s.animation_curve.progress(linear_exit);
+            let enter_progress = s.animation_curve.progress_with_custom(s.custom_curve, linear_enter);
+            let exit_progress = s.animation_curve.progress_with_custom(s.custom_curve, linear_exit);
             let exit_preset = s.exit_preset();
             let visibility = (if s.animation == "none" { 1.0 } else { enter_progress }).min(if exit_preset == "none" { 1.0 } else { exit_progress });
             let exiting = match exit_join {
@@ -517,7 +532,7 @@ impl Project {
                 width: s.width.clamp(0.02, 2.0),
                 rotation: s.rotation,
                 opacity: s.opacity.clamp(0.0, 1.0) * visibility * opening.opacity,
-                scale: scale * opening.scale,
+                scale: scale * opening.scale * s.hold_scale(local,s.duration),
                 layer: s.layer,
                 corner_radius: s.corner_radius.max(0.0),
                 border_width: s.border_width.max(0.0),

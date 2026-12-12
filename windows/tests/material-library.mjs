@@ -731,7 +731,6 @@ function mountLibrary(overrides = {}) {
     effectState: new Map(),
     deleted: [],
     errors: [],
-    widths: [],
   };
   host.props = {
     items: ["a", "b", "c", "d"].map((id) => ({
@@ -744,7 +743,6 @@ function mountLibrary(overrides = {}) {
     })),
     busy: false,
     onError: (error) => host.errors.push(error),
-    onWidthChange: (width) => host.widths.push(width),
     onDeleteItems: async (ids) => host.deleted.push(ids),
     ...overrides,
   };
@@ -752,7 +750,7 @@ function mountLibrary(overrides = {}) {
     active = host;
     host.cursor = 0;
     host.effects = [];
-    host.tree = api.default(host.props);
+    host.tree = api.default({ ...host.props, ...api.useLibraryWidth() });
     host.nodes = nodes(host.tree);
     host.effects.forEach((fn) => fn());
     return host;
@@ -884,20 +882,22 @@ await check(
   },
 );
 await check(
-  "stored width is published on mount and clamps on viewport resize",
+  "stored width applies on first render and survives temporary viewport limits",
   () => {
     storage.clear();
     window.innerWidth = 1440;
     storage.set(api.libraryWidthKey, "480");
     const host = mountLibrary();
     assert.equal(host.tree.props.style.width, "480px");
-    assert.deepEqual(host.widths, [480]);
     window.innerWidth = 1000;
     windowListeners.get("resize")();
     host.render();
-    assert.equal(host.tree.props.style.width, "360px");
-    assert.equal(host.widths.at(-1), 360);
-    assert.equal(storage.get(api.libraryWidthKey), "360");
+    assert.equal(host.tree.props.style.width, "250px");
+    assert.equal(storage.get(api.libraryWidthKey), "480");
+    window.innerWidth = 1440;
+    windowListeners.get("resize")();
+    host.render();
+    assert.equal(host.tree.props.style.width, "480px");
   },
 );
 await check(

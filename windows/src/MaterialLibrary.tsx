@@ -50,6 +50,8 @@ export interface LibraryItem {
   timeline?: boolean;
   usedCount?: number;
   onAppend: () => Promise<void>;
+  onOverlay?: () => Promise<void>;
+  onReplace?: () => Promise<void>;
   onRename: (name: string) => Promise<void>;
   onDelete: () => Promise<void>;
   onProperties?: () => Promise<MediaProperties>;
@@ -72,8 +74,9 @@ export interface MaterialLibraryProps {
   onError: (error: unknown) => void;
   onPointerDragStart?: LibraryPointerDragStart;
   onDeleteItems?: (ids: string[]) => Promise<void>;
-  onWidthChange?: (width: number) => void;
-  maxWidth?: number;
+  width: number;
+  onWidthChange: (width: number) => void;
+  maxWidth: number;
   /** Primary actions (import, record) shown above the library. */
   actions?: React.ReactNode;
   menuActions?: React.ReactNode;
@@ -102,19 +105,43 @@ export const libraryPreviewSizes = [
   { label: "中", value: 144 },
   { label: "大", value: 192 },
 ] as const;
-export function clampLibraryWidth(
-  width: number,
-  viewportWidth: number,
-  maxWidth = 560,
-) {
-  return Math.max(
-    220,
-    Math.min(
-      Math.max(220, Math.min(560, maxWidth, viewportWidth - 640)),
-      Number.isFinite(width) ? width : 320,
-    ),
-  );
+function preferredWidth(value: number) {
+  return Number.isFinite(value) ? Math.max(220, Math.min(560, Math.round(value))) : 320;
 }
+
+// Both library tabs share one preference. A small window temporarily limits
+// the displayed width without overwriting the user's choice on startup.
+export function useLibraryWidth() {
+  const [preferred, setPreferred] = useState(() => {
+    try {
+      const stored = localStorage.getItem(libraryWidthKey);
+      return stored ? preferredWidth(Number(stored)) : 320;
+    } catch {
+      return 320;
+    }
+  });
+  const [viewport, setViewport] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const resize = () => setViewport(window.innerWidth);
+    window.addEventListener("resize", resize);
+    resize();
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  const maxWidth = preferredWidth(viewport <= 1280 ? viewport / 4 : viewport - 640);
+  const width = Math.min(preferred, maxWidth);
+  function onWidthChange(value: number) {
+    const next = Math.min(preferredWidth(value), maxWidth);
+    if (next === width) return;
+    setPreferred(next);
+    try {
+      localStorage.setItem(libraryWidthKey, String(next));
+    } catch {
+      // The in-memory preference still works when storage is unavailable.
+    }
+  }
+  return { width, maxWidth, onWidthChange };
+}
+
 export interface LibrarySelection {
   ids: string[];
   anchor: string | null;
@@ -743,6 +770,11 @@ export function MaterialLibraryCard({
               <Plus size={14} />
               <span>{t("加入时间轴")}</span>
             </button>
+            {item.onReplace && <button type="button" role="menuitem" disabled={disabled} onClick={()=>{closeMenu();void run("append",item.onReplace!);}}><span>{t("替换选中媒体")}</span></button>}
+            {item.onOverlay && <button type="button" role="menuitem" disabled={disabled} onClick={() => {
+              closeMenu();
+              void run("append", item.onOverlay!);
+            }}><Plus size={14}/><span>{t("叠加到画面")}</span></button>}
             <button
               type="button"
               role="menuitem"
@@ -828,8 +860,9 @@ export default function MaterialLibrary({
   onError,
   onPointerDragStart,
   onDeleteItems,
+  width,
   onWidthChange,
-  maxWidth = 560,
+  maxWidth,
   actions,
   menuActions, onSelectionChange,
   folders = [],
@@ -865,38 +898,9 @@ export default function MaterialLibrary({
       ids: [],
       anchor: null,
     }),
-    [deleting, setDeleting] = useState(false),
-    [width, setWidth] = useState(() => {
-      let stored = 320;
-      try {
-        const value = localStorage.getItem(libraryWidthKey);
-        if (value) stored = Number(value);
-      } catch {
-        /* Use default when storage is unavailable. */
-      }
-      return clampLibraryWidth(stored, window.innerWidth, maxWidth);
-    });
+    [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false),
-    resizeRef = useRef<{ startX: number; width: number } | null>(null),
-    widthRef = useRef(width);
-  widthRef.current = width;
-  useEffect(() => {
-    onWidthChange?.(width);
-    try {
-      localStorage.setItem(libraryWidthKey, String(width));
-    } catch {
-      /* Width remains usable without storage. */
-    }
-  }, [width, onWidthChange]);
-  useEffect(() => {
-    const resize = () =>
-      setWidth((current) =>
-        clampLibraryWidth(current, window.innerWidth, maxWidth),
-      );
-    resize();
-    window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
-  }, [maxWidth]);
+    resizeRef = useRef<{ startX: number; width: number } | null>(null);
   function update(next: LibraryPreferences) {
     const normalized = normalizeLibraryPreferences(next);
     setPreferences(normalized);
@@ -1150,7 +1154,7 @@ export default function MaterialLibrary({
         aria-label={t("调整素材库宽度")}
         aria-orientation="vertical"
         aria-valuemin={220}
-        aria-valuemax={clampLibraryWidth(560, window.innerWidth, maxWidth)}
+        aria-valuemax={maxWidth}
         aria-valuenow={width}
         tabIndex={0}
         onPointerDown={(event) => {
@@ -1159,22 +1163,14 @@ export default function MaterialLibrary({
           event.stopPropagation();
           resizeRef.current = {
             startX: event.clientX,
-            width: widthRef.current,
+            width,
           };
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={(event) => {
           if (!resizeRef.current) return;
           event.preventDefault();
-          setWidth(
-            clampLibraryWidth(
-              resizeRef.current.width +
-                event.clientX -
-                resizeRef.current.startX,
-              window.innerWidth,
-              maxWidth,
-            ),
-          );
+          onWidthChange(resizeRef.current.width + event.clientX - resizeRef.current.startX);
         }}
         onPointerUp={(event) => {
           resizeRef.current = null;
@@ -1197,7 +1193,7 @@ export default function MaterialLibrary({
                 : width +
                   (event.key === "ArrowRight" ? 1 : -1) *
                     (event.shiftKey ? 40 : 10);
-          setWidth(clampLibraryWidth(next, window.innerWidth, maxWidth));
+          onWidthChange(next);
         }}
       />
     </section>

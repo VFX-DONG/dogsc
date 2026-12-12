@@ -108,4 +108,12 @@ impl Surface {
     pub fn present(&self, vsync: bool) -> Result<()> {
         unsafe { win(self.swapchain.Present(vsync as u32, DXGI_PRESENT(0)).ok(), "present") }
     }
+
+    /// Optional DXGI counters for the last displayed present. Remote drivers
+    /// or a recent mode switch can make frame statistics unavailable.
+    pub fn frame_counters(&self) -> Option<(u32, u32, u32)> {
+        let mut stats = DXGI_FRAME_STATISTICS::default();
+        unsafe { self.swapchain.GetFrameStatistics(&mut stats).ok()?; }
+        Some((stats.PresentCount, stats.PresentRefreshCount, stats.SyncRefreshCount))
+    }
 }

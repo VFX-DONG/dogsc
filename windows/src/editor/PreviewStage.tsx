@@ -1,4 +1,5 @@
 import type { HTMLAttributes, RefObject } from "react";
+import { Frame, MousePointer2, PictureInPicture2 } from "lucide-react";
 import CanvasMediaEditor from "../CanvasMediaEditor";
 import CanvasRegionEditor from "../CanvasRegionEditor";
 import { t, translateMessage } from "../i18n";
@@ -7,6 +8,7 @@ import type { CaptureSource, Project, Zoom } from "../model";
 import { LowFrameRateBadge, PlaybackStats } from "../PlaybackStats";
 import SubtitleLayer from "../SubtitleLayer";
 import type { CaptureSettings } from "../useCaptureConfiguration";
+import { ToolbarButton, ToolbarSelect } from "../ui/inspector";
 import type { ViewportTool } from "../ui/ViewportTools";
 import ViewportTools from "../ui/ViewportTools";
 import type { Panel } from "./constants";
@@ -20,6 +22,10 @@ export interface PreviewStageProps {
   showLive: boolean;
   pageVisible: boolean;
   showCanvasFrame: boolean;
+  previewQuality: number;
+  monitorOpen: boolean;
+  hoverPreviewEnabled: boolean;
+  playbackClock: import("../playbackClock").PlaybackClock;
   playing: boolean;
   recording: boolean;
   gpuEnabled: boolean;
@@ -45,7 +51,6 @@ export interface PreviewStageProps {
   selectedZoom: string;
   panel: Panel;
   zoom: Zoom | undefined;
-  canvasSubtitles: boolean;
   subtitleInteractive: boolean;
   editingSubtitle: string | null;
   onViewportToolChange: (tool: ViewportTool) => void;
@@ -56,6 +61,7 @@ export interface PreviewStageProps {
   onSetGpuCanvas: (el: HTMLDivElement | null) => void;
   onEdit: (fn: (p: Project) => void) => void;
   onEditLive: (fn: (p: Project) => void, commit: boolean) => void;
+  mediaGroup?:string[];snapMedia?:boolean;cancelLive?:()=>void;
   onSelectMedia: (kind: "image" | "video", id: string) => void;
   onSelectSubtitle: (id: string) => void;
   onEditSubtitle: (id: string | null) => void;
@@ -64,6 +70,18 @@ export interface PreviewStageProps {
     patch: { text?: string; x?: number; y?: number },
     commit: boolean,
   ) => void;
+  onSelectOverlay?: (id:string)=>void;
+  onSelectChapterBar?: () => void;
+  onSelectKeystrokes?: () => void;
+  onChangeCallout?: (
+    id: string,
+    patch: { x?: number; y?: number; targetX?: number; targetY?: number },
+    commit: boolean,
+  ) => void;
+  onPreviewQualityChange: (quality: number) => void;
+  onToggleCanvasFrame: () => void;
+  onToggleMonitor: () => void;
+  onToggleHoverPreview: () => void;
 }
 
 export function PreviewStage({
@@ -74,6 +92,9 @@ export function PreviewStage({
   showLive,
   pageVisible,
   showCanvasFrame,
+  previewQuality,
+  monitorOpen,
+  hoverPreviewEnabled,
   playing,
   recording,
   gpuEnabled,
@@ -92,6 +113,7 @@ export function PreviewStage({
   canvasHeight,
   canvasBackground,
   time,
+  playbackClock,
   previewTime,
   selectionDomain,
   selected,
@@ -99,7 +121,6 @@ export function PreviewStage({
   selectedZoom,
   panel,
   zoom,
-  canvasSubtitles,
   subtitleInteractive,
   editingSubtitle,
   onViewportToolChange,
@@ -110,18 +131,23 @@ export function PreviewStage({
   onSetGpuCanvas,
   onEdit,
   onEditLive,
-  onSelectMedia,
+  mediaGroup,snapMedia,cancelLive,onSelectMedia,
   onSelectSubtitle,
   onEditSubtitle,
   onChangeSubtitle,
+  onSelectOverlay,
+  onSelectChapterBar,
+  onSelectKeystrokes,
+  onChangeCallout,
+  onPreviewQualityChange,
+  onToggleCanvasFrame,
+  onToggleMonitor,
+  onToggleHoverPreview,
 }: PreviewStageProps) {
   const regionKind =
     panel === "redaction"
       ? "redactions"
-      : panel === "camera"
-        ? project?.cameraMotions?.some((m) => m.id === selectedEffectId)
-          ? "cameraMotions"
-          : "camera"
+      : panel === "cameraMotion" ? "cameraMotions" : panel === "camera" ? "camera"
         : panel === "screen3d"
           ? "screenMotions"
           : panel === "motion" && zoom
@@ -142,6 +168,42 @@ export function PreviewStage({
             disabled={playing}
           />
         )}
+        {project && !standalone && (
+          <div className="preview-view-bar insp-modern" role="toolbar" aria-label={t("视图")}>
+            <ToolbarSelect
+              ariaLabel={t("预览画质")}
+              title={t("预览画质")}
+              value={String(previewQuality)}
+              onChange={(v) => onPreviewQualityChange(Number(v))}
+              options={[
+                { value: "1", label: t("原画") },
+                { value: "0.5", label: "1/2" },
+                { value: "0.25", label: "1/4" },
+              ]}
+            />
+            <ToolbarButton
+              icon={Frame}
+              label={t("画幅")}
+              title={t("显示或隐藏预览画幅虚线框")}
+              active={showCanvasFrame}
+              onClick={onToggleCanvasFrame}
+            />
+            <ToolbarButton
+              icon={MousePointer2}
+              title={hoverPreviewEnabled ? t("关闭悬停预览") : t("开启悬停预览")}
+              ariaLabel={hoverPreviewEnabled ? t("关闭悬停预览") : t("开启悬停预览")}
+              active={hoverPreviewEnabled}
+              onClick={onToggleHoverPreview}
+            />
+            <ToolbarButton
+              icon={PictureInPicture2}
+              title={monitorOpen ? t("收回监视器 Ctrl+U") : t("监视器模式 Ctrl+U")}
+              ariaLabel={monitorOpen ? t("收回监视器 Ctrl+U") : t("监视器模式 Ctrl+U")}
+              active={monitorOpen}
+              onClick={onToggleMonitor}
+            />
+          </div>
+        )}
         {showStats && (
           <PlaybackStats
             stats={gpuPreviewStats}
@@ -157,7 +219,7 @@ export function PreviewStage({
           />
         )}
         {previewDropActive && (
-          <div className="preview-drop-hint">{t("松开加入时间轴 · 自动适应项目")}</div>
+          <div className="preview-drop-hint">{t("松开叠加到当前画面")}</div>
         )}
         <LiveMonitor
           native={native}
@@ -193,11 +255,11 @@ export function PreviewStage({
                 )
               )}
               {!playing && !showLive && viewportTool && (
-                <CanvasMediaEditor
+                <CanvasMediaEditor group={mediaGroup} snap={snapMedia} cancelLive={cancelLive}
                   mode={viewportTool}
                   onExit={() => onViewportToolChange(null)}
                   project={outputProject || project}
-                  time={time}
+                  time={previewTime}
                   width={canvasWidth}
                   height={canvasHeight}
                   selected={
@@ -209,9 +271,9 @@ export function PreviewStage({
                 />
               )}
               {!playing && !showLive && viewportTool === "transform" && (
-                <CanvasRegionEditor
+                <CanvasRegionEditor cancelLive={cancelLive}
                   project={outputProject || project}
-                  time={time}
+                  time={previewTime}
                   width={canvasWidth}
                   height={canvasHeight}
                   editLive={onEditLive}
@@ -219,22 +281,27 @@ export function PreviewStage({
                   kind={regionKind}
                 />
               )}
-              {!playing && (
-                <SubtitleLayer
+              <SubtitleLayer hideBehindGraphics={gpuPreviewActive && !!outputProject?.exportSubtitleTrack}
+                  clock={playbackClock}
                   project={outputProject || project}
                   time={previewTime}
                   width={canvasWidth}
                   height={canvasHeight}
-                  drawText={!gpuEnabled || canvasSubtitles}
-                  interactive={subtitleInteractive}
+                  playing={playing}
+                  interactive={!playing && !showLive && subtitleInteractive}
                   selectedId={selectedEffectId}
                   editingId={editingSubtitle}
                   showActive={panel === "subtitle"}
                   onSelect={onSelectSubtitle}
                   onEdit={onEditSubtitle}
                   onChange={onChangeSubtitle}
+                  onSelectOverlay={playing || showLive || (viewportTool && viewportTool !== "transform") ? undefined : onSelectOverlay}
+                  onSelectChapterBar={playing || showLive || (viewportTool && viewportTool !== "transform") ? undefined : onSelectChapterBar}
+                  onSelectKeystrokes={playing || showLive || (viewportTool && viewportTool !== "transform") ? undefined : onSelectKeystrokes}
+                  lockedSubtitles={Boolean(project.lockedTracks?.includes("subtitles"))}
+                  lockedOverlays={Boolean(project.lockedTracks?.includes("overlays"))}
+                  onChangeCallout={playing || showLive || (viewportTool && viewportTool !== "transform") ? undefined : onChangeCallout}
                 />
-              )}
             </div>
           </div>
         ) : (

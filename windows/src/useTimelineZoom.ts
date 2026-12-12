@@ -20,9 +20,22 @@ export default function useTimelineZoom(scroll:RefObject<HTMLDivElement|null>,sc
   },[scale]);
   useEffect(()=>{
     const el=scroll.current?.closest(".timeline");if(!el)return;
-    const wheel=(raw:Event)=>{const e=raw as WheelEvent;if(!e.altKey)return;e.preventDefault();
-      const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?300:1);
-      changeRef.current(latest.current.scale*Math.exp(-Math.max(-160,Math.min(160,delta))*.003));};
+    const wheel=(raw:Event)=>{
+      const e=raw as WheelEvent;
+      if(e.altKey||e.ctrlKey||e.metaKey){
+        e.preventDefault();
+        const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?300:1);
+        changeRef.current(latest.current.scale*Math.exp(-Math.max(-160,Math.min(160,delta))*.003));
+        return;
+      }
+      if(e.shiftKey && scroll.current){
+        const rawDelta=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY;
+        if(!rawDelta)return;
+        e.preventDefault();
+        const delta=rawDelta*(e.deltaMode===1?16:e.deltaMode===2?300:1);
+        scroll.current.scrollLeft+=delta;
+      }
+    };
     el.addEventListener("wheel",wheel,{passive:false});return()=>el.removeEventListener("wheel",wheel);
   },[]);
   return change;

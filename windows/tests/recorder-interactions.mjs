@@ -427,7 +427,8 @@ await check(
     host.hover("display");
     const toggles = () => host.nodes.filter((node) => node.props.role === "menuitemcheckbox");
     assert.equal(toggles().length, 1, "only the other display is offered");
-    assert.ok(text(toggles()[0]).includes("4K"));
+    assert.ok(text(toggles()[0]).includes("2"));
+    assert.ok(toggles()[0].props["aria-label"].includes("4K"));
     toggles()[0].props.onClick();
     await settle();
     host.render();
@@ -436,7 +437,7 @@ await check(
     // Making the extra display the main one drops it from the group.
     host.nodes
       .filter((node) => node.props.role === "menuitemradio")
-      .find((node) => text(node).includes("4K"))
+      .find((node) => node.props["aria-label"]?.includes("4K") && text(node).includes("2"))
       .props.onClick();
     await settle();
     assert.equal(host.changes.at(-1).sourceId, "left");

@@ -23,6 +23,7 @@ fn main() -> Result<(), String> {
     compositor.render(from, dogsc_gpu::Output::Rgba(&target), None)?;
     gpu.read_rgba(&target)?;
     let start = Instant::now();
+    let mut samples=Vec::new();
     let (mut frames, mut slow, mut inexact) = (0, 0, 0);
     loop {
         let t = from + start.elapsed().as_secs_f64();
@@ -35,6 +36,7 @@ fn main() -> Result<(), String> {
         // Wait for the GPU, as presenting does.
         gpu.read_rgba(&target)?;
         let ms = began.elapsed().as_secs_f64() * 1000.0;
+        samples.push(ms);
         frames += 1;
         inexact += !exact as u32;
         if ms > 25.0 {
@@ -47,6 +49,11 @@ fn main() -> Result<(), String> {
         }
     }
     let seconds = start.elapsed().as_secs_f64();
+    samples.sort_by(f64::total_cmp);
+    if !samples.is_empty() {
+        let percentile = |p:usize| samples[(samples.len()-1)*p/100];
+        println!("Frame work including GPU readback (ms): p50 {:.2}, p95 {:.2}, p99 {:.2}, max {:.2}",percentile(50),percentile(95),percentile(99),percentile(100));
+    }
     println!("{frames} frames in {seconds:.2} s ({:.1} fps), {slow} slow, {inexact} not exact", frames as f64 / seconds);
     Ok(())
 }

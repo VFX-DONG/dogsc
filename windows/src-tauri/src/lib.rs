@@ -2,6 +2,7 @@ mod capture_frame;
 mod capture_settings;
 mod commands;
 mod export_target;
+mod graphic_ai;
 mod gpu_preview;
 mod preview_project;
 mod media_import;
@@ -18,6 +19,7 @@ use tauri::{Emitter, Manager};
 
 pub fn run() {
     tauri::Builder::default()
+        .manage(graphic_ai::Requests::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(
@@ -60,6 +62,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            graphic_ai::generate_graphic_ai,
+            graphic_ai::cancel_graphic_ai,
             gpu_preview::gpu_status,
             gpu_preview::gpu_preview_start,
             gpu_preview::gpu_preview_project,
@@ -70,6 +74,7 @@ pub fn run() {
             gpu_preview::gpu_preview_gain,
             gpu_preview::gpu_preview_quality,
             gpu_preview::gpu_preview_monitor,
+            gpu_preview::monitor_double_click_ms,
             gpu_preview::gpu_preview_monitor_size,
             gpu_preview::gpu_preview_stop,
             get_capabilities,

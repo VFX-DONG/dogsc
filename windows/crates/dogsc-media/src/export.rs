@@ -116,6 +116,35 @@ fn check_target(p: &Project, target: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Resolve the requested export `[start, end]` range (timeline Work Area I/O),
+/// falling back to the full timeline `[0, output_duration]`.
+pub(crate) fn export_range(project: &Project) -> Result<(f64, f64)> {
+    let total = project.output_duration();
+    let start = project
+        .extra
+        .get("exportRangeStart")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let end = project
+        .extra
+        .get("exportRangeEnd")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(total);
+    if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start || end > total + 1e-6 {
+        return Err("Invalid export range".into());
+    }
+    Ok((start, end.min(total)))
+}
+
+// Both flat and nested mixes terminate at [aout]. Keep the filter and map together.
+fn range_audio_graph(mut graph: String, range: Option<(f64, f64)>) -> (String, &'static str) {
+    let Some((start, end)) = range else { return (graph, "[aout]") };
+    graph.push_str(&format!(
+        ";[aout]atrim=start={start:.6}:end={end:.6},asetpts=PTS-STARTPTS[aout_range]"
+    ));
+    (graph, "[aout_range]")
+}
+
 /// The project's sound alone (AAC), mixed by FFmpeg: the clips' system sound
 /// and microphone at their volumes and speeds, and the music track.
 pub(crate) fn mix_audio(
@@ -125,6 +154,9 @@ pub(crate) fn mix_audio(
     cancel: Arc<AtomicBool>,
     progress: &impl Fn(ExportProgress),
 ) -> Result<String> {
+    let (range_start, range_end) = export_range(project)?;
+    let export_duration = (range_end - range_start).max(0.001);
+    let trimmed = range_start > 1e-6 || range_end < project.output_duration() - 1e-6;
     let target = Path::new(&options.output_path);
     prepare_parent(target)?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -180,11 +212,20 @@ pub(crate) fn mix_audio(
     }
     audio_graph(project, &inputs)
     };
+    let (graph, output) = range_audio_graph(graph, trimmed.then_some((range_start, range_end)));
     let graph_path = temp.join("filters.txt");
     fs::write(&graph_path, graph).map_err(|e| e.to_string())?;
     cmd.arg("-/filter_complex").arg(graph_path);
-    cmd.args(["-map", "[aout]", "-vn", "-c:a", "aac", "-b:a", "192k"]);
-    cmd.args(["-t", &project.output_duration().to_string(), "-movflags", "+faststart"]);
+    cmd.args([
+        "-map",
+        output,
+        "-vn",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+    ]);
+    cmd.args(["-t", &export_duration.to_string(), "-movflags", "+faststart"]);
     cmd.args(["-progress", "pipe:1", "-nostats"]).arg(&stage).stdout(Stdio::piped()).stderr(Stdio::from(log));
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let _job = crate::job::ProcessJob::attach(&child)?;
@@ -207,7 +248,7 @@ pub(crate) fn mix_audio(
             return Err("Export cancelled".into());
         }
         if let Some(t) = rx.try_iter().last() {
-            report((t / project.output_duration()).clamp(0.0, 0.999));
+            report((t / export_duration).clamp(0.0, 0.999));
         }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
@@ -262,14 +303,17 @@ pub(crate) fn audio_graph(p: &Project, extra: &crate::effects::Inputs) -> String
         end = start + s.output_duration();
         let length = samples(end) - samples(start);
         let delay = if gap > 0 { format!(",adelay={gap}S:all=1") } else { String::new() };
-        format!("atrim=end_sample={length}{delay}")
+        let gain=if s.extra.get("mediaMuted").and_then(|v|v.as_bool())==Some(true){0.0}
+            else{s.extra.get("mediaVolume").and_then(|v|v.as_f64()).unwrap_or(1.0).clamp(0.0,2.0)};
+        let volume=if gain==1.0{String::new()}else{format!(",volume={gain}")};
+        format!("atrim=end_sample={length}{volume}{delay}")
     }).collect();
     let total = (p.output_duration() - extra.music_from).max(p.video_duration());
     for (i, s) in p.segments.iter().enumerate() {
         let input = &extra.clips[i];
         let screen = input.screen;
         if has_audio {
-            graph.push(if input.has_audio{format!("[{screen}:a]atrim=start={}:duration={},asetpts=PTS-STARTPTS,{},aresample=48000,aformat=channel_layouts=stereo,apad,{}[a{i}]",s.source_start,s.source_duration,atempo(s.playback_rate),timing[i])}else{format!("anullsrc=r=48000:cl=stereo,{}[a{i}]",timing[i])});
+            graph.push(if input.has_audio && !s.is_freeze(){format!("[{screen}:a]atrim=start={}:duration={},asetpts=PTS-STARTPTS,{},aresample=48000,aformat=channel_layouts=stereo,apad,{}[a{i}]",s.source_start,s.source_duration,atempo(s.playback_rate),timing[i])}else{format!("anullsrc=r=48000:cl=stereo,{}[a{i}]",timing[i])});
             audio_inputs.push_str(&format!("[a{i}]"));
         }
     }
@@ -295,7 +339,7 @@ pub(crate) fn audio_graph(p: &Project, extra: &crate::effects::Inputs) -> String
             let available = (s.source_start + s.source_duration - input.microphone_offset)
                 .min(input.microphone_duration)
                 - start;
-            graph.push(if let Some(mic)=input.microphone.filter(|_|available>0.0){format!("[{mic}:a]atrim=start={start}:duration={available},asetpts=PTS-STARTPTS,{},adelay={}:all=1,aresample=48000,aformat=channel_layouts=stereo,apad,{}[mic{i}]",atempo(s.playback_rate),delay*1000.0,timing[i])}else{format!("anullsrc=r=48000:cl=stereo,{}[mic{i}]",timing[i])});
+            graph.push(if let Some(mic)=input.microphone.filter(|_|!s.is_freeze() && available>0.0){format!("[{mic}:a]atrim=start={start}:duration={available},asetpts=PTS-STARTPTS,{},adelay={}:all=1,aresample=48000,aformat=channel_layouts=stereo,apad,{}[mic{i}]",atempo(s.playback_rate),delay*1000.0,timing[i])}else{format!("anullsrc=r=48000:cl=stereo,{}[mic{i}]",timing[i])});
             refs.push_str(&format!("[mic{i}]"));
         }
         graph.push(format!(
@@ -353,7 +397,7 @@ pub(crate) fn audio_graph(p: &Project, extra: &crate::effects::Inputs) -> String
     }
     graph.join(";\n")
 }
-fn atempo(mut rate: f64) -> String {
+pub(crate) fn atempo(mut rate: f64) -> String {
     // Even at 1x, atempo can move the first audible sample across a silent
     // boundary. Avoid compounding that shift in nested timelines.
     if rate == 1.0 {
@@ -406,6 +450,14 @@ pub(crate) fn background_blur_sigma_for(blur: f64, width: u32, height: u32) -> f
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nested_mix_trims_and_maps_the_same_output() {
+        let nested = "[n0_aout]anull[aout]";
+        assert_eq!(range_audio_graph(nested.into(), None), (nested.into(), "[aout]"));
+        let (graph, output) = range_audio_graph(nested.into(), Some((10.25, 20.0)));
+        assert_eq!(graph, "[n0_aout]anull[aout];[aout]atrim=start=10.250000:end=20.000000,asetpts=PTS-STARTPTS[aout_range]");
+        assert_eq!(output, "[aout_range]");
+    }
     #[test]
     fn ffmpeg_versions_are_read_from_release_and_development_builds() {
         assert_eq!(crate::ffmpeg_major_of("ffmpeg version n8.1.3-18-g46d899d7a0-20261012 Copyright"), 8);

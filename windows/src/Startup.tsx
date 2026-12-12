@@ -35,6 +35,7 @@ export default function Startup() {
     const loaded = view === "capture-frame" ? import("./CaptureFrame")
       : view === "region" ? import("./RegionSelector")
       : view === "monitor" ? import("./MonitorApp")
+      : view === "ui-kit" ? import("./ui/inspector/InspectorShowcase")
       : view === "recorder" || view === "memo" ? import("./App")
       : import("./ProjectStartup");
     void loaded.then(module => { if (active) setWindowView(() => module.default); })

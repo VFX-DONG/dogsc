@@ -10,11 +10,11 @@ use std::{
     path::Path,
 };
 use windows::{
-    core::{Interface, PCSTR},
+    core::Interface,
     Win32::{
         Foundation::{CloseHandle, GENERIC_ALL, HANDLE, HMODULE},
         Graphics::{
-            Direct3D::{Fxc::D3DCompile, ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D11_SRV_DIMENSION_TEXTURE2D, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
+            Direct3D::{D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D11_SRV_DIMENSION_TEXTURE2D, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
             Direct3D11::*,
             Dxgi::{Common::*, CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, IDXGIResource1, DXGI_ADAPTER_DESC1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE},
         },
@@ -486,6 +486,8 @@ pub struct Source {
     pub clip: [f32; 4],
     pub corner_radius: f32,
     pub rotation: f32,
+    pub card: Option<SpriteCard>,
+    pub opacity: f32,
 }
 
 impl Source {
@@ -504,7 +506,7 @@ impl Source {
 
     pub fn new(gpu: &Gpu, width: u32, height: u32) -> Result<Self> {
         let texture = texture(gpu, width, height, DXGI_FORMAT_NV12, D3D11_BIND_SHADER_RESOURCE, None)?;
-        Ok(Self { luma: view(gpu, &texture, DXGI_FORMAT_R8_UNORM)?, chroma: view(gpu, &texture, DXGI_FORMAT_R8G8_UNORM)?, texture, width, height, bt709: true, full_range: false, rgba: None, clip: [0.0,0.0,1.0,1.0], rotation: 0.0, corner_radius: 0.0 })
+        Ok(Self { luma: view(gpu, &texture, DXGI_FORMAT_R8_UNORM)?, chroma: view(gpu, &texture, DXGI_FORMAT_R8G8_UNORM)?, texture, width, height, bt709: true, full_range: false, rgba: None, clip: [0.0,0.0,1.0,1.0], rotation: 0.0, corner_radius: 0.0, card:None, opacity:1.0 })
     }
 
     /// Take the decoded frame (a GPU copy).
@@ -536,6 +538,9 @@ struct Constants {
     layer_colors: [[f32; 4]; MAX_LAYERS],
     layer_clip: [[f32; 4]; MAX_LAYERS],
     layer_shape: [[f32; 4]; MAX_LAYERS],
+    layer_card: [f32;4],
+    layer_shadow: [f32;4],
+    layer_border: [f32;4],
     blur: [f32; 4],
     /// Output pixel → pixel before the screen motion (rows of a homography).
     warp: [[f32; 4]; 3],
@@ -624,6 +629,8 @@ pub enum RedactionStyle {
     /// Leaves the area as it is and darkens everything else (the whole
     /// picture under the camera) by `dimming`.
     Spotlight { dimming: f32 },
+    /// Crisp optical magnifier loupe resampling the underlying plane at `zoom`x.
+    Magnifier { zoom: f32 },
 }
 
 /// A patch over the video layers (under the cursor), `rect` in plane pixels,
@@ -651,6 +658,7 @@ pub struct Backdrop {
 /// ring and a blurred rounded shadow (output pixels).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpriteCard {
+    pub flip: [bool;2],
     pub radius: f32,
     pub border: f32,
     /// Straight rgb and alpha.
@@ -667,18 +675,16 @@ pub struct SpriteCard {
 /// screen's zoom and 3D motion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Focus {
-    /// Centre, fractions of the (zoomed) screen rectangle.
+    /// Center as fractions of the screen rectangle.
     pub center: [f32; 2],
-    /// Clear radius (half width of a linear band) and the feather, output pixels.
+    /// Clear radius (radial/rect/ellipse) or half-width (linear), in output pixels.
     pub radius: f32,
     pub feather: f32,
-    pub linear: bool,
-    /// Line angle, radians: the band's normal is (−sin, cos).
+    /// Shape mode: 0 = radial circle, 1 = linear band, 2 = rounded rectangle, 3 = wide ellipse.
+    pub shape: u8,
     pub angle: f32,
     pub amount: f32,
-    /// Darkening outside: colour × (1 − dimming).
     pub dimming: f32,
-    /// Gaussian sigma in output pixels (no blur below 0.3).
     pub blur: f32,
 }
 
@@ -723,6 +729,8 @@ pub struct Sprite {
     pub opacity: f32,
     /// A sticker's card styling; None draws the picture as it is.
     pub card: Option<SpriteCard>,
+    /// Vertical wipe boundary in output pixels. True keeps the left side.
+    pub wipe: Option<(f32, bool)>,
 }
 
 /// A drop shadow: the screen's shape, offset, blurred and darkened.
@@ -826,33 +834,9 @@ fn motion_warp(rect: [f32; 4], corners: [[f64; 2]; 4]) -> Option<[[f64; 3]; 3]> 
     invert(multiply(square_to_quad(corners), to_unit))
 }
 
-const SHADER: &str = include_str!("composite.hlsl");
-
-/// Every shader of `SHADER`: entry point and profile.
-const SHADERS: [(&str, &str); 15] = [
-    ("ps_transition", "ps_5_0"),
-    ("vs_main", "vs_5_0"),
-    ("ps_mask", "ps_5_0"),
-    ("ps_blur", "ps_5_0"),
-    ("ps_base", "ps_5_0"),
-    ("ps_blur4", "ps_5_0"),
-    ("ps_region", "ps_5_0"),
-    ("ps_composite", "ps_5_0"),
-    ("ps_luma", "ps_5_0"),
-    ("ps_chroma", "ps_5_0"),
-    ("ps_scale", "ps_5_0"),
-    ("ps_sprites", "ps_5_0"),
-    ("ps_precamera", "ps_5_0"),
-    ("ps_camera", "ps_5_0"),
-    ("ps_video", "ps_5_0"),
-];
-
-/// Compiled shaders, kept on disk: compiling them all takes over a second,
-/// reading them back a few milliseconds. Keyed by the source, so a changed
-/// shader compiles again.
-fn compile(entry: &str, profile: &str) -> Result<Vec<u8>> {
-    compile_from(SHADER, "composite.hlsl", entry, profile)
-}
+mod shader_compiler;
+use shader_compiler::compile_now;
+include!(concat!(env!("OUT_DIR"),"/composite_shaders.rs"));
 
 /// `entry` of the HLSL `source` (named `name` in errors), cached on disk.
 fn compile_from(source: &str, name: &str, entry: &str, profile: &str) -> Result<Vec<u8>> {
@@ -874,34 +858,6 @@ fn compile_from(source: &str, name: &str, entry: &str, profile: &str) -> Result<
         }
     }
     Ok(code)
-}
-
-fn compile_now(source: &str, name: &str, entry: &str, profile: &str) -> Result<Vec<u8>> {
-    let entry_c = CString::new(entry).unwrap();
-    let name_c = CString::new(name).unwrap();
-    let profile_c = CString::new(profile).unwrap();
-    let (mut code, mut errors) = (None, None);
-    let result = unsafe {
-        D3DCompile(
-            source.as_ptr() as *const c_void,
-            source.len(),
-            PCSTR(name_c.as_ptr() as *const u8),
-            None,
-            None,
-            PCSTR(entry_c.as_ptr() as *const u8),
-            PCSTR(profile_c.as_ptr() as *const u8),
-            0,
-            0,
-            &mut code,
-            Some(&mut errors),
-        )
-    };
-    let bytes = |b: &ID3DBlob| unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()).to_vec() };
-    if let Err(e) = result {
-        let message = errors.as_ref().map(|b| String::from_utf8_lossy(&bytes(b)).into_owned()).unwrap_or_default();
-        return Err(format!("Shader {entry}: {e} {message}"));
-    }
-    Ok(bytes(&code.ok_or("Shader compiled to nothing")?))
 }
 
 struct Plane {
@@ -996,24 +952,15 @@ impl Renderer {
             return Err("Background must be width × height RGBA".into());
         }
         let device = &gpu.device;
-        // All shaders at once (a cold start compiles them in parallel).
-        let compiled: Vec<Result<Vec<u8>>> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = SHADERS.iter().map(|(entry, profile)| scope.spawn(move || compile(entry, profile))).collect();
-            jobs.into_iter().map(|job| job.join().unwrap_or_else(|_| Err("Shader compiler crashed".into()))).collect()
-        });
-        let code_of = |entry: &str| -> Result<Vec<u8>> {
-            let i = SHADERS.iter().position(|(e, _)| *e == entry).ok_or("Unknown shader")?;
-            compiled[i].clone()
-        };
         let pixel = |entry: &str| -> Result<ID3D11PixelShader> {
             let code = code_of(entry)?;
             let mut shader = None;
-            win(unsafe { device.CreatePixelShader(&code, None, Some(&mut shader)) }, entry)?;
+            win(unsafe { device.CreatePixelShader(code, None, Some(&mut shader)) }, entry)?;
             shader.ok_or_else(|| "No shader".into())
         };
         let code = code_of("vs_main")?;
         let mut vertex = None;
-        win(unsafe { device.CreateVertexShader(&code, None, Some(&mut vertex)) }, "vertex shader")?;
+        win(unsafe { device.CreateVertexShader(code, None, Some(&mut vertex)) }, "vertex shader")?;
         let mut sampler = None;
         win(
             unsafe {
@@ -1309,6 +1256,25 @@ impl Renderer {
         Ok(())
     }
 
+    /// Keep composed video overlays on the GPU. Like sprite textures, render
+    /// targets already contain premultiplied RGBA.
+    pub fn set_sprite_region(&mut self, gpu: &Gpu, slot: usize, source: &ID3D11Texture2D, [x,y,w,h]: [u32;4]) -> Result<()> {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { source.GetDesc(&mut desc) };
+        if w == 0 || h == 0 || x.saturating_add(w) > desc.Width || y.saturating_add(h) > desc.Height {
+            return Err("Invalid overlay crop".into());
+        }
+        if self.sprites.len() <= slot { self.sprites.resize(slot + 1, None); }
+        if self.sprites[slot].as_ref().is_none_or(|(_,_,a,b)| (*a,*b) != (w,h)) {
+            let tex = texture(gpu,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_SHADER_RESOURCE,None)?;
+            let srv = view(gpu,&tex,DXGI_FORMAT_R8G8B8A8_UNORM)?;
+            self.sprites[slot] = Some((tex,srv,w,h));
+        }
+        let region = D3D11_BOX { left:x, top:y, front:0, right:x+w, bottom:y+h, back:1 };
+        unsafe { gpu.context.CopySubresourceRegion(&self.sprites[slot].as_ref().unwrap().0,0,0,0,0,source,0,Some(&region)) };
+        Ok(())
+    }
+
     fn upload_constants(&self, gpu: &Gpu, constants: &Constants) -> Result<()> {
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -1357,10 +1323,14 @@ impl Renderer {
                 c.sprite_params[i] = [s.rotation.cos(), s.rotation.sin(), s.opacity, 0.0];
                 if let Some(card) = s.card {
                     c.sprite_style[i] = [card.radius, card.border, card.shadow_opacity, card.shadow_sigma];
-                    c.sprite_shadow[i] = [card.shadow_offset[0], card.shadow_offset[1], 1.0, 0.0];
+                    c.sprite_shadow[i] = [card.shadow_offset[0],card.shadow_offset[1],if card.flip[0]{-1.0}else{1.0},if card.flip[1]{-1.0}else{1.0}];
                     c.sprite_border[i] = card.border_color;
                 } else {
                     c.sprite_shadow[i] = [0.0; 4];
+                    if let Some((edge, left)) = s.wipe {
+                        c.sprite_params[i][3] = if left { 1.0 } else { -1.0 };
+                        c.sprite_style[i][0] = edge;
+                    }
                 }
             }
             c.extra[3] = batch.len() as f32;
@@ -1430,15 +1400,23 @@ impl Renderer {
             c.layer_texels[i] = [source.width as f32, source.height as f32, 1.0 / source.width as f32, 1.0 / source.height as f32];
             c.layer_colors[i] = [source.bt709 as u8 as f32, source.full_range as u8 as f32, source.rgba.is_some() as u8 as f32, source.rotation];
             c.layer_clip[i] = source.clip;
-            c.layer_shape[i] = [source.corner_radius,0.0,0.0,0.0];
+            c.layer_shape[i] = [source.corner_radius,source.opacity,1.0,1.0];
+            if let Some(card)=source.card {
+                c.layer_shape[i][2]=if card.flip[0]{-1.0}else{1.0};
+                c.layer_shape[i][3]=if card.flip[1]{-1.0}else{1.0};
+                c.layer_card=[card.radius,card.border,card.shadow_opacity,card.shadow_sigma.max(0.001)];
+                c.layer_shadow=[card.shadow_offset[0],card.shadow_offset[1],0.0,0.0];
+                c.layer_border=card.border_color;
+            }
         }
         for (i, r) in frame.redactions.iter().enumerate() {
             c.redactions[i] = r.rect;
             c.redaction_params[i] = match r.style {
                 RedactionStyle::Black => [1.0, r.opacity, 0.0, r.radius],
-                RedactionStyle::Pixelate { columns, rows } => [2.0, r.opacity, columns.max(1) as f32, rows.max(1) as f32],
+                RedactionStyle::Pixelate { columns, rows } => [2.0, r.opacity, columns.max(1) as f32, if r.radius < -0.5 { -(rows.max(1) as f32) } else { rows.max(1) as f32 }],
                 RedactionStyle::Blur(_) => [3.0, r.opacity, 0.0, r.radius],
                 RedactionStyle::Spotlight { dimming } => [4.0, dimming * r.opacity, r.opacity, r.radius],
+                RedactionStyle::Magnifier { zoom } => [5.0, r.opacity, zoom.clamp(1.1, 6.0), r.radius],
             };
         }
         c.region[3] = frame.redactions.len() as f32;
@@ -1455,7 +1433,7 @@ impl Renderer {
         }
         if let Some(f) = frame.focus {
             c.focus_a = [f.center[0], f.center[1], f.radius, f.feather];
-            c.focus_b = [-f.angle.sin(), f.angle.cos(), f.linear as u8 as f32, f.amount];
+            c.focus_b = [-f.angle.sin(), f.angle.cos(), f.shape as f32, f.amount];
             c.focus_c = [f.dimming, 0.0, 1.0, 0.0];
             // A tilted screen carries the mask over its own rectangle only.
             if let Some(motion) = frame.motion {
@@ -1535,6 +1513,26 @@ impl Renderer {
                 let mut pass = c;
                 pass.output = [size.0 as f32, size.1 as f32, 1.0 / size.0 as f32, 1.0 / size.1 as f32];
                 pass.region = [r.rect[0], r.rect[1], r.rect[2], r.rect[3]];
+                self.upload_constants(gpu, &pass)?;
+                self.pass(gpu, &self.region, &planes.0.target, size, &layer_views);
+                redaction_views.push((slot::REDACTIONS + i as u32, Some(planes.0.view.clone())));
+                continue;
+            }
+            if let RedactionStyle::Magnifier { zoom } = r.style {
+                let z = zoom.clamp(1.1, 6.0);
+                let size = ((r.rect[2].ceil() as u32).clamp(2, 2048), (r.rect[3].ceil() as u32).clamp(2, 2048));
+                if self.redaction_planes[i].as_ref().is_none_or(|p| (p.0.width, p.0.height) != size) {
+                    let plane = || Plane::new(gpu, size.0, size.1, DXGI_FORMAT_R8G8B8A8_UNORM);
+                    self.redaction_planes[i] = Some((plane()?, plane()?, plane()?));
+                }
+                let planes = self.redaction_planes[i].as_ref().unwrap();
+                let sw = r.rect[2] / z;
+                let sh = r.rect[3] / z;
+                let sx = r.rect[0] + (r.rect[2] - sw) * 0.5;
+                let sy = r.rect[1] + (r.rect[3] - sh) * 0.5;
+                let mut pass = c;
+                pass.output = [size.0 as f32, size.1 as f32, 1.0 / size.0 as f32, 1.0 / size.1 as f32];
+                pass.region = [sx, sy, sw, sh];
                 self.upload_constants(gpu, &pass)?;
                 self.pass(gpu, &self.region, &planes.0.target, size, &layer_views);
                 redaction_views.push((slot::REDACTIONS + i as u32, Some(planes.0.view.clone())));

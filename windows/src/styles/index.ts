@@ -29,6 +29,7 @@ import "../capture-frame.css";
 import "../monitor.css";
 
 import "./canvas-overlays.css";
+import "../ui/inspector/inspector.css";
 import "../theme-dark.css";
 import "../ui/graphite.css";
 import "../ui/window-refresh.css";

@@ -76,8 +76,8 @@ export function VideoTransitionInspector({project,leftId="",selectedIds=[],edit,
   </section>;
 }
 
-export function TimelineVideoTransitions({project,pps,selected,onSelect,editLive}: {
-  project:Project;pps:number;selected:string;onSelect:(leftId:string,time:number)=>void;editLive:LiveEdit;
+export function TimelineVideoTransitions({project,pps,selected,onSelect,onMenu,editLive}: {
+  onMenu?:(event:React.MouseEvent,id:string)=>void;project:Project;pps:number;selected:string;onSelect:(leftId:string,time:number)=>void;editLive:LiveEdit;
 }) {
   const drag=useRef<{leftId:string;rightId:string;projectId:string;x:number;duration:number;value:number;sign:number;max:number}|null>(null);
   const update=(value:number,commit:boolean)=>{
@@ -94,7 +94,7 @@ export function TimelineVideoTransitions({project,pps,selected,onSelect,editLive
       const title=value ? `${label(value.kind)} · ${value.duration}s` : t("添加视频转场");
       return <div key={join.leftId} className={`timeline-video-transition ${value?"has-transition":""} ${selected===join.leftId?"selected":""}`}
         data-transition-left={join.leftId} style={{left:join.time*pps,width}}
-        onPointerDown={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()} onContextMenu={event=>event.preventDefault()}>
+        onPointerDown={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()} onContextMenu={event=>{event.preventDefault();event.stopPropagation();onMenu?.(event,join.leftId)}}>
         <button type="button" className="transition-select" title={title} aria-label={title} aria-pressed={selected===join.leftId}
           onClick={()=>onSelect(join.leftId,join.time)}>{<ArrowRightLeft size={13}/>}<span>{value?label(value.kind):""}</span></button>
         {value && ([-1,1] as const).map(sign=><button key={sign} type="button" className={`transition-resize ${sign<0?"start":"end"}`} role="slider"

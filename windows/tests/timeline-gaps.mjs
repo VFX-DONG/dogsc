@@ -54,6 +54,17 @@ const fixture = () => {
 const starts = (p) => m.clipRanges(p.segments).map((r) => r.start);
 {
   const p = fixture();
+  p.lockedTracks = ["video"];
+  m.deleteClips(p, ["a","b","c"], true);
+  assert.deepEqual(starts(p), [0,4,8]);
+  p.subtitles = [{id:"s",start:9,duration:1,text:"locked"}];
+  p.lockedTracks = ["subtitles"];
+  m.deleteClips(p, ["a"], true);
+  assert.deepEqual(starts(p), [0,4]);
+  assert.equal(p.subtitles[0].start,9);
+}
+{
+  const p = fixture();
   assert.deepEqual(starts(p), [0, 4, 8]);
   p.subtitles = [{ id: "title", start: 5, duration: 1, text: "keep" }];
   p.music = [{ id: "music", start: 0, duration: 12, sourceStart: 0 }];

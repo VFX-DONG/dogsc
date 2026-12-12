@@ -55,17 +55,23 @@ pub(crate) fn export(
     report(0.0, "Rendering timeline (GPU)");
 
     let fps = o.fps;
+    let (range_start, range_end) = crate::export::export_range(p)?;
+    let export_duration = (range_end - range_start).max(1.0 / fps as f64);
     let mut compositor = crate::compositor::Compositor::new(gpu);
     compositor.configure(engine, p, o.width, o.height, fps, &temp)?;
     let video = temp.join("video.mp4");
     let mut encoder = Encoder::open(compositor.gpu(), &video, "h264_nvenc", nvenc_options(o.quality), o.width, o.height, fps)?;
-    let total = compositor.frame_count();
+    let total = if range_start <= 1e-6 && range_end >= p.output_duration() - 1e-6 {
+        compositor.frame_count()
+    } else {
+        (export_duration * fps as f64).ceil().max(1.0) as u64
+    };
     for n in 0..total {
         if cancel.load(Ordering::Relaxed) {
             return Err("Export cancelled".into());
         }
         let (texture, index) = encoder.frame()?;
-        compositor.render(n as f64 / fps as f64, Output::Nv12(&texture, index), None)?;
+        compositor.render(range_start + n as f64 / fps as f64, Output::Nv12(&texture, index), None)?;
         encoder.submit()?;
         if (n + 1) % 15 == 0 {
             report((n + 1) as f64 / total.max(1) as f64 * 0.95, "Rendering timeline (GPU)");
@@ -89,7 +95,7 @@ pub(crate) fn export(
     if with_audio {
         mux.arg("-i").arg(&audio).args(["-map", "0:v", "-map", "1:a"]);
     }
-    mux.args(["-c", "copy", "-t", &p.output_duration().to_string(), "-movflags", "+faststart"]).arg(&stage);
+    mux.args(["-c", "copy", "-t", &export_duration.to_string(), "-movflags", "+faststart"]).arg(&stage);
     let muxed = mux.output().map_err(|e| e.to_string())?;
     if !muxed.status.success() {
         return Err(format!("Joining audio: {}", String::from_utf8_lossy(&muxed.stderr).trim()));

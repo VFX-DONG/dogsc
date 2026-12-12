@@ -51,7 +51,11 @@ pub struct SubtitleEntry {
     start: f64,
     end: f64,
     key: String,
+    #[serde(default, rename="beforeStickerId", skip_serializing_if="Option::is_none")]
+    before_sticker_id: Option<String>,
     rect: [f64; 4],
+    #[serde(default)]
+    motion: Option<serde_json::Value>,
 }
 
 /// Write the subtitle track the compositor reads (preview and export): a
@@ -67,7 +71,7 @@ pub async fn prepare_subtitle_track(app: AppHandle, entries: Vec<SubtitleEntry>)
             if !image.is_file() {
                 return Err("字幕图像缺失，请重试".into());
             }
-            list.push(json!({ "start": entry.start, "end": entry.end, "image": image.to_string_lossy(), "rect": entry.rect }));
+            list.push(json!({ "start": entry.start, "end": entry.end, "image": image.to_string_lossy(), "rect": entry.rect, "motion": entry.motion, "beforeStickerId": entry.before_sticker_id }));
         }
         let path = tracks.join(format!("{}.json", uuid::Uuid::new_v4()));
         fs::write(&path, json!({ "entries": list }).to_string()).map_err(|e| format!("无法写入字幕：{e}"))?;
@@ -128,4 +132,22 @@ pub async fn read_srt_file(path: String) -> Result<String> {
         String::from_utf8(bytes).map_err(|_| "字幕文件需要 UTF-8 编码。".into())
     })
     .await
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+    #[test]
+    fn srt_round_trip_preserves_utf8_and_rejects_other_extensions() {
+        let path=std::env::temp_dir().join(format!("dogsc-{}.SRT",uuid::Uuid::new_v4()));
+        let file=path.to_string_lossy().into_owned();
+        let text="1\n00:00:00,125 --> 00:00:01,250\n第一行\nSecond line\n";
+        tauri::async_runtime::block_on(async {
+            write_srt_file(file.clone(),text.into()).await.unwrap();
+            assert_eq!(read_srt_file(file.clone()).await.unwrap(),format!("\u{feff}{text}"));
+            assert!(write_srt_file(format!("{file}.txt"),text.into()).await.is_err());
+            assert!(read_srt_file(format!("{file}.txt")).await.is_err());
+        });
+        fs::remove_file(path).unwrap();
+    }
 }

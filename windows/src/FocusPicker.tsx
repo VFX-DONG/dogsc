@@ -67,7 +67,7 @@ export default function FocusPicker({ value, onChange, className = "", label, di
     setGuides(result.guides);
     onChange({x:Number(result.point.x.toFixed(4)),y:Number(result.point.y.toFixed(4))});
   };
-  // Same behaviour as the slider value fields: type, then Enter or leave; ↑↓ nudge 1% (Shift 10%).
+  const original = useRef(0);
   const [draft, setDraft] = useState<{ axis: "x" | "y"; text: string } | null>(null);
   const set = (axis: "x" | "y", fraction: number) => {
     if (Number.isFinite(fraction)) onChange({ ...value, [axis]: clamp01(fraction) });
@@ -82,12 +82,16 @@ export default function FocusPicker({ value, onChange, className = "", label, di
         <input className="range-number" type="text" inputMode="decimal" disabled={disabled}
           aria-label={t("{axis} 位置（%）", { axis: axis.toUpperCase() })}
           value={draft?.axis === axis ? draft.text : shown}
-          onFocus={event => { skipBlur.current=false; setDraft({ axis, text: shown }); event.currentTarget.select(); }}
-          onChange={event => setDraft({ axis, text: event.target.value })}
+          onFocus={event => { skipBlur.current=false; original.current=value[axis]; setDraft({ axis, text: shown }); event.currentTarget.select(); }}
+          onChange={event => {
+            const text = event.target.value;
+            setDraft({ axis, text });
+            if (text.trim()) set(axis, Number(text.replace(",", ".")) / 100);
+          }}
           onBlur={()=>{if(!skipBlur.current)commit();skipBlur.current=false;}}
           onKeyDown={event => {
             if (event.key === "Enter") { event.preventDefault(); skipBlur.current=true; commit(); event.currentTarget.blur(); }
-            else if (event.key === "Escape") { event.preventDefault(); skipBlur.current=true; setDraft(null); event.currentTarget.blur(); }
+            else if (event.key === "Escape") { event.preventDefault(); skipBlur.current=true; set(axis, original.current); setDraft(null); event.currentTarget.blur(); }
             else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
               event.preventDefault(); setDraft(null);
               set(axis, value[axis] + (event.key === "ArrowUp" ? 1 : -1) * (event.shiftKey ? 0.1 : 0.01));

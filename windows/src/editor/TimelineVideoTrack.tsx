@@ -13,6 +13,7 @@ import { TimelineVideoTransitions } from "../VideoTransitionControls";
 
 export interface TimelineVideoTrackProps {
   project: Project | null;
+  locked?: boolean;
   duration: number;
   pps: number;
   trackMode: "frames" | "wave";
@@ -43,6 +44,7 @@ export interface TimelineVideoTrackProps {
     onKeyDown?: (e: React.KeyboardEvent<HTMLElement>) => void;
   };
   consumeReorderClick: () => boolean;
+  onSpecialMenu?:(event:React.MouseEvent,kind:"transition"|"gap",id:string)=>void;
   onSelectGap: (gapId: string, start: number) => void;
   onCloseGap: (gapId: string, start: number) => void;
   onSelectClip: (id: string, toggle: boolean, range: boolean) => void;
@@ -56,6 +58,7 @@ export interface TimelineVideoTrackProps {
 
 export function TimelineVideoTrack({
   project,
+  locked = false,
   duration,
   pps,
   trackMode,
@@ -74,7 +77,7 @@ export function TimelineVideoTrack({
   frameAt,
   clipHandlers,
   consumeReorderClick,
-  onSelectGap,
+  onSpecialMenu, onSelectGap,
   onCloseGap,
   onSelectClip,
   onDoubleClickTimelineObject,
@@ -85,7 +88,7 @@ export function TimelineVideoTrack({
   onSelectTransition,
 }: TimelineVideoTrackProps) {
   return (
-    <div className="video-track">
+    <div className={`video-track ${locked ? "is-locked" : ""}`} data-track-locked={locked || undefined}>
       {!clipReorderDrag &&
         emptyRanges.map((g) => (
           <button
@@ -96,6 +99,7 @@ export function TimelineVideoTrack({
             title={t("空隙 · 双击或按 Delete 闭合") + " " + timecode(g.end - g.start)}
             aria-label={t("空隙") + " " + timecode(g.end - g.start)}
             onPointerDown={(e) => e.stopPropagation()}
+            onContextMenu={e=>{e.preventDefault();e.stopPropagation();onSpecialMenu?.(e,"gap",g.id)}}
             onClick={() => onSelectGap(g.id, g.start)}
             onDoubleClick={() => onCloseGap(g.id, g.start)}
           >
@@ -140,7 +144,7 @@ export function TimelineVideoTrack({
             }
             onContextMenu={(event) => onClipContextMenu(event, s.id)}
             aria-pressed={selectedClipIds.includes(s.id)}
-            className={`segment ${segmentDensity((s.sourceDuration / s.playbackRate) * pps)} ${selectedClipIds.includes(s.id) ? "selected" : ""} ${clipReorderDrag?.ids.includes(s.id) ? "sliding" : ""} ${trimFeedback?.id === s.id ? "trimming" : ""}`}
+            className={`segment ${segmentDensity((s.sourceDuration / s.playbackRate) * pps)} ${s.freeze ? "is-freeze" : ""} ${selectedClipIds.includes(s.id) ? "selected" : ""} ${clipReorderDrag?.ids.includes(s.id) ? "sliding" : ""} ${trimFeedback?.id === s.id ? "trimming" : ""}`}
             style={{
               width: (s.sourceDuration / s.playbackRate) * pps,
               left: offset * pps,
@@ -149,10 +153,21 @@ export function TimelineVideoTrack({
             title={
               clipReorderDrag
                 ? undefined
+                : s.freeze
+                  ? `${t("定格帧")} · ${timecode(s.sourceDuration / s.playbackRate)}`
+                  : `${source.name} · ${timecode(s.sourceDuration / s.playbackRate)}`
+            }
+            aria-label={
+              s.freeze
+                ? `${t("定格帧")} · ${timecode(s.sourceDuration / s.playbackRate)}`
                 : `${source.name} · ${timecode(s.sourceDuration / s.playbackRate)}`
             }
-            aria-label={`${source.name} · ${timecode(s.sourceDuration / s.playbackRate)}`}
           >
+            {s.freeze && (
+              <span className="clip-freeze-badge" aria-hidden>
+                ❄ {t("定格")} {Number((s.sourceDuration / s.playbackRate).toFixed(1))}s
+              </span>
+            )}
             {project.clipLinks?.some((l) => l.clip === s.id) && (
               <Link2 className="clip-link-badge" aria-label={t("已关联")} />
             )}
@@ -236,7 +251,8 @@ export function TimelineVideoTrack({
                       />
                     );
                   }
-                  const { width, sourceTime } = cell.sample;
+                  const { width, sourceTime: rawSourceTime } = cell.sample;
+                  const sourceTime = s.freeze ? s.sourceStart : rawSourceTime;
                   const src =
                     source.libraryKind === "timeline"
                       ? frameAt?.(source.id, sourceTime)
@@ -313,6 +329,7 @@ export function TimelineVideoTrack({
           pps={pps}
           selected={selectedTransition}
           editLive={onEditLive}
+          onMenu={(e,id)=>onSpecialMenu?.(e,"transition",id)}
           onSelect={onSelectTransition}
         />
       )}

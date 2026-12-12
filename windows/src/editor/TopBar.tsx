@@ -1,3 +1,4 @@
+import { DropdownMenu } from "radix-ui";
 import {
   Check,
   ChevronDown,
@@ -37,7 +38,7 @@ export interface TopBarProps {
   onOpenHub: () => void;
   onUndo: () => void;
   onRedo: () => void;
-  onTogglePreset: () => void;
+  onPresetOpenChange: (open: boolean) => void;
   onApplyPreset: (id: string) => void;
   onRenameProject: (name: string) => void;
   onAppendPendingRecording: () => void;
@@ -72,7 +73,7 @@ export function TopBar({
   onOpenHub,
   onUndo,
   onRedo,
-  onTogglePreset,
+  onPresetOpenChange,
   onApplyPreset,
   onRenameProject,
   onAppendPendingRecording,
@@ -113,15 +114,37 @@ export function TopBar({
               disabled={!canRedo}
             />
           </div>
-          <button
-            className="button subtle"
-            onClick={onTogglePreset}
-            disabled={!project}
-          >
-            <Layers size={15} />
-            {t("场景预设")}
-            <ChevronDown size={11} />
-          </button>
+          <DropdownMenu.Root open={presetOpen} onOpenChange={onPresetOpenChange}>
+            <DropdownMenu.Trigger asChild>
+              <button
+                type="button"
+                className="button subtle"
+                disabled={!project}
+              >
+                <Layers size={15} />
+                {t("场景预设")}
+                <ChevronDown size={11} />
+              </button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                className="graphite-menu toolbar-actions"
+                align="start"
+                sideOffset={6}
+                collisionPadding={8}
+              >
+                {presetItems.map((p) => (
+                  <DropdownMenu.Item
+                    key={p.id}
+                    className="toolbar-action"
+                    onSelect={() => onApplyPreset(p.id)}
+                  >
+                    {t(p.name)}
+                  </DropdownMenu.Item>
+                ))}
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
         </div>
         <div className="topbar-center">
           <div className="project-title">
@@ -211,15 +234,6 @@ export function TopBar({
           <span>
             {t("可导入本地视频进行剪辑；录制与成片导出需要 Windows 桌面应用。")}
           </span>
-        </div>
-      )}
-      {presetOpen && (
-        <div className="preset-menu">
-          {presetItems.map((p) => (
-            <button key={p.id} onClick={() => onApplyPreset(p.id)}>
-              {t(p.name)}
-            </button>
-          ))}
         </div>
       )}
     </div>

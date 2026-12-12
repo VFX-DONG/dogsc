@@ -91,7 +91,11 @@ fn sticker_image(engine: &MediaEngine, s: &dogsc_core::Sticker, output_width: u3
     if !output.status.success() || output.stdout.len() < size {
         return Err(format!("Sticker {}: {}", s.source_path, String::from_utf8_lossy(&output.stderr).trim()));
     }
-    let mut frames:Vec<Vec<u8>> = output.stdout.chunks_exact(size).map(<[u8]>::to_vec).collect();
+    let frames:Vec<Vec<u8>> = output.stdout.chunks_exact(size).map(<[u8]>::to_vec).collect();
+    Ok(cropped_sprite(s, width, height, frames))
+}
+
+fn cropped_sprite(s: &dogsc_core::Sticker, width:u32, height:u32, mut frames: Vec<Vec<u8>>) -> StickerImage {
     let original_size=[width,height];
     let mut crop=[0.0,0.0,1.0,1.0];
     let (mut width,mut height)=(width,height);
@@ -109,18 +113,18 @@ fn sticker_image(engine: &MediaEngine, s: &dogsc_core::Sticker, output_width: u3
         crop=[x as f64/width as f64,y as f64/height as f64,(right-x) as f64/width as f64,(bottom-y) as f64/height as f64];
         width=right-x;height=bottom-y;
     }
-    Ok(StickerImage { frames, width, height, original_size, crop })
+    StickerImage { frames, width, height, original_size, crop }
 }
 
 /// Where sticker `s` is drawn at output time `t`, as the FFmpeg export draws it.
 /// A sticker as the editor shows it at one time (dogsc_core::stickers_at),
 /// on sprite `slot`: centred, sized by its picture's aspect, styled as a
 /// macOS card (sizes in pixels of a 1920-wide canvas).
-fn sticker_sprite(s: &dogsc_core::StickerScene, slot: usize, image: &StickerImage, w: f64, h: f64) -> Sprite {
+fn sticker_sprite(s: &dogsc_core::StickerScene, slot: usize, image: &StickerImage, w: f64, h: f64, flip:[bool;2]) -> Sprite {
     let width = (w * s.width * s.scale).max(2.0);
     let height = width * image.original_size[1] as f64 / image.original_size[0].max(1) as f64;
     let [x,y,cw,ch]=image.crop;
-    let dx=(x+cw/2.0-0.5)*width;let dy=(y+ch/2.0-0.5)*height;
+    let dx=(x+cw/2.0-0.5)*width*if flip[0]{-1.0}else{1.0};let dy=(y+ch/2.0-0.5)*height*if flip[1]{-1.0}else{1.0};
     let angle=s.rotation.to_radians();
     let center=[(w*s.x+dx*angle.cos()-dy*angle.sin()) as f32,(h*s.y+dx*angle.sin()+dy*angle.cos()) as f32];
     let (width,height)=(width*cw,height*ch);
@@ -132,7 +136,9 @@ fn sticker_sprite(s: &dogsc_core::StickerScene, slot: usize, image: &StickerImag
         size: [width as f32, height as f32],
         rotation: s.rotation.to_radians() as f32,
         opacity: s.opacity as f32,
+        wipe: None,
         card: Some(SpriteCard {
+            flip,
             radius: (s.corner_radius * unit).clamp(0.0, width.min(height) / 2.0) as f32,
             border: if s.border_width > 0.0 { (s.border_width * unit).max(0.5) as f32 } else { 0.0 },
             border_color: color,
@@ -143,11 +149,34 @@ fn sticker_sprite(s: &dogsc_core::StickerScene, slot: usize, image: &StickerImag
     }
 }
 
-/// One subtitle on screen: the output frames it shows on (as the editor's
-/// times round to frames), its picture and where that goes.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum MotionKind { Left, Right, Move }
+
+#[derive(Clone, Copy, serde::Deserialize)]
+struct Bounce {
+    hz: f64,
+    amplitude: f64,
+    tilt: f64,
+    y: f64,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+struct SubtitleMotion {
+    kind: MotionKind,
+    from: f64,
+    to: f64,
+    #[serde(default)]
+    bounce: Option<Bounce>,
+}
+
+/// Half-open output times match the canvas, including non-frame-aligned seeks.
 struct SubtitleEntry {
-    first: u64,
-    end: u64,
+    // Resolved against all media slots, including temporarily invisible ones.
+    before_slot: Option<usize>,
+    start: f64,
+    end: f64,
+    motion: Option<SubtitleMotion>,
     /// Index into the track's pictures.
     image: usize,
     /// x, y, width, height as fractions of the output.
@@ -158,7 +187,7 @@ struct SubtitleEntry {
 /// manifest of entries in drawing order, `{start, end, image, rect}`, times in
 /// seconds, `rect` as fractions of the output. Returns the entries and the
 /// distinct pictures they use.
-fn subtitle_manifest(path: &Path, fps: u32) -> Result<(Vec<SubtitleEntry>, Vec<PathBuf>)> {
+fn subtitle_manifest(path: &Path, slots: &HashMap<&str, usize>) -> Result<(Vec<SubtitleEntry>, Vec<PathBuf>)> {
     let text = fs::read_to_string(path).map_err(|e| format!("Subtitles: {e}"))?;
     let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("Subtitles: {e}"))?;
     let (mut entries, mut images) = (Vec::new(), Vec::<PathBuf>::new());
@@ -177,9 +206,11 @@ fn subtitle_manifest(path: &Path, fps: u32) -> Result<(Vec<SubtitleEntry>, Vec<P
                 images.len() - 1
             }
         };
-        let (first, end) = ((start * fps as f64).round() as u64, (end * fps as f64).round() as u64);
-        if end > first {
-            entries.push(SubtitleEntry { first, end, image: index, rect: [x, y, w, h] });
+        let motion: Option<SubtitleMotion> = serde_json::from_value(entry["motion"].clone())
+            .map_err(|e| format!("Subtitles: invalid motion: {e}"))?;
+        if end > start {
+            let before_slot = entry["beforeStickerId"].as_str().and_then(|id| slots.get(id)).copied();
+            entries.push(SubtitleEntry { before_slot, start, end, motion, image: index, rect: [x, y, w, h] });
         }
     }
     Ok((entries, images))
@@ -195,31 +226,8 @@ struct SubtitleImage {
     rect: [f64; 4],
 }
 
-/// The subtitle pictures, decoded ahead of time on a thread of their own
-/// (decoding a picture when it comes up would stall that frame). Each is
-/// None while pending; Some(None) when it shows nothing.
-type SubtitleImages = Arc<Mutex<Vec<Option<Option<Arc<SubtitleImage>>>>>>;
-
-fn decode_subtitles_ahead(paths: Vec<PathBuf>) -> SubtitleImages {
-    let images: SubtitleImages = Arc::new(Mutex::new(vec![None; paths.len()]));
-    let weak = Arc::downgrade(&images);
-    std::thread::spawn(move || {
-        for (k, path) in paths.iter().enumerate() {
-            // The compositor gone (a new project): stop.
-            let Some(images) = weak.upgrade() else { return };
-            if images.lock().map(|list| list[k].is_some()).unwrap_or(true) {
-                continue;
-            }
-            drop(images);
-            let image = subtitle_image(path).ok().flatten().map(Arc::new);
-            let Some(images) = weak.upgrade() else { return };
-            if let Ok(mut list) = images.lock() {
-                list[k].get_or_insert(image);
-            };
-        }
-    });
-    images
-}
+mod overlay_cache;
+use overlay_cache::{OverlayImages, VisibleEntries};
 
 /// A subtitle picture (any size), cropped to its text, or None when it is
 /// empty.
@@ -265,18 +273,55 @@ fn subtitle_image(path: &Path) -> Result<Option<SubtitleImage>> {
 /// them: whole plane pixels, linear fades, shown from start to end inclusive.
 /// The redactions shown at `t` (the editor's), on the plane: blur grows with
 /// its transition inside a rounded area; a spotlight darkens all else.
-fn redactions_at(p: &dogsc_core::Project, t: f64) -> Result<Vec<Redaction>> {
+fn redactions_at(p: &dogsc_core::Project, t: f64, pointer: Option<(f64, f64)>) -> Result<Vec<Redaction>> {
     let mut out = Vec::new();
     for r in p.redactions.iter() {
         let amount = r.progress(t);
         if amount <= 0.0 {
             continue;
         }
-        let w = (r.width * p.width as f64).round().max(2.0);
-        let h = (r.height * p.height as f64).round().max(2.0);
-        let x = (r.x * p.width as f64).round();
-        let y = (r.y * p.height as f64).round();
-        let radius = (w.min(h) * r.corner_radius.clamp(0.0, 0.5)) as f32;
+        let mut shape = r.extra.get("shape").and_then(|v| v.as_str()).unwrap_or("rect");
+        let target = r.extra.get("target").and_then(|v| v.as_str()).unwrap_or("fixed");
+        let mut bounds=[r.x,r.y,r.width,r.height];
+        let mut conservative=false;
+        if target!="pointer" {
+            if let (Some(reference),Some((segment,local)))=(r.extra.get("followPlane"),p.segment_at(t)) {
+                if let Ok(old)=serde_json::from_value::<[(f64,f64);4]>(reference.clone()) {
+                    let (rect,rotated)=follow_bounds(old,p.media_quad(segment,local)?,bounds);
+                    bounds=rect;
+                    // A rotated pill or ellipse can expose private corners
+                    // inside its new bounding box. Match followGeometry.ts.
+                    conservative=rotated && !matches!(r.style.as_str(),"spotlight"|"magnifier");
+                    if conservative {shape="rect";}
+                }
+            }
+        }
+        let mut w = (bounds[2] * p.width as f64).round().max(2.0);
+        let mut h = (bounds[3] * p.height as f64).round().max(2.0);
+        let (mut cx, mut cy) = if target == "pointer" {
+            if let Some((px, py)) = pointer {
+                (px * p.width as f64, py * p.height as f64)
+            } else {
+                ((r.x + r.width * 0.5) * p.width as f64, (r.y + r.height * 0.5) * p.height as f64)
+            }
+        } else {
+            ((bounds[0] + bounds[2] * 0.5) * p.width as f64, (bounds[1] + bounds[3] * 0.5) * p.height as f64)
+        };
+        if shape == "circle" {
+            let side = w.min(h);
+            w = side;
+            h = side;
+        }
+        cx = cx.clamp(w * 0.5, (p.width as f64 - w * 0.5).max(w * 0.5));
+        cy = cy.clamp(h * 0.5, (p.height as f64 - h * 0.5).max(h * 0.5));
+        let x = (cx - w * 0.5).round();
+        let y = (cy - h * 0.5).round();
+        let radius = match shape {
+            _ if conservative => 0.0,
+            "ellipse" | "circle" => -1.0f32,
+            "pill" => (w.min(h) * 0.5) as f32,
+            _ => (w.min(h) * r.corner_radius.clamp(0.0, 0.5)) as f32,
+        };
         let (style, opacity) = match r.style.as_str() {
             "blur" => (RedactionStyle::Blur(((4.0 + 44.0 * r.intensity) * amount).max(0.05) as f32), 1.0),
             "spotlight" => (RedactionStyle::Spotlight { dimming: r.spotlight_dimming as f32 }, amount),
@@ -285,12 +330,51 @@ fn redactions_at(p: &dogsc_core::Project, t: f64) -> Result<Vec<Redaction>> {
                 (RedactionStyle::Pixelate { columns: (w / block).max(1.0) as u32, rows: (h / block).max(1.0) as u32 }, amount)
             }
             "black" | "solid" => (RedactionStyle::Black, amount),
+            "magnifier" => {
+                let zoom = 1.25 + 2.75 * r.intensity.clamp(0.0, 1.0);
+                (RedactionStyle::Magnifier { zoom: zoom as f32 }, amount)
+            }
             // Other styles (newer projects) soften the area.
             _ => (RedactionStyle::Blur(((4.0 + 44.0 * r.intensity) * amount).max(0.05) as f32), 1.0),
         };
         out.push(Redaction { rect: [x as f32, y as f32, w as f32, h as f32], style, opacity: opacity as f32, radius });
     }
     Ok(out)
+}
+
+// Match followGeometry.ts. Transform all four corners so rotating a clip
+// expands the rectangular cover instead of leaving the original corners out.
+fn follow_bounds(old:[(f64,f64);4],new:[(f64,f64);4],rect:[f64;4])->([f64;4],bool) {
+    let (ox,oy)=old[0];
+    let (ax,ay)=(old[1].0-ox,old[1].1-oy);
+    let (bx,by)=(old[3].0-ox,old[3].1-oy);
+    let det=ax*by-ay*bx;
+    let new_det=(new[1].0-new[0].0)*(new[3].1-new[0].1)-(new[1].1-new[0].1)*(new[3].0-new[0].0);
+    if det.abs()<=1e-10 || new_det.abs()<=1e-10 {return (rect,false);}
+    let [x,y,w,h]=rect;
+    let mut lo=[f64::INFINITY;2];
+    let mut hi=[f64::NEG_INFINITY;2];
+    let mut corners=[[0.;2];4];
+    for (k,(px,py)) in [(x,y),(x+w,y),(x+w,y+h),(x,y+h)].into_iter().enumerate() {
+        let u=((px-ox)*by-(py-oy)*bx)/det;
+        let v=(ax*(py-oy)-ay*(px-ox))/det;
+        let point=[new[0].0+u*(new[1].0-new[0].0)+v*(new[3].0-new[0].0),
+                   new[0].1+u*(new[1].1-new[0].1)+v*(new[3].1-new[0].1)];
+        corners[k]=point;
+        for i in 0..2 {lo[i]=lo[i].min(point[i]);hi[i]=hi[i].max(point[i]);}
+    }
+    let w=(hi[0]-lo[0]).min(1.0);
+    let h=(hi[1]-lo[1]).min(1.0);
+    let rotated=(corners[1][1]-corners[0][1]).abs()>1e-8 || (corners[3][0]-corners[0][0]).abs()>1e-8;
+    ([lo[0].clamp(0.0,1.0-w),lo[1].clamp(0.0,1.0-h),w,h],rotated)
+}
+
+#[test]
+fn linked_mask_rotates_and_mirrors_with_the_recording() {
+    let old=[(0.,0.),(1.,0.),(1.,1.),(0.,1.)];
+    let rect=[0.125,0.25,0.25,0.125];
+    assert_eq!(follow_bounds(old,[old[1],old[2],old[3],old[0]],rect),([0.625,0.125,0.125,0.25],true));
+    assert_eq!(follow_bounds(old,[old[1],old[0],old[3],old[2]],rect),([0.625,0.25,0.25,0.125],false));
 }
 
 /// One file being decoded, and the pictures of it decoded so far, kept in
@@ -395,11 +479,15 @@ impl Drop for Track {
     }
 }
 
+fn rgba_file(path:&Path) -> bool {
+    path.extension().and_then(|s|s.to_str()).is_some_and(|s|matches!(s.to_ascii_lowercase().as_str(),"mov"|"png"|"jpg"|"jpeg"|"webp"|"bmp"|"gif"))
+}
+
 impl Track {
     /// Open `path` for pictures drawn on `gpu`, decoded on a device of the
     /// track's own (from `pool`).
     fn open(gpu: &Gpu, pool: &DevicePool, path: &Path, engine: Option<&MediaEngine>) -> Result<Self> {
-        if path.extension().is_some_and(|e|e.eq_ignore_ascii_case("mov")) {
+        if rgba_file(path) {
             let engine=engine.ok_or("Alpha track must be opened on the rendering thread")?;
             let info=engine.probe(path)?;
             return Ok(Self {decoder:None,alpha:Some(AlphaReader {ffmpeg:engine.ffmpeg.clone(),path:path.into(),child:None,next:0,fps:info.fps.max(1.0)}),width:info.width,height:info.height,duration:info.duration,link:None,pool:pool.clone(),period:1.0/info.fps.max(1.0),cache:Vec::new(),spare:Vec::new(),shown:None,position:None,seek_target:None,pending:None,ended:false,frame_bytes:info.width as u64*info.height as u64*6});
@@ -661,7 +749,7 @@ impl Preparer {
     }
 
     fn ask(&mut self, file: &Path, start: f64) {
-        if file.extension().is_some_and(|e|e.eq_ignore_ascii_case("mov")){return;}
+        if rgba_file(file){return;}
         let key = (file.to_path_buf(), start.to_bits());
         if self.asked.contains(&key) || self.ready.iter().any(|(f, s, _)| *f == key.0 && *s == key.1) {
             return;
@@ -743,6 +831,7 @@ fn cached_ranges(path: &Path, track: &Track, source_start: Option<f64>) -> Cache
 
 /// Everything derived from one project at one output size.
 struct Scene {
+    media_styles: Vec<Option<dogsc_core::Sticker>>,
     project: Project,
     width: u32,
     height: u32,
@@ -762,7 +851,8 @@ struct Scene {
     /// each subtitle sprite slot (after the stickers').
     subtitles: Vec<SubtitleEntry>,
     subtitle_paths: Vec<PathBuf>,
-    subtitle_images: SubtitleImages,
+    subtitle_images: OverlayImages,
+    visible_entries: VisibleEntries,
     subtitle_slots: Vec<Option<usize>>,
     focus: Option<dogsc_core::PreparedScene>,
     /// The zooms, with the automatic camera's paths.
@@ -809,6 +899,7 @@ impl TransitionPlanes {
             source_b:Source::from_render_texture(gpu,&b,width,height)?,source:Source::from_render_texture(gpu,&mixed,width,height)?,a,b,mixed})
     }
 }
+fn overlay_key(id:&str) -> PathBuf { PathBuf::from(format!("overlay:{id}")) }
 fn sequence_key(id: &str) -> PathBuf { PathBuf::from(format!("sequence:{id}")) }
 pub struct Compositor {
     transition_was_active: bool,
@@ -885,11 +976,13 @@ impl Compositor {
         p.validate()?;
         p.validate_timeline_graph()?;
         let mut keys = Vec::new();
-        for id in p.segments.iter().filter_map(|s| s.source_id.as_deref()).filter(|id| p.is_timeline_object(id)) {
-            let key = sequence_key(id);
+        let sequences = p.segments.iter().filter_map(|s| s.source_id.as_deref()).filter(|id| p.is_timeline_object(id)).map(|id| (sequence_key(id),id));
+        // Each overlay has its own playhead even when several share a source.
+        let overlays = p.stickers.iter().filter_map(|s| Some((overlay_key(&s.id),s.media_source_id()?)));
+        for (key,id) in sequences.chain(overlays) {
             if keys.contains(&key) { continue; }
             keys.push(key.clone());
-            let child = p.timeline_object(id)?;
+            let child = p.overlay_project(id)?;
             let document = serde_json::to_string(&child).map_err(|e| e.to_string())?;
             let cw = (child.width + 1) & !1; let ch = (child.height + 1) & !1;
             if self.nested.get(&key).is_some_and(|n| n.document == document && n.compositor.scene.as_ref().is_some_and(|s| s.fps == fps)) { continue; }
@@ -979,6 +1072,11 @@ impl Compositor {
         };
         let mut stickers = Vec::new();
         for s in &p.stickers {
+            if s.media_source_id().is_some() {
+                let (w,h) = self.nested[&overlay_key(&s.id)].compositor.size().ok_or("Overlay has no size")?;
+                stickers.push((s.clone(), Arc::new(cropped_sprite(s,w,h,vec![]))));
+                continue;
+            }
             let key = (format!("{}|{}",s.source_path,s.extra.get("crop").unwrap_or(&serde_json::Value::Null)), ((s.width * width as f64) as u32).max(2), fps);
             let image = match self.sticker_images.get(&key) {
                 Some(i) => i.clone(),
@@ -996,11 +1094,14 @@ impl Compositor {
         // In the editor's drawing order: bottom layer first, then by ID.
         stickers.sort_by(|(a, _), (b, _)| a.layer.cmp(&b.layer).then_with(|| a.id.to_uppercase().cmp(&b.id.to_uppercase())));
         let (subtitles, subtitle_paths) = match crate::effects::subtitle_track(p) {
-            Some(manifest) => subtitle_manifest(Path::new(&manifest), fps)?,
+            Some(manifest) => {
+                let slots = stickers.iter().enumerate().map(|(i,(s,_))| (s.id.as_str(),i)).collect();
+                subtitle_manifest(Path::new(&manifest), &slots)?
+            },
             None => (vec![], vec![]),
         };
         for (slot, (_, image)) in stickers.iter().enumerate() {
-            renderer.set_sprite(&self.gpu, slot, &image.frames[0], image.width, image.height)?;
+            if let Some(frame) = image.frames.first() { renderer.set_sprite(&self.gpu, slot, frame, image.width, image.height)?; }
         }
         // The focus effect as the FFmpeg export drew it: its mask grid, and
         // the blur measured in plane pixels.
@@ -1027,7 +1128,17 @@ impl Compositor {
         if let (Some(next), Some(previous)) = (&mut cursor, self.scene.as_mut().and_then(|s| s.cursor.as_mut())) {
             next.reuse_sprites(previous);
         }
+        // The editor names cached PNGs by pixel content. A placement-only edit
+        // can reuse both decoded pixels and GPU slots. Arbitrary external paths
+        // may be overwritten in place, so keep reloading those on configure.
+        let keep_slots=self.scene.as_ref().is_some_and(|s|
+            s.stickers.len()==stickers.len() && s.width==width && s.height==height);
+        let (subtitle_images,subtitle_slots)=OverlayImages::prepare(
+            &subtitle_paths,self.scene.as_ref(),keep_slots)?;
+        let mut visible_entries = VisibleEntries::new(&subtitles);
+        visible_entries.at(0.0, &subtitles, &subtitle_images);
         self.scene = Some(Scene {
+            media_styles:p.segments.iter().map(|s|s.media_style()).collect::<Result<Vec<_>>>()?,
             project: p.clone(),
             width,
             height,
@@ -1041,10 +1152,11 @@ impl Compositor {
             background: scene_background,
             sticker_frames: vec![0; stickers.len()],
             stickers,
-            subtitle_images: decode_subtitles_ahead(subtitle_paths.clone()),
+            subtitle_images,
+            visible_entries,
             subtitles,
             subtitle_paths,
-            subtitle_slots: Vec::new(),
+            subtitle_slots,
             focus: if focused { Some(dogsc_core::PreparedScene::new(p)?) } else { None },
             zooms: dogsc_core::ZoomTrack::new(p),
             cursor,
@@ -1066,9 +1178,9 @@ impl Compositor {
             if start > until { break; }
             if a == b { continue; }
             let clip = &scene.project.segments[index];
-            let source = clip.source_start + (from-start).max(0.0)*clip.playback_rate;
+            let source = if clip.is_freeze() { clip.source_start } else { clip.source_start + (from-start).max(0.0)*clip.playback_rate };
             if let Some(child) = clip.source_id.as_deref().and_then(|id| self.nested.get_mut(&sequence_key(id))) {
-                let end = clip.source_start + (until.min(b as f64/fps)-start)*clip.playback_rate;
+                let end = if clip.is_freeze() { clip.source_start } else { clip.source_start + (until.min(b as f64/fps)-start)*clip.playback_rate };
                 child.compositor.prepare_range(source,end);
             } else {
                 for file in segment_files(&scene.project,clip) {
@@ -1107,7 +1219,7 @@ impl Compositor {
         let n = (t * fps).round() as u64;
         let has_video = scene.starts.get(i).is_some_and(|&(start, _)| start as f64 <= position);
         let segment = has_video.then(|| &p.segments[i]);
-        let source_time = segment.map_or(0.0, |s| s.source_start + (t-scene.starts[i].0 as f64/fps)*s.playback_rate);
+        let source_time = segment.map_or(0.0, |s| if s.is_freeze() { s.source_start } else { s.source_start + (t-scene.starts[i].0 as f64/fps)*s.playback_rate });
         let transition = has_video.then(|| p.video_transition(t,fps)).flatten();
         if transition.is_some() || self.transition_was_active {renderer.invalidate_shadow();}
         self.transition_was_active=transition.is_some();
@@ -1150,7 +1262,21 @@ impl Compositor {
                 .unwrap_or_else(|| PathBuf::from(asset.map(|v| v.source_path.as_str()).unwrap_or(&p.source_path)));
             let tiles = asset.map(|v| &v.screens).unwrap_or(&p.screens);
             let group = asset.map(|v| (v.width, v.height)).unwrap_or((p.width, p.height));
-            let place = p.segment_layout(s)?;
+            let style=scene.media_styles[index].as_ref();
+            let local=t-scene.starts[index].0 as f64/fps;
+            let (place,alpha)=p.media_layout(s,style,local)?;
+            let flip=style.map(|s|s.flips()).unwrap_or_default();
+            let card=style.map(|s|{
+                let unit=p.width as f64/1920.0;
+                SpriteCard {
+                    flip,radius:(s.corner_radius.max(0.0)*unit) as f32,
+                    border:(s.border_width.max(0.0)*unit) as f32,
+                    border_color:hex_color(&s.border_color).unwrap_or([255;4]).map(|v|v as f32/255.0),
+                    shadow_opacity:s.shadow_opacity.clamp(0.0,1.0) as f32,
+                    shadow_sigma:(s.shadow_radius.max(0.0)*unit) as f32,
+                    shadow_offset:[(s.shadow_offset_x*unit) as f32,(s.shadow_offset_y*unit) as f32],
+                }
+            });
             let angle = s.placement.as_ref().and_then(|v| v.extra.get("rotation"))
                 .and_then(|v| v.as_f64()).unwrap_or(0.0).to_radians();
             let crop = s.extra.get("crop");
@@ -1167,6 +1293,7 @@ impl Compositor {
                     let (w, h) = (t.w * kx, t.h * ky);
                     let dx = t.x * kx + w / 2.0 - place.width / 2.0;
                     let dy = t.y * ky + h / 2.0 - place.height / 2.0;
+                    let dx=if flip[0]{-dx}else{dx};let dy=if flip[1]{-dy}else{dy};
                     let (sin, cos) = angle.sin_cos();
                     let x = place.left + place.width / 2.0 + dx * cos - dy * sin - w / 2.0;
                     let y = place.top + place.height / 2.0 + dx * sin + dy * cos - h / 2.0;
@@ -1191,6 +1318,7 @@ impl Compositor {
                     self.active_children.push(file.clone());
                     let remaining = budget.until.map(|end| end.saturating_duration_since(Instant::now()));
                     side_exact &= child.compositor.render(source_time, Output::Rgba(&child.texture), remaining)?;
+                    child.source.card=card;child.source.opacity=alpha as f32;
                     child.source.clip = local_clip;
                     child.source.rotation = angle as f32;
                     continue;
@@ -1209,6 +1337,7 @@ impl Compositor {
                 if let Some(track)=self.tracks.get_mut(file) {if let Some(shown)=track.shown {
                     let source_extra=s.source_id.as_ref().and_then(|id|p.sources.iter().find(|v|&v.id==id)).map(|v|&v.extra).unwrap_or(&p.extra);
                     track.cache[shown].source.corner_radius=source_extra.get("captureCornerRadius").and_then(|v|v.as_f64()).unwrap_or(0.0).clamp(0.0,256.0) as f32;
+                    track.cache[shown].source.card=card;track.cache[shown].source.opacity=alpha as f32;
                     track.cache[shown].source.clip=local_clip;
                     track.cache[shown].source.rotation=angle as f32;
                 }}
@@ -1322,7 +1451,20 @@ impl Compositor {
         for sticker in &shown_stickers {
             let Some(slot) = scene.stickers.iter().position(|(s, _)| s.id == sticker.id) else { continue };
             let image = &scene.stickers[slot].1;
-            let sprite = sticker_sprite(sticker, slot, image, width, height);
+            let sprite = sticker_sprite(sticker,slot,image,width,height,scene.stickers[slot].0.flips());
+            let item = &scene.stickers[slot].0;
+            if item.media_source_id().is_some() {
+                let key = overlay_key(&item.id);
+                let child = self.nested.get_mut(&key).ok_or("Missing overlay compositor")?;
+                let remaining = budget.until.map(|end| end.saturating_duration_since(Instant::now()));
+                exact &= child.compositor.render(item.media_time(t), Output::Rgba(&child.texture), remaining)?;
+                self.active_children.push(key);
+                let x = (image.crop[0]*image.original_size[0] as f64).round() as u32;
+                let y = (image.crop[1]*image.original_size[1] as f64).round() as u32;
+                renderer.set_sprite_region(gpu, slot, &child.texture, [x,y,image.width,image.height])?;
+                sprites.push(sprite);
+                continue;
+            }
             let shown = n as usize % image.frames.len();
             if scene.sticker_frames[slot] != shown {
                 renderer.set_sprite(gpu, slot, &image.frames[shown], image.width, image.height)?;
@@ -1332,18 +1474,16 @@ impl Compositor {
         }
         // Subtitles over the stickers, in the editor's order, each on a slot
         // of its own after theirs.
-        let mut slot = scene.stickers.len();
-        for entry in scene.subtitles.iter().filter(|e| e.first <= n && n < e.end) {
-            let ready = scene.subtitle_images.lock().map_err(|e| e.to_string())?[entry.image].clone();
-            let image = match ready {
-                Some(image) => image,
-                // Not decoded yet: now, and kept.
-                None => {
-                    let image = subtitle_image(&scene.subtitle_paths[entry.image])?.map(Arc::new);
-                    scene.subtitle_images.lock().map_err(|e| e.to_string())?[entry.image] = Some(image.clone());
-                    image
-                }
-            };
+        let media_count = scene.stickers.len();
+        let mut slot = media_count;
+        // Most projects retain the original fixed foreground order, with
+        // neither sorting nor an extra allocation. On the first interleaved
+        // bitmap, backfill preceding ordinary foreground entries as topmost.
+        let mut bitmap_order = Vec::new();
+        let visible = scene.visible_entries.at(t, &scene.subtitles, &scene.subtitle_images);
+        for &index in visible {
+            let entry = &scene.subtitles[index];
+            let image = scene.subtitle_images.get(entry.image, &scene.subtitle_paths[entry.image])?;
             let Some(image) = image else { continue };
             let k = slot - scene.stickers.len();
             if scene.subtitle_slots.len() <= k {
@@ -1354,31 +1494,81 @@ impl Compositor {
                 scene.subtitle_slots[k] = Some(entry.image);
             }
             // The picture's text part, within the entry's rectangle.
-            let [ex, ey, ew, eh] = entry.rect;
+            let [mut ex, ey, ew, eh] = entry.rect;
+            let mut wipe = None;
+            let mut bounce = None;
+            if let Some(motion) = entry.motion {
+                let fraction = ((t - entry.start) / (entry.end - entry.start)).clamp(0.0, 1.0);
+                let x = motion.from + (motion.to - motion.from) * fraction;
+                match motion.kind {
+                    MotionKind::Move => { ex += x; bounce = motion.bounce.map(|b| (x, b)); },
+                    MotionKind::Left => wipe = Some(((x * width as f64) as f32, true)),
+                    MotionKind::Right => wipe = Some(((x * width as f64) as f32, false)),
+                }
+            }
             let [cx, cy, cw, ch] = image.rect;
             let (x, y, w, h) = ((ex + cx * ew) * width as f64, (ey + cy * eh) * height as f64, cw * ew * width as f64, ch * eh * height as f64);
-            sprites.push(Sprite { slot, center: [(x + w / 2.0) as f32, (y + h / 2.0) as f32], size: [w as f32, h as f32], rotation: 0.0, opacity: 1.0, card: None });
+            let (mut center_x, mut center_y) = (x + w / 2.0, y + h / 2.0);
+            let mut rotation = 0.0;
+            if let Some((head_x, b)) = bounce {
+                // The decoder trims transparent margins. Rotate the trimmed
+                // center around the original character pivot, not its bounds.
+                let wave = (std::f64::consts::TAU * b.hz * t).sin();
+                rotation = wave * b.tilt;
+                let (sin, cos) = rotation.sin_cos();
+                let (px, py) = (head_x * width as f64, b.y * height as f64);
+                let (dx, dy) = (center_x - px, center_y - py);
+                center_x = px + dx * cos - dy * sin;
+                center_y = py + dx * sin + dy * cos - wave.abs() * b.amplitude * height as f64;
+            }
+            sprites.push(Sprite { slot, center: [center_x as f32, center_y as f32], size: [w as f32, h as f32], rotation: rotation as f32, opacity: 1.0, card: None, wipe });
+            if entry.before_slot.is_some() || !bitmap_order.is_empty() {
+                bitmap_order.resize(slot - media_count, usize::MAX);
+                bitmap_order.push(entry.before_slot.map_or(usize::MAX, |index| index * 2));
+            }
             slot += 1;
+        }
+        if !bitmap_order.is_empty() {
+            // Stable sorting preserves manifest order within each gap and
+            // keeps all unanchored foreground elements above sorted media.
+            sprites.sort_by_key(|sprite| if sprite.slot < media_count {
+                sprite.slot * 2 + 1
+            } else {
+                bitmap_order[sprite.slot - media_count]
+            });
         }
         // The focus effect as macOS draws it: sized by the zoomed screen's
         // short edge, blurred by the canvas' short edge.
         let focus = scene.focus.as_ref().filter(|_| has_video).and_then(|prepared| prepared.sample(t)).and_then(|f| f.effects.focus).map(|f| {
             let short = (zoomed_screen[2].min(zoomed_screen[3]) as f64).max(1.0);
             let radius = short * f.size / 2.0;
-            let linear = f.shape == "linear";
-            let feather = if linear { (short * f.softness * 0.4).max(1.0) } else { (radius * f.softness * 1.5).max(0.5) };
+            let shape: u8 = match f.shape.as_str() {
+                "linear" => 1,
+                "rect" => 2,
+                "ellipse" => 3,
+                "pill" => 4,
+                _ => 0,
+            };
+            let feather = if shape == 1 { (short * f.softness * 0.4).max(1.0) } else { (radius * f.softness * 1.5).max(0.5) };
             Focus {
                 center: [f.center_x as f32, f.center_y as f32],
                 radius: radius as f32,
                 feather: feather as f32,
-                linear,
+                shape,
                 angle: f.angle.to_radians() as f32,
                 amount: f.amount as f32,
                 dimming: f.dimming as f32,
                 blur: (f.blur_radius * width.min(height) / 1080.0) as f32,
             }
         });
-        let redactions = if has_video { redactions_at(p, t)? } else { vec![] };
+        let pointer_for_redactions = if has_video
+            && p.redactions.iter().any(|r| r.extra.get("target").and_then(|v| v.as_str()) == Some("pointer"))
+        {
+            scene.zooms.cursor(p).evaluate(t, &scene.zooms).position
+        } else {
+            None
+        };
+        let redactions = if has_video { redactions_at(p, t, pointer_for_redactions)? } else { vec![] };
         if redactions.len() > dogsc_gpu::MAX_REDACTIONS {
             return Err(format!("More than {} redactions at once", dogsc_gpu::MAX_REDACTIONS));
         }

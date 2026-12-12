@@ -81,7 +81,7 @@ pub(crate) fn plan_screen_group(
     let mut rectangles: Vec<[f64; 4]> = vec![];
     let mut clip_screens: Vec<Vec<usize>> = vec![];
     for &(segment, _) in clips {
-        let layout = project.segment_layout(segment)?;
+        let plane=project.media_plane(segment)?;
         let source = project.resolve_source(segment.source_id.as_deref())?;
         let screens = project
             .source_for_segment(segment)
@@ -91,14 +91,13 @@ pub(crate) fn plan_screen_group(
             screens
                 .iter()
                 .map(|s| {
-                    [
-                        (layout.left + s.x / source.width as f64 * layout.width)
-                            / project.width as f64,
-                        (layout.top + s.y / source.height as f64 * layout.height)
-                            / project.height as f64,
-                        s.w / source.width as f64 * layout.width / project.width as f64,
-                        s.h / source.height as f64 * layout.height / project.height as f64,
-                    ]
+                    let mut lo=[f64::INFINITY;2];
+                    let mut hi=[f64::NEG_INFINITY;2];
+                    for (x,y) in [(s.x,s.y),(s.x+s.w,s.y),(s.x+s.w,s.y+s.h),(s.x,s.y+s.h)] {
+                        let (x,y)=plane.point((x/source.width as f64,y/source.height as f64),segment.output_duration()/2.0);
+                        for (i,v) in [x,y].into_iter().enumerate(){lo[i]=lo[i].min(v);hi[i]=hi[i].max(v);}
+                    }
+                    [lo[0],lo[1],hi[0]-lo[0],hi[1]-lo[1]]
                 })
                 .collect()
         } else {

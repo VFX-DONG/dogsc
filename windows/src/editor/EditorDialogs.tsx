@@ -1,19 +1,21 @@
-import { Save, Trash2 } from "lucide-react";
+import { Save, Trash2, Layers } from "lucide-react";
 import { t } from "../i18n";
 import { Dialog } from "../ui/primitives";
 
 export function MaterialConfirmDialog({
   text,
+  media,
   onResolve,
 }: {
   text: string;
+  media?: boolean;
   onResolve: (confirmed: boolean) => void;
 }) {
   return (
     <Dialog
-      title={t("删除素材")}
-      subtitle={t("移除素材及其时间轴引用")}
-      icon={Trash2}
+      title={media?t("确认媒体调整"):t("删除素材")}
+      subtitle={media?t("可撤销本次操作"):t("移除素材及其时间轴引用")}
+      icon={media?Layers:Trash2}
       onClose={() => onResolve(false)}
     >
       <p style={{ padding: "24px 28px", lineHeight: 1.8 }}>{text}</p>
@@ -22,7 +24,7 @@ export function MaterialConfirmDialog({
           {t("取消")}
         </button>
         <button className="button primary" onClick={() => onResolve(true)}>
-          {t("移除素材")}
+          {media?t("应用"):t("移除素材")}
         </button>
       </footer>
     </Dialog>

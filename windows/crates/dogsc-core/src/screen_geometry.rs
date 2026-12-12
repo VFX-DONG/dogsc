@@ -238,7 +238,9 @@ impl Project {
         let (w, h) = (fw * manual, fh * manual);
         let base = [fitted[0] + fw / 2.0 - w / 2.0 + sample.offset.0, fitted[1] + fh / 2.0 - h / 2.0 + sample.offset.1, w, h];
         // A card covering the canvas zooms within it (and keeps covering it).
-        let tolerance = width.max(height) * 1e-9;
+        // Even-pixel preview rounding can introduce <= 1px edge slack when padding is 0;
+        // tolerate up to 2px so preview and overlay agree on full-bleed framing.
+        let tolerance = if layout.padding <= 1e-6 { 2.0 } else { width.max(height) * 1e-9 };
         let covers = frame_kind(&layout.frame_style).is_none()
             && !self.screen_motion_active(time)
             && base[0] <= tolerance
